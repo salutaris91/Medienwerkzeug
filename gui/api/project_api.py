@@ -306,7 +306,7 @@ def handle_api_scan_project():
     media_type, media_type_source = _resolve_project_media_type(settings, target_parent, all_files)
             
     # Count videos
-    video_count = sum(ext_counts.get(ext, 0) for ext in ['mp4', 'mkv', 'avi', 'webm', 'mov'])
+    video_count = sum(ext_counts.get(ext.lstrip('.'), 0) for ext in GROUP_VIDEO_EXTENSIONS)
     
     # Check if project folder name contains doku or if any NFO file inside it contains doku keywords
     is_doku = False
@@ -329,23 +329,36 @@ def handle_api_scan_project():
                         log_message(f"Fehler beim Lesen der NFO-Datei {f}: {e}")
     
     # Get video files list
-    video_extensions = {'.mp4', '.mkv', '.avi', '.webm', '.mov'}
+    video_extensions = set(GROUP_VIDEO_EXTENSIONS)
     video_files = [os.path.join(target_parent, f) for f in all_files if os.path.splitext(f)[1].lower() in video_extensions]
 
     if is_single_file:
         scan_video_filenames = [os.path.basename(target_dir)]
     else:
         group_candidates = []
+        rel_to_local_map = {}
+        inbox_real = os.path.realpath(inbox_root) if inbox_root and os.path.exists(inbox_root) else None
         for f in all_files:
             if os.path.splitext(f)[1].lower() in GROUP_VIDEO_EXTENSIONS:
+                full_f = os.path.join(target_parent, f)
                 try:
-                    f_size = os.path.getsize(os.path.join(target_parent, f))
+                    f_size = os.path.getsize(full_f)
                 except OSError:
                     f_size = 0
-                group_candidates.append((f.replace("\\", "/"), f_size))
+                norm_local = f.replace("\\", "/")
+                rel_for_sample = norm_local
+                if inbox_real:
+                    try:
+                        f_real = os.path.realpath(full_f)
+                        if os.path.commonpath([f_real, inbox_real]) == inbox_real and f_real != inbox_real:
+                            rel_for_sample = os.path.relpath(f_real, inbox_real).replace("\\", "/")
+                    except (ValueError, OSError):
+                        rel_for_sample = norm_local
+                group_candidates.append((rel_for_sample, f_size))
+                rel_to_local_map[rel_for_sample] = norm_local
         sample_relpaths = find_sample_video_files(group_candidates) if group_candidates else set()
         sorted_non_sample_relpaths = sorted(
-            [rel_f for rel_f, _ in group_candidates if rel_f not in sample_relpaths],
+            [rel_to_local_map[rel_f] for rel_f, _ in group_candidates if rel_f not in sample_relpaths],
             key=lambda p: p.lower(),
         )
         scan_video_filenames = [os.path.basename(f) for f in sorted_non_sample_relpaths]
@@ -710,7 +723,7 @@ def handle_api_preview_clean():
     else:
         all_files = find_files_recursively(target_dir)
         
-    video_extensions = {'.mp4', '.mkv', '.avi', '.webm', '.mov'}
+    video_extensions = set(GROUP_VIDEO_EXTENSIONS)
     groups = {}
     for f in all_files:
         ext = os.path.splitext(f)[1].lower()

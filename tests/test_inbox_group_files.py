@@ -638,8 +638,8 @@ class TestInboxGroupFiles(unittest.TestCase):
 
     def test_d3_regression_tv_single_file_job_without_files_cleans_empty_dirs(self):
         """
-        D3 / D1: Regression test for TV single file job WITHOUT files param (direct file in inbox root).
-        Behaves exactly as pre-#65, including cleaning empty subdirectories in inbox.
+        D3 / D1 / #68 (E2-AK2): TV single file job WITHOUT files param (direct file in inbox root)
+        must NEVER move foreign empty subdirectories under inbox_root to quarantine.
         """
         ep = os.path.join(self.inbox_dir, "SingleShow.S01E01.mkv")
         with open(ep, "wb") as f: f.write(b"single_show")
@@ -663,9 +663,9 @@ class TestInboxGroupFiles(unittest.TestCase):
 
         out_ep = os.path.join(self.outbox_dir, "Serien", "SingleShow", "Staffel 1", "SingleShow - S01E01", "SingleShow - S01E01.mkv")
         self.assertTrue(os.path.exists(out_ep))
-        # Empty directory was cleaned up as pre-#65 behavior
-        self.assertFalse(os.path.exists(empty_subdir))
-        self.assertTrue(any(os.path.normpath(src) == os.path.normpath(empty_subdir) and os.path.isdir(dst) for src, dst in self.trashed_items))
+        # Foreign empty directory under inbox_root remains untouched (#68)
+        self.assertTrue(os.path.exists(empty_subdir))
+        self.assertFalse(any(os.path.normpath(src) == os.path.normpath(empty_subdir) for src, _ in self.trashed_items))
 
     def test_fallback_subtitle_rename_multiple_languages_preserved(self):
         """
@@ -1061,7 +1061,7 @@ class TestInboxGroupFiles(unittest.TestCase):
             self.assertNotIn("files", mock_payload[1])
 
     def test_ak6_single_video_folder_job_execution(self):
-        """AK6: Single-video folder job moves only video + companion, leaves foreign/show files, folder remains."""
+        """AK6 / #81 (E2-AK3): Single-video folder job moves video + companion to outbox and quarantines emptied source folder with remaining files intact."""
         folder_path = os.path.join(self.inbox_dir, "XyzS01E01")
         os.makedirs(folder_path, exist_ok=True)
 
@@ -1097,22 +1097,26 @@ class TestInboxGroupFiles(unittest.TestCase):
              patch("gui.mw_metadata.generate_episode_nfo", return_value={"nfo": True}):
             processor.process_worker(params)
 
-        # 1. Video and companion moved
+        # 1. Video and companion moved from inbox
         self.assertFalse(os.path.exists(video_file), "Video file must be moved")
         self.assertFalse(os.path.exists(companion_sub), "Companion subtitle must be moved")
 
-        # 2. Foreign and show-level files remain untouched
-        self.assertTrue(os.path.exists(foreign_nfo), "movie.nfo must remain untouched")
-        self.assertTrue(os.path.exists(foreign_poster), "poster.jpg must remain untouched")
-        self.assertTrue(os.path.exists(show_nfo), "tvshow.nfo must remain untouched")
+        # 2. Emptied source folder moved to quarantine (#81 Teil 2) with remaining non-companion files intact
+        self.assertFalse(os.path.exists(folder_path), "Emptied source directory must be moved to quarantine")
+        trashed_folder = next(
+            (dst for src, dst in self.trashed_items if os.path.normpath(src) == os.path.normpath(folder_path)),
+            None,
+        )
+        self.assertIsNotNone(trashed_folder, "Source directory must be present in trashed_items")
+        self.assertTrue(os.path.exists(os.path.join(trashed_folder, "movie.nfo")))
+        self.assertTrue(os.path.exists(os.path.join(trashed_folder, "poster.jpg")))
+        self.assertTrue(os.path.exists(os.path.join(trashed_folder, "tvshow.nfo")))
 
-        # 3. Folder still exists on disk
-        self.assertTrue(os.path.exists(folder_path), "Directory must remain on disk")
-
-        # 4. Outbox received video and subtitle
+        # 3. Outbox received video and subtitle (and NOT the foreign files)
         outbox_dir = os.path.join(self.outbox_dir, "Serien", "Xyz.Show", "Staffel 1", "Xyz.Show - S01E01 - Titel")
         self.assertTrue(os.path.exists(os.path.join(outbox_dir, "Xyz.Show - S01E01 - Titel.mkv")))
         self.assertTrue(os.path.exists(os.path.join(outbox_dir, "Xyz.Show - S01E01 - Titel.de.srt")))
+        self.assertFalse(os.path.exists(os.path.join(outbox_dir, "movie.nfo")))
 
     def test_ak7_explicit_targets_path_separator_hardening(self):
         """AK7: explicit_renames and explicit_subs with separators ('/', '\\') or empty string abort loudly before movement."""
@@ -1283,18 +1287,27 @@ class TestInboxGroupFiles(unittest.TestCase):
         out_ep_dir = os.path.join(self.outbox_dir, "Serien", "Xyz", "Staffel 1", "Xyz - S01E01 - Pilot")
         self.assertTrue(os.path.exists(os.path.join(out_ep_dir, "Xyz - S01E01 - Pilot.mkv")))
         self.assertTrue(os.path.exists(os.path.join(out_ep_dir, "Xyz - S01E01 - Pilot.nfo")))
+        with open(os.path.join(out_ep_dir, "Xyz - S01E01 - Pilot.nfo"), "r", encoding="utf-8") as f:
+            self.assertIn("<title>Pilot</title>", f.read())
 
-        # Sample, release .nfo, .sfv, and foreign folder remain untouched in inbox folder
-        self.assertFalse(os.path.exists(main_mkv))
-        self.assertTrue(os.path.exists(sample_mkv))
-        self.assertTrue(os.path.exists(rel_nfo))
-        with open(rel_nfo, "rb") as f:
+        # Emptied project folder (with Sample, release .nfo, .sfv, and foreign folder intact) moved to quarantine (#81 Teil 2)
+        self.assertFalse(os.path.exists(proj_dir))
+        trashed_proj = next(
+            (dst for src, dst in self.trashed_items if os.path.normpath(src) == os.path.normpath(proj_dir)),
+            None,
+        )
+        self.assertIsNotNone(trashed_proj)
+        trashed_rel_dir = os.path.join(trashed_proj, "Xyz.S01E01.Rel")
+        trashed_foreign_dir = os.path.join(trashed_proj, "!!!WENN IHR MICH UNTERSTUETZEN WOLLT!!!")
+        self.assertTrue(os.path.exists(os.path.join(trashed_rel_dir, "Sample", "xyz.s01e01.rel-sample.mkv")))
+        self.assertTrue(os.path.exists(os.path.join(trashed_rel_dir, "xyz.s01e01.rel.nfo")))
+        with open(os.path.join(trashed_rel_dir, "xyz.s01e01.rel.nfo"), "rb") as f:
             self.assertEqual(f.read(), b"release ascii nfo content")
-        self.assertTrue(os.path.exists(rel_sfv))
-        with open(rel_sfv, "rb") as f:
+        self.assertTrue(os.path.exists(os.path.join(trashed_rel_dir, "xyz.s01e01.rel.sfv")))
+        with open(os.path.join(trashed_rel_dir, "xyz.s01e01.rel.sfv"), "rb") as f:
             self.assertEqual(f.read(), b"release sfv content")
-        self.assertTrue(os.path.exists(foreign_txt))
-        self.assertTrue(os.path.exists(foreign_url))
+        self.assertTrue(os.path.exists(os.path.join(trashed_foreign_dir, "info.txt")))
+        self.assertTrue(os.path.exists(os.path.join(trashed_foreign_dir, "link.URL")))
 
 
 if __name__ == "__main__":

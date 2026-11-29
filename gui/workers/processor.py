@@ -365,9 +365,26 @@ def _run_cancellable_subproc(cmd, task_id=None, capture_output=True, text=True):
         raise JobCancelledError("Vom Benutzer abgebrochen")
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
-def _finalize_job(params, job_size_gb, transfer_errors, current_dir, inbox_root, log_message):
+def _finalize_job(
+    params,
+    job_size_gb,
+    transfer_errors,
+    current_dir,
+    inbox_root,
+    log_message,
+    touched_top_folders=None,
+    pre_identified_samples=None,
+):
     import os
     import gui.core.trash as trash
+    from gui.core.helpers import GROUP_VIDEO_EXTENSIONS, find_sample_video_files
+    from gui.core.jobs import (
+        get_claimed_inbox_top_folders,
+        get_job,
+        is_job_cancelled,
+        resolve_job_id,
+        run_quarantine_if_unclaimed_and_active,
+    )
 
     try:
         trigger_job_notifications(params, job_size_gb, is_end_of_job=True)
@@ -378,12 +395,25 @@ def _finalize_job(params, job_size_gb, transfer_errors, current_dir, inbox_root,
     if transfer_errors:
         raise transfer_errors[0]
 
+    task_id = (params.get("task_id") if isinstance(params, dict) else None) or resolve_job_id()
+    if is_job_cancelled(task_id):
+        return
+    if task_id:
+        job_snap = get_job(task_id)
+        if job_snap and job_snap.get("status") in ("error", "cancelled", "cancelling", "paused", "pausing"):
+            return
+
+    is_current_inbox_root = bool(
+        inbox_root and current_dir and os.path.realpath(current_dir) == os.path.realpath(inbox_root)
+    )
+    files_param = params.get("files") if isinstance(params, dict) else None
+
     # Cleanup input folder if it was a project directory under inbox_root
-    if current_dir != inbox_root and os.path.exists(current_dir):
+    if not is_current_inbox_root and current_dir and os.path.exists(current_dir) and not os.path.islink(current_dir):
         try:
-            video_exts = ('.mp4', '.mkv', '.avi', '.webm', '.mov', '.ts', '.m2ts', '.flv', '.3gp', '.wmv')
+            video_exts = GROUP_VIDEO_EXTENSIONS
             remaining_videos = []
-            for root, dirs, files in os.walk(current_dir):
+            for root, dirs, files in os.walk(current_dir, followlinks=False):
                 for f in files:
                     if f.lower().endswith(video_exts) and not f.startswith("."):
                         remaining_videos.append(os.path.join(root, f))
@@ -398,6 +428,153 @@ def _finalize_job(params, job_size_gb, transfer_errors, current_dir, inbox_root,
                     log_message(f"Leeren Projekt-Ordner im Input bereinigt: {os.path.basename(current_dir)}")
         except Exception as e:
             log_message(f"Fehler beim Bereinigen des Projekt-Ordners: {e}")
+    elif files_param is not None and inbox_root and os.path.isdir(inbox_root) and not os.path.islink(inbox_root):
+        try:
+            inbox_real = os.path.realpath(inbox_root)
+            folders_to_check = list(touched_top_folders) if touched_top_folders is not None else []
+            if touched_top_folders is None and isinstance(files_param, list):
+                seen_tf = set()
+                for rel_vf in files_param:
+                    if not isinstance(rel_vf, str):
+                        continue
+                    norm_rel = os.path.normpath(rel_vf.strip()).replace("\\", "/").strip("/")
+                    parts = [p for p in norm_rel.split("/") if p and p not in (".", "..")]
+                    if len(parts) >= 2 and parts[0] not in seen_tf:
+                        seen_tf.add(parts[0])
+                        folders_to_check.append(parts[0])
+
+            if not folders_to_check:
+                return
+
+            claimed_top = get_claimed_inbox_top_folders(exclude_job_id=task_id)
+            claimed_lower = {c.lower() for c in claimed_top if isinstance(c, str)}
+
+            for top_folder in folders_to_check:
+                if not isinstance(top_folder, str) or not top_folder.strip() or top_folder.strip() in (".", ".."):
+                    continue
+                candidate_dir = os.path.join(inbox_root, top_folder)
+                if not os.path.exists(candidate_dir):
+                    continue
+                if os.path.islink(candidate_dir) or not os.path.isdir(candidate_dir):
+                    log_message(f"[Hygiene] Quellordner übersprungen (Symlink oder kein Ordner): {top_folder}")
+                    continue
+
+                try:
+                    candidate_real = os.path.realpath(candidate_dir)
+                    if (
+                        candidate_real == inbox_real
+                        or os.path.commonpath([candidate_real, inbox_real]) != inbox_real
+                    ):
+                        log_message(f"[Hygiene] Quellordner außerhalb von inbox_root übersprungen: {top_folder}")
+                        continue
+                except (ValueError, OSError):
+                    continue
+
+                if top_folder.lower() in claimed_lower:
+                    log_message(
+                        f"[Hygiene] Quellordner '{top_folder}' wird von einem anderen aktiven Auftrag beansprucht — bleibt erhalten."
+                    )
+                    continue
+
+                known_samples = None
+                if isinstance(pre_identified_samples, dict) and top_folder in pre_identified_samples:
+                    known_samples = set(pre_identified_samples[top_folder] or set())
+
+                has_blocking_content = False
+                scan_error = None
+                remaining_videos_for_fallback = []
+
+                def _on_walk_error(walk_err):
+                    nonlocal has_blocking_content, scan_error
+                    has_blocking_content = True
+                    scan_error = walk_err
+
+                for root, dirs, files_in_dir in os.walk(
+                    candidate_dir, followlinks=False, onerror=_on_walk_error
+                ):
+                    if has_blocking_content:
+                        break
+                    if is_job_cancelled(task_id):
+                        return
+                    try:
+                        for d in list(dirs):
+                            if os.path.islink(os.path.join(root, d)):
+                                has_blocking_content = True
+                                break
+                        if has_blocking_content:
+                            break
+
+                        for f_name in files_in_dir:
+                            f_path = os.path.join(root, f_name)
+                            if os.path.islink(f_path):
+                                has_blocking_content = True
+                                break
+                            f_lower = f_name.lower()
+                            if (
+                                f_lower.endswith("_neu.mkv")
+                                or f_lower.endswith(".mwtmp")
+                                or ".mwtmp." in f_lower
+                                or f_lower.endswith(".part")
+                            ):
+                                has_blocking_content = True
+                                break
+                            ext = os.path.splitext(f_name)[1].lower()
+                            if ext in GROUP_VIDEO_EXTENSIONS or f_lower.endswith(GROUP_VIDEO_EXTENSIONS):
+                                rel_in_candidate = os.path.relpath(f_path, candidate_dir).replace("\\", "/")
+                                if f_name.startswith(".") or any(
+                                    seg.startswith(".")
+                                    for seg in rel_in_candidate.split("/")
+                                    if seg and seg != "."
+                                ):
+                                    has_blocking_content = True
+                                    break
+                                f_real = os.path.realpath(f_path)
+                                if known_samples is not None:
+                                    if f_real not in known_samples:
+                                        has_blocking_content = True
+                                        break
+                                else:
+                                    f_sz = os.path.getsize(f_path)
+                                    rel_vp = os.path.relpath(f_path, inbox_root).replace("\\", "/")
+                                    remaining_videos_for_fallback.append((rel_vp, f_sz))
+                    except OSError as walk_io_err:
+                        _on_walk_error(walk_io_err)
+                    if has_blocking_content:
+                        break
+
+                if not has_blocking_content and known_samples is None and remaining_videos_for_fallback:
+                    fallback_samples = find_sample_video_files(remaining_videos_for_fallback)
+                    for rel_vp, _ in remaining_videos_for_fallback:
+                        if rel_vp not in fallback_samples:
+                            has_blocking_content = True
+                            break
+
+                if has_blocking_content:
+                    if scan_error is not None:
+                        log_message(
+                            f"⚠️ [Hygiene] Quellordner '{top_folder}' konnte nicht vollständig geprüft werden ({scan_error}) — bleibt erhalten."
+                        )
+                    else:
+                        log_message(
+                            f"[Hygiene] Quellordner '{top_folder}' enthält noch aktive/geschützte Dateien — bleibt erhalten."
+                        )
+                    continue
+
+                outcome, _ = run_quarantine_if_unclaimed_and_active(
+                    task_id,
+                    top_folder,
+                    lambda target_dir=candidate_dir: trash.send_to_trash(target_dir),
+                )
+                if outcome == "stopped":
+                    return
+                if outcome == "claimed":
+                    log_message(
+                        f"[Hygiene] Quellordner '{top_folder}' wird von einem anderen aktiven Auftrag beansprucht — bleibt erhalten."
+                    )
+                    continue
+                log_message(f"Quellordner nach Gruppen-Verarbeitung in Quarantäne verschoben: {top_folder}")
+        except Exception as e:
+            log_message(f"Fehler beim Bereinigen der Gruppen-Quellordner: {e}")
 
 def _get_movie_artwork_lists(settings, video_filename):
     """Returns (poster_names, backdrop_names) for the configured media server and film."""
@@ -532,7 +709,7 @@ def safe_move_recursive(
     If allowed_files is provided, only files in allowed_files are moved.
     If protected_paths is provided, matching real paths bypass junk_list filtering.
     """
-    video_exts = ('.mp4', '.mkv', '.avi', '.webm', '.mov', '.ts', '.m2ts', '.flv', '.3gp', '.wmv')
+    video_exts = GROUP_VIDEO_EXTENSIONS
     if not os.path.exists(src_dir):
         return
 
@@ -606,18 +783,28 @@ def safe_move_recursive(
             fb = prefix_filter if prefix_filter else fallback_basename
             move_with_fallback(f_path, dest_dir, fb, whitelist=whitelist)
 
-    # Cleanup empty subdirectories
+    # Cleanup empty subdirectories (never under inbox_root, #68)
     if cleanup_empty_dirs:
-        for root, dirs, files in os.walk(src_dir, topdown=False):
-            if root == src_dir:
-                continue
-            try:
-                non_dot_files = [f for f in os.listdir(root) if not f.startswith('.')]
-                if not non_dot_files:
-                    trash.send_to_trash(root)
-                    log_message(f"[Safe Move] Leeren Unterordner entfernt: {os.path.basename(root)}")
-            except Exception as e:
-                log_message(f"[Safe Move] Fehler beim Entfernen des Ordners {root}: {e}")
+        try:
+            cur_inbox_root = load_settings().get("inbox_dir", "")
+            is_src_inbox_root = bool(
+                cur_inbox_root
+                and os.path.exists(cur_inbox_root)
+                and os.path.realpath(src_dir) == os.path.realpath(cur_inbox_root)
+            )
+        except Exception:
+            is_src_inbox_root = False
+        if not is_src_inbox_root:
+            for root, dirs, files in os.walk(src_dir, topdown=False, followlinks=False):
+                if os.path.realpath(root) == os.path.realpath(src_dir):
+                    continue
+                try:
+                    non_dot_files = [f for f in os.listdir(root) if not f.startswith('.')]
+                    if not non_dot_files:
+                        trash.send_to_trash(root)
+                        log_message(f"[Safe Move] Leeren Unterordner entfernt: {os.path.basename(root)}")
+                except Exception as e:
+                    log_message(f"[Safe Move] Fehler beim Entfernen des Ordners {root}: {e}")
 
 JOB_QUEUE = []
 SYSTEM_STATUS = {'running': True}
@@ -674,7 +861,7 @@ def check_streamfab():
             continue
         for root, _, files in os.walk(sf_dir):
             for f in files:
-                if f.lower().endswith(('.mp4', '.mkv', '.avi', '.webm')):
+                if f.lower().endswith(GROUP_VIDEO_EXTENSIONS):
                     videos.append(f)
     return videos
 
@@ -704,7 +891,7 @@ def preview_streamfab_import():
         for root, dirs, files in os.walk(sf_dir):
             for f in files:
                 if f.startswith('.'): continue
-                if f.lower().endswith(('.mp4', '.mkv', '.avi', '.webm', '.srt', '.nfo', '.vtt', '.jpg', '.png', '.ass', '.ssa', '.sub', '.idx')):
+                if f.lower().endswith(GROUP_VIDEO_EXTENSIONS + ('.srt', '.nfo', '.vtt', '.jpg', '.png', '.ass', '.ssa', '.sub', '.idx')):
                     src = os.path.join(root, f)
                     all_files_to_import.append((src, f))
 
@@ -727,7 +914,7 @@ def preview_streamfab_import():
             "path": src,
             "filename": f,
             "size": size,
-            "is_video": f.lower().endswith(('.mp4', '.mkv', '.avi', '.webm'))
+            "is_video": f.lower().endswith(GROUP_VIDEO_EXTENSIONS)
         })
 
     return list(groups.values())
@@ -957,6 +1144,8 @@ def _process_worker_body(params):
     validated_files = None
     companion_files = None
     scope_files = None
+    touched_top_folders = []
+    pre_identified_samples = {}
 
     if files_param is not None:
         if media_type != "tv":
@@ -965,7 +1154,11 @@ def _process_worker_body(params):
             raise RuntimeError("files-Parameter muss eine nicht-leere Liste sein.")
         current_dir = inbox_root
         is_single_file = False
-        from gui.core.helpers import validate_group_files, find_group_companion_files
+        from gui.core.helpers import (
+            find_group_companion_files,
+            find_sample_video_files,
+            validate_group_files,
+        )
         try:
             validated_files = validate_group_files(inbox_root, files_param)
         except ValueError as ve:
@@ -973,6 +1166,52 @@ def _process_worker_body(params):
 
         companion_files = find_group_companion_files(inbox_root, validated_files)
         scope_files = set(validated_files) | set(companion_files)
+
+        inbox_real = os.path.realpath(inbox_root)
+        seen_top = set()
+        for rel_vf in validated_files:
+            norm_rel = os.path.normpath(rel_vf).replace("\\", "/").strip("/")
+            parts = [p for p in norm_rel.split("/") if p and p not in (".", "..")]
+            if len(parts) >= 2 and parts[0] not in seen_top:
+                seen_top.add(parts[0])
+                touched_top_folders.append(parts[0])
+
+        for top_folder in touched_top_folders:
+            top_dir_path = os.path.join(inbox_root, top_folder)
+            sample_realpaths = set()
+            if os.path.isdir(top_dir_path) and not os.path.islink(top_dir_path):
+                try:
+                    top_real = os.path.realpath(top_dir_path)
+                    if os.path.commonpath([top_real, inbox_real]) == inbox_real and top_real != inbox_real:
+                        folder_videos_with_sizes = []
+                        rel_to_realpath = {}
+                        for root, dirs, files_in_dir in os.walk(top_dir_path, followlinks=False):
+                            dirs[:] = [
+                                d for d in dirs
+                                if not d.startswith(".") and not os.path.islink(os.path.join(root, d))
+                            ]
+                            for f_name in files_in_dir:
+                                if f_name.startswith(".") or f_name.lower().endswith("_neu.mkv"):
+                                    continue
+                                full_vp = os.path.join(root, f_name)
+                                if os.path.islink(full_vp):
+                                    continue
+                                if os.path.splitext(f_name)[1].lower() in GROUP_VIDEO_EXTENSIONS:
+                                    try:
+                                        v_sz = os.path.getsize(full_vp)
+                                    except OSError:
+                                        continue
+                                    rel_vp = os.path.relpath(full_vp, inbox_root).replace("\\", "/")
+                                    folder_videos_with_sizes.append((rel_vp, v_sz))
+                                    rel_to_realpath[rel_vp] = os.path.realpath(full_vp)
+                        if folder_videos_with_sizes:
+                            detected_rel_samples = find_sample_video_files(folder_videos_with_sizes)
+                            for s_rel in detected_rel_samples:
+                                if s_rel in rel_to_realpath:
+                                    sample_realpaths.add(rel_to_realpath[s_rel])
+                except Exception as e:
+                    log_message(f"⚠️ Vorab-Sample-Erkennung für '{top_folder}' fehlgeschlagen: {e}")
+            pre_identified_samples[top_folder] = sample_realpaths
     else:
         is_single_file = False
         if project_name:
@@ -983,12 +1222,16 @@ def _process_worker_body(params):
             if os.path.isfile(current_dir) or (
                 not os.path.exists(current_dir)
                 and os.path.splitext(project_name)[1].lower()
-                in ('.mp4', '.mkv', '.avi', '.webm', '.mov', '.ts', '.m2ts', '.flv', '.3gp', '.wmv')
+                in GROUP_VIDEO_EXTENSIONS
             ):
                 is_single_file = True
                 current_dir = os.path.dirname(current_dir)
         else:
             current_dir = inbox_root
+
+    is_inbox_root_dir = bool(
+        inbox_root and current_dir and os.path.realpath(current_dir) == os.path.realpath(inbox_root)
+    )
 
     job_size_gb = 0.0
     try:
@@ -1023,7 +1266,7 @@ def _process_worker_body(params):
                     if is_single_file:
                         v_files = [os.path.basename(project_name)]
                     elif os.path.isdir(current_dir):
-                        v_files = [f for f in os.listdir(current_dir) if f.lower().endswith(('.mp4', '.mkv', '.avi', '.webm', '.mov')) and not f.startswith(".")]
+                        v_files = [f for f in os.listdir(current_dir) if f.lower().endswith(GROUP_VIDEO_EXTENSIONS) and not f.startswith(".")]
                     else:
                         v_files = []
                 for f in v_files:
@@ -1211,10 +1454,10 @@ def _process_worker_body(params):
                     os.rename(old_path, new_path)
                     log_message(f"Umbenannt/Hochgezogen (Extra): {s['old']} -> {s['new']}")
 
-        # Cleanup empty subdirectories (skip for files-Jobs)
-        if files_param is None and os.path.isdir(current_dir):
-            for root, dirs, files in os.walk(current_dir, topdown=False):
-                if root == current_dir: continue
+        # Cleanup empty subdirectories (skip for files-Jobs and inbox_root, #68)
+        if files_param is None and not is_inbox_root_dir and os.path.isdir(current_dir):
+            for root, dirs, files in os.walk(current_dir, topdown=False, followlinks=False):
+                if os.path.realpath(root) == os.path.realpath(current_dir): continue
                 if not os.listdir(root):
                     try:
                         trash.send_to_trash(root)
@@ -1236,6 +1479,7 @@ def _process_worker_body(params):
         if isinstance(retry_state.get("tv_renamed"), dict):
             tv_renamed_map.update(retry_state["tv_renamed"])
         tv_nfo_map = dict(retry_state.get("tv_nfo_generated", {})) if isinstance(retry_state.get("tv_nfo_generated"), dict) else {}
+        tv_thumb_map = dict(retry_state.get("tv_thumb_generated", {})) if isinstance(retry_state.get("tv_thumb_generated"), dict) else {}
 
         is_metadata_done = pipeline.get("metadata", {}).get("status") == "done"
         is_convert_done = pipeline.get("convert", {}).get("status") == "done"
@@ -1777,6 +2021,9 @@ def _process_worker_body(params):
                         continue
 
                 # Generate Episode NFO
+                ep_thumb_name = f"{clean_title}-thumb.jpg"
+                ep_thumb_path = os.path.join(current_dir, ep_thumb_name)
+                ep_thumb_generated_this_run = False
                 if show_id and provider:
                     ep_nfo_path = os.path.join(current_dir, f"{clean_title}.nfo")
                     ep_nfo_was_generated = is_metadata_done or (tv_nfo_map.get(filename) == os.path.basename(ep_nfo_path))
@@ -1785,6 +2032,9 @@ def _process_worker_body(params):
                     elif ep_nfo_was_generated and os.path.isfile(ep_nfo_path):
                         log_message(f"Episode NFO für {ep_str} wurde bereits erstellt. Überspringe Generierung.")
                         protected_episode_paths.add(ep_nfo_path)
+                        if tv_thumb_map.get(filename) == ep_thumb_name and os.path.isfile(ep_thumb_path):
+                            ep_thumb_generated_this_run = True
+                            protected_episode_paths.add(ep_thumb_path)
                     else:
                         log_message(f"Generiere Episoden-NFO für {ep_str}...")
                         if files_param is not None:
@@ -1793,6 +2043,7 @@ def _process_worker_body(params):
                                     f"Kollision beim Generieren von NFO: Ziel '{clean_title}.nfo' existiert bereits."
                                 )
                         existed_ep_nfo_before = os.path.isfile(ep_nfo_path)
+                        existed_ep_thumb_before = os.path.exists(ep_thumb_path)
                         res = None
                         try:
                             ep_overrides = None
@@ -1822,6 +2073,19 @@ def _process_worker_body(params):
                                     commit_job_retry_state(
                                         task_id,
                                         retry_state={"tv_nfo_generated": {filename: os.path.basename(ep_nfo_path)}},
+                                    )
+                            if (
+                                os.path.isfile(ep_thumb_path)
+                                and not existed_ep_thumb_before
+                                and ((isinstance(res, dict) and bool(res.get("thumb"))) or not existed_ep_thumb_before)
+                            ):
+                                ep_thumb_generated_this_run = True
+                                protected_episode_paths.add(ep_thumb_path)
+                                tv_thumb_map[filename] = ep_thumb_name
+                                if task_id:
+                                    commit_job_retry_state(
+                                        task_id,
+                                        retry_state={"tv_thumb_generated": {filename: ep_thumb_name}},
                                     )
                 current_prog = 50 + int(50 * (file_idx + 1) / N)
                 _update_pipeline_metadata_progress(task_id, current_prog)
@@ -1986,6 +2250,22 @@ def _process_worker_body(params):
                                         episode_allowed_files.add(os.path.basename(item["old"]))
                                         episode_allowed_files.add(item["new"])
 
+                        if ep_thumb_generated_this_run and os.path.isfile(ep_thumb_path):
+                            dst_thumb = os.path.join(dest_dir_outbox, ep_thumb_name)
+                            if os.path.exists(dst_thumb) and not overwrite_nfo:
+                                try:
+                                    os.remove(ep_thumb_path)
+                                    log_message(
+                                        f"Episoden-Vorschaubild '{ep_thumb_name}' existiert bereits im Zielordner "
+                                        f"und wird nicht überschrieben (Duplikat entfernt)."
+                                    )
+                                except OSError as rm_err:
+                                    log_message(
+                                        f"⚠️ Frisch erzeugtes Episoden-Thumb-Duplikat konnte nicht entfernt werden ({ep_thumb_path}): {rm_err}"
+                                    )
+                            else:
+                                move_with_fallback(ep_thumb_path, dest_dir_outbox, clean_title, whitelist=whitelist_tv)
+
                         safe_move_recursive(
                             current_dir,
                             dest_dir_outbox,
@@ -1994,7 +2274,7 @@ def _process_worker_body(params):
                             whitelist=whitelist_tv,
                             junk_list=explicit_junk,
                             allowed_files=episode_allowed_files,
-                            cleanup_empty_dirs=(files_param is None),
+                            cleanup_empty_dirs=(files_param is None and not is_inbox_root_dir),
                             protected_paths=protected_episode_paths,
                         )
                     except JobCancelledError:
@@ -2097,7 +2377,8 @@ def _process_worker_body(params):
                         prefix_filter=None,
                         fallback_basename=clean_show_name,
                         whitelist=whitelist_show,
-                        junk_list=explicit_junk
+                        junk_list=explicit_junk,
+                        cleanup_empty_dirs=(not is_inbox_root_dir),
                     )
                 except JobCancelledError:
                     raise
@@ -2182,7 +2463,16 @@ def _process_worker_body(params):
 
         _mark_remaining_steps_done(task_id)
 
-        _finalize_job(params, job_size_gb, transfer_errors, current_dir, inbox_root, log_message)
+        _finalize_job(
+            params,
+            job_size_gb,
+            transfer_errors,
+            current_dir,
+            inbox_root,
+            log_message,
+            touched_top_folders=touched_top_folders,
+            pre_identified_samples=pre_identified_samples,
+        )
 
     elif media_type == "movie":
         rel_sub = ""
@@ -2232,7 +2522,7 @@ def _process_worker_body(params):
             if is_single_file:
                 video_files = [os.path.basename(project_name)]
             elif os.path.isdir(current_dir):
-                video_files = [f for f in os.listdir(current_dir) if f.lower().endswith(('.mp4', '.mkv', '.avi', '.webm', '.mov')) and not f.startswith(".")]
+                video_files = [f for f in os.listdir(current_dir) if f.lower().endswith(GROUP_VIDEO_EXTENSIONS) and not f.startswith(".")]
             else:
                 video_files = []
         if isinstance(manifest, dict) and manifest:
@@ -2514,6 +2804,7 @@ def _process_worker_body(params):
                             fallback_basename=clean_movie_name,
                             whitelist=whitelist_resume,
                             junk_list=explicit_junk,
+                            cleanup_empty_dirs=(not is_inbox_root_dir),
                             protected_paths=protected_movie_paths,
                         )
                     conv_pct[file_idx] = 100
@@ -2793,6 +3084,7 @@ def _process_worker_body(params):
                         fallback_basename=clean_movie_name,
                         whitelist=whitelist_movie,
                         junk_list=explicit_junk,
+                        cleanup_empty_dirs=(not is_inbox_root_dir),
                         protected_paths=protected_movie_paths,
                     )
 
@@ -3921,7 +4213,7 @@ def _process_worker_body(params):
     elif media_type == "tool_batch_convert":
         force_reconvert = params.get("force_reconvert", False)
         log_message(f"=== STARTE BATCH H.265 KONVERTIERUNG IN: {current_dir} ===")
-        video_files = [f for f in os.listdir(current_dir) if f.lower().endswith(('.mp4', '.mkv', '.avi', '.webm', '.mov')) and not f.startswith(".")]
+        video_files = [f for f in os.listdir(current_dir) if f.lower().endswith(GROUP_VIDEO_EXTENSIONS) and not f.startswith(".")]
         if not video_files:
             log_message("Keine Videodateien im Ordner gefunden.")
         else:
