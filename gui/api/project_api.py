@@ -1714,6 +1714,7 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
         }
 
         non_sample_group_videos = []
+        sample_relpaths = set()
         if is_dir and group_video_files:
             group_videos_with_sizes = []
             for gvf in group_video_files:
@@ -1729,6 +1730,16 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
                 gvf for gvf, (rel_gvf, _) in zip(group_video_files, group_videos_with_sizes)
                 if rel_gvf not in sample_relpaths
             ]
+
+        sorted_sample_rel_to_proj = sorted(
+            (
+                os.path.relpath(os.path.join(inbox_dir, s_rel), full_path).replace("\\", "/")
+                for s_rel in sample_relpaths
+            ),
+            key=lambda p: (p.lower(), p),
+        )
+        suggestion_entry["ignored_sample_count"] = len(sample_relpaths)
+        suggestion_entry["ignored_samples"] = sorted_sample_rel_to_proj[:5]
 
         sorted_non_sample_videos = sorted(
             non_sample_group_videos,

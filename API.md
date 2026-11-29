@@ -136,7 +136,9 @@ Analysiert alle Inbox-Projekte im 2-Phasen-Modus (`?phase=structure|full`, Defau
     "modified_at": 1728381200,
     "total_size": 1548291000,
     "is_dir": false,
-    "video_filenames": []
+    "video_filenames": [],
+    "ignored_sample_count": 0,
+    "ignored_samples": []
   }],
   "updated_at": 1728381250.123,
   "codecs_complete": true
@@ -154,6 +156,8 @@ Liefert pro Eintrag zusätzlich:
 - `modified_at` (`int` Unix-Sekunden oder `null`): Größte `st_mtime` aller Videodateien im Projekt.
 - `total_size` (`int` in Bytes): Summe aller Dateigrößen (`st_size`) der Videodateien im Projekt.
 - `is_dir` (`bool`): `true` für Verzeichnisse (auch mit nur 1 Video), `false` für einzelne Videodateien in der Inbox-Root.
+- `ignored_sample_count` (`int`): Anzahl der im Projektordner über `find_sample_video_files` als Sample erkannten und ignorierten Videodateien (`0` bei keinen Samples oder Einzeldateien).
+- `ignored_samples` (`list[str]`): Alphabetisch sortierte kurze Pfadnamen relativ zum Projektordner für ignorierte Sample-Dateien (maximal 5 Einträge, `[]` bei keinen Samples).
 - `single_video_relpath` (`string` oder abwesend): Relativer Pfad zur einzigen Videodatei nach Abzug von Samples bei Einzelvideo-Ordnern (nach 10er-Liste `GROUP_VIDEO_EXTENSIONS`; als Sample gelten Videos mit `sample` im Dateinamen/Pfadsegment oder < 300 MB neben einer Videodatei > 300 MB), z. B. `"ShowS01E01/Show.S01E01.mkv"`.
 - `single_video_query` (`string` oder abwesend): Aus dem inneren Dateinamen extrahierter Serienname (mit Fallback auf `suggested_query` des Ordners, falls kein Episodenmuster im Dateinamen matcht).
 

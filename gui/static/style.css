@@ -4599,3 +4599,26 @@ body.theme-superfood-light .mw-wizard-artwork-grid-logo .mw-wizard-artwork-tile 
 .smart-inbox-error-body { display: flex; flex-direction: column; flex-grow: 1; min-width: 0; }
 .smart-inbox-error-body strong { color: var(--danger); }
 .smart-inbox-error-detail { margin: 4px 0 0; font-size: 0.85rem; color: var(--text-muted); }
+
+/* Smart Inbox E3: Workspace Paths Compact, Status Badges, Filter Bar & Row Polish */
+.workspace-paths-compact { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--border-light); padding-bottom: 14px; }
+.workspace-path-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.workspace-path-label { font-size: 0.82rem; font-weight: 600; color: var(--text-muted); min-width: 56px; }
+.workspace-path-value { font-family: var(--font-mono); font-size: 0.82rem; background: var(--bg-input); border: 1px solid var(--border-light); border-radius: var(--radius-sm); padding: 4px 8px; flex: 1 1 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-main); }
+.workspace-path-size { font-size: 0.78rem; color: var(--text-muted); white-space: nowrap; }
+.status-badge.queued { background: var(--bg-input); color: var(--text-muted); border: 1px solid var(--border-light); }
+.status-badge.running { background: rgba(var(--accent-rgb), 0.16); color: var(--accent); border: 1px solid var(--accent); }
+.status-badge.pausing, .status-badge.paused { background: var(--bg-input); color: var(--warning); border: 1px solid var(--warning); }
+.status-badge.cancelling { background: var(--bg-input); color: var(--danger); border: 1px solid var(--danger); }
+.smart-inbox-status-badge { cursor: pointer; text-transform: none; font-size: 0.78rem; padding: 5px 10px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }
+.smart-inbox-status-badge:hover { background: var(--bg-hover); }
+.smart-inbox-sample-hint { display: inline-flex; align-items: center; font-size: 0.78rem; padding: 2px 7px; border-radius: var(--radius-sm); background: var(--bg-input); border: 1px solid var(--border-light); color: var(--text-muted); }
+.btn-delete-smart { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; height: 30px; min-width: 30px; }
+#smart-inbox-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 4px 0; margin-bottom: 8px; }
+.smart-inbox-filter-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.smart-inbox-filter-chip { min-height: 28px; padding: 4px 10px; font-size: 11px; font-weight: 500; transition: all 0.15s ease; }
+.smart-inbox-filter-chip[aria-pressed="true"], .smart-inbox-filter-chip.active { font-weight: 600; background: rgba(var(--accent-rgb), 0.16); border-color: var(--accent); color: var(--accent); }
+.smart-inbox-search-wrap { display: flex; align-items: center; flex: 0 1 220px; min-width: 150px; margin-left: auto; }
+.smart-inbox-search-input { width: 100%; height: 28px; padding: 4px 10px; font-size: 0.8rem; border-radius: var(--radius-sm); border: 1px solid var(--border-light); background: var(--bg-input); color: var(--text-main); }
+.smart-inbox-search-input:focus { outline: none; border-color: var(--accent); }
+.smart-inbox-filter-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 0.85rem; background: var(--bg-surface); border: 1px dashed var(--border-light); border-radius: var(--radius-md); }

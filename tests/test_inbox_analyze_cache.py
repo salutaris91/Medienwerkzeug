@@ -293,6 +293,34 @@ class TestInboxAnalyzeCache(unittest.TestCase):
         self.assertEqual(set(by_proj.keys()), {"ValidFolder"})
         self.assertEqual(by_proj["ValidFolder"]["video_count"], 1)
         self.assertEqual(by_proj["ValidFolder"]["video_filenames"], ["Episode.S01E01.mkv"])
+        self.assertEqual(by_proj["ValidFolder"]["ignored_sample_count"], 0)
+        self.assertEqual(by_proj["ValidFolder"]["ignored_samples"], [])
+
+    def test_e3_ak1c_ignored_sample_count_and_samples_list(self):
+        self._write_video("RootMovie.2024.mkv", b"m" * 100)
+        self._write_video("ShowSample.S01E01/Show.S01E01.mkv", b"v" * 1000)
+        for idx in (6, 2, 4, 1, 5, 3):
+            sub = "Sample/" if idx % 2 == 0 else ""
+            self._write_video(f"ShowSample.S01E01/{sub}clip_{idx:02d}_sample.mkv", b"s" * 10)
+
+        with patch("gui.api.project_api.media.get_video_codec", return_value="hevc"):
+            by_proj = {s["project"]: s for s in project_api.get_inbox_suggestions(phase="full")}
+
+        self.assertEqual(by_proj["RootMovie.2024.mkv"]["ignored_sample_count"], 0)
+        self.assertEqual(by_proj["RootMovie.2024.mkv"]["ignored_samples"], [])
+        self.assertEqual(by_proj["ShowSample.S01E01"]["ignored_sample_count"], 6)
+        self.assertEqual(
+            by_proj["ShowSample.S01E01"]["ignored_samples"],
+            [
+                "clip_01_sample.mkv",
+                "clip_03_sample.mkv",
+                "clip_05_sample.mkv",
+                "Sample/clip_02_sample.mkv",
+                "Sample/clip_04_sample.mkv",
+            ],
+        )
+        self.assertEqual(by_proj["ShowSample.S01E01"]["single_video_relpath"], "ShowSample.S01E01/Show.S01E01.mkv")
+
 
 
 if __name__ == "__main__":

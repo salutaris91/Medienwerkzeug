@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=72">
+    <link rel="stylesheet" href="style.css?v=129">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -317,18 +317,19 @@
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-home" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg> Startseite
             </button>
 
-            <div class="sidebar-section collapsible-section hidden" id="section-project-folders" style="display: none;">
-                <div class="section-header">
-                    <div class="inline-style-4">
-                        <span class="caret-icon">▶</span>
-                        <h2>Projektordner</h2>
-                    </div>
-                    <span class="badge inline-style-5" id="project-folders-count" >0</span>
-                </div>
-                <div class="section-content">
-                    <div class="project-list" id="project-list-container">
-                        <div class="loading-spinner"></div>
-                    </div>
+            <div class="sidebar-section" id="section-project-folders">
+                <h2>Inbox</h2>
+                <div class="nav-list mt-10" id="project-list-container">
+                    <button type="button" class="project-item" id="nav-inbox-projects" data-nav-target="card-smart-inbox" aria-label="Zu Inbox-Projekten springen">
+                        <span class="project-item-name"><span class="nav-icon" aria-hidden="true"></span><span class="nav-label">Inbox-Projekte</span></span>
+                        <span class="badge inline-style-5" id="project-folders-count">0</span>
+                    </button>
+                    <button type="button" class="project-item" data-project="" aria-label="Unsortierte Einzeldateien öffnen">
+                        <span class="project-item-name"><span class="nav-icon" aria-hidden="true"></span><span class="nav-label">Unsortierte Einzeldateien</span></span>
+                    </button>
+                    <button type="button" class="project-item" data-project="__inbox_recursive__" aria-label="Alle Dateien inklusive Unterordner öffnen">
+                        <span class="project-item-name"><span class="nav-icon" aria-hidden="true"></span><span class="nav-label">Alle Dateien (inkl. Unterordner)</span></span>
+                    </button>
                 </div>
             </div>
 
@@ -437,22 +438,18 @@
                     </div>
 
                     <!-- Sektion Arbeitsordner -->
-                    <div class="workspace-paths-container" style="margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; border-bottom: 1px solid var(--border-light); padding-bottom: 16px;">
-                        <div class="workspace-path-item" style="display: flex; flex-direction: column; gap: 6px;">
-                            <span style="font-size: 0.85em; font-weight: 500; color: var(--text-muted);">Inbox (Input):</span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <div style="font-family: monospace; font-size: 0.85em; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); border-radius: 6px; padding: 6px 10px; flex-grow: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="inbox-path-display" title="Pfad">-</div>
-                                <button class="btn btn-secondary btn-sm" id="btn-open-inbox" style="white-space: nowrap;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" style="display:inline-block; vertical-align:middle; margin-right: 4px; height: 12px; width: 12px;"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg> Öffnen</button>
-                            </div>
-                            <span id="inbox-size-display" style="font-size: 0.80em; color: var(--text-muted); margin-top: 4px; display: inline-block;">Größe: -</span>
+                    <div class="workspace-paths-container workspace-paths-compact">
+                        <div class="workspace-path-item workspace-path-row">
+                            <span class="workspace-path-label">Inbox:</span>
+                            <div class="workspace-path-value" id="inbox-path-display" title="Pfad">-</div>
+                            <span class="workspace-path-size" id="inbox-size-display">Größe: -</span>
+                            <button type="button" class="btn btn-secondary btn-xs" id="btn-open-inbox" style="white-space: nowrap;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" style="display:inline-block; vertical-align:middle; margin-right: 4px; height: 12px; width: 12px;"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg> Öffnen</button>
                         </div>
-                        <div class="workspace-path-item" style="display: flex; flex-direction: column; gap: 6px;">
-                            <span style="font-size: 0.85em; font-weight: 500; color: var(--text-muted);">Outbox (Output):</span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <div style="font-family: monospace; font-size: 0.85em; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); border-radius: 6px; padding: 6px 10px; flex-grow: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="outbox-path-display" title="Pfad">-</div>
-                                <button class="btn btn-secondary btn-sm" id="btn-open-outbox" style="white-space: nowrap;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" style="display:inline-block; vertical-align:middle; margin-right: 4px; height: 12px; width: 12px;"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg> Öffnen</button>
-                            </div>
-                            <span id="outbox-size-display" style="font-size: 0.80em; color: var(--text-muted); margin-top: 4px; display: inline-block;">Größe: -</span>
+                        <div class="workspace-path-item workspace-path-row">
+                            <span class="workspace-path-label">Outbox:</span>
+                            <div class="workspace-path-value" id="outbox-path-display" title="Pfad">-</div>
+                            <span class="workspace-path-size" id="outbox-size-display">Größe: -</span>
+                            <button type="button" class="btn btn-secondary btn-xs" id="btn-open-outbox" style="white-space: nowrap;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" style="display:inline-block; vertical-align:middle; margin-right: 4px; height: 12px; width: 12px;"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg> Öffnen</button>
                         </div>
                     </div>
 
@@ -460,9 +457,22 @@
                     <div style="margin-top: 16px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap;">
                             <h4 style="margin: 0; font-size: 0.95em; color: var(--text-main); font-weight: 600;">Erkannte Projekte in der Inbox</h4>
-                            <button class="btn btn-danger btn-xs" id="btn-paths-clean-trigger" style="padding: 4px 10px; font-size: 11px;"><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2" style="display:inline-block; vertical-align:middle; margin-right: 4px; height: 10px; width: 10px;"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg> BEREINIGEN</button>
+                            <button type="button" class="btn btn-secondary btn-xs" id="btn-paths-clean-trigger">Inbox &amp; Outbox aufräumen…</button>
                         </div>
                         <div id="smart-inbox-group-banner" style="display: none;"></div>
+                        <div id="smart-inbox-filter-bar" role="toolbar" aria-label="Inbox filtern" style="display: none;">
+                            <div class="smart-inbox-filter-chips" role="group" aria-label="Medientyp- und Codec-Filter">
+                                <button type="button" class="btn btn-secondary btn-xs smart-inbox-filter-chip" data-filter="all" aria-pressed="true">Alle</button>
+                                <button type="button" class="btn btn-secondary btn-xs smart-inbox-filter-chip" data-filter="movie" aria-pressed="false">Filme</button>
+                                <button type="button" class="btn btn-secondary btn-xs smart-inbox-filter-chip" data-filter="tv" aria-pressed="false">Serien</button>
+                                <button type="button" class="btn btn-secondary btn-xs smart-inbox-filter-chip" data-filter="doku" aria-pressed="false">Dokus</button>
+                                <button type="button" class="btn btn-secondary btn-xs smart-inbox-filter-chip" data-filter="anime" aria-pressed="false">Anime</button>
+                                <button type="button" class="btn btn-secondary btn-xs smart-inbox-filter-chip" data-filter="h265" aria-pressed="false">H.265 empfohlen</button>
+                            </div>
+                            <div class="smart-inbox-search-wrap">
+                                <input type="search" id="smart-inbox-search" class="smart-inbox-search-input" placeholder="Projekte filtern…" aria-label="Inbox durchsuchen">
+                            </div>
+                        </div>
                         <div id="smart-inbox-sort-bar" role="toolbar" style="display: none;">
                             <div class="smart-inbox-sort-controls">
                                 <span style="font-size: 0.8em; color: var(--text-muted); font-weight: 500;">Sortieren:</span>
@@ -2735,7 +2745,7 @@ group_add:
     </div>
 </div>
 
-    <script type="module" src="app.js?v=128"></script>
+    <script type="module" src="app.js?v=129"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
