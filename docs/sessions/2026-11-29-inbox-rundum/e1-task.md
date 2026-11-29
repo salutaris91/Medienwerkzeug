@@ -1,6 +1,6 @@
 # Aufgabe Etappe E1 — Lade-Transparenz, 2-Phasen-Analyse & `(mtime, size)`-Codec-Cache
 
-Setze **Etappe E1** aus `docs/sessions/2026-11-29-inbox-rundum/briefing.md` (Freigabe Alex: `"ja Freigabe; läuzft npch ein anderer Gate A 2 Lauf, gerne danach#"`) vollständig, sauber und strikt innerhalb der `Erlaubte Dateien` von **E1** um (`E1-AK1` bis `E1-AK4`, `ADR-01`).
+Setze **Etappe E1** aus `docs/sessions/2026-11-29-inbox-rundum/briefing.md` (Freigabe Alex: `"ja Freigabe; läuzft npch ein anderer Gate A 2 Lauf, gerne danach#"`, Scope-Erweiterung `tests/test_inbox_suggestions.py`: `"ja go"`) vollständig, sauber und strikt innerhalb der `Erlaubte Dateien` von **E1** um (`E1-AK1` bis `E1-AK4`, `ADR-01`).
 
 ## Kernpunkte für die Umsetzung (E1)
 
@@ -29,6 +29,7 @@ Setze **Etappe E1** aus `docs/sessions/2026-11-29-inbox-rundum/briefing.md` (Fre
      - Bei Server-/Netzwerkfehler: sichtbarer Fehlerblock `.smart-inbox-error` (`role="alert"`) mit `#btn-inbox-retry` (`Erneut versuchen`) + `console.error`.
    - Synchroner `?v=`-Cache-Buster-Bump in `gui/static/index.html` (`app.js?v=128`, `style.css?v=72`), `gui/static/app.js` (alle `./js/...?v=128`) **und** `gui/static/js/film_wizard.js` (alle 3 Imports `?v=128`).
 
-3. **Tests (`tests/test_inbox_analyze_cache.py`, `tests/frontend/welcome.test.js`, `tests/frontend/inbox_loading_state.test.js`):**
-   - Kompakte, aussagekräftige Tests für `E1-AK1` bis `E1-AK4`; alle Test-Artefakte strikt in temporären Verzeichnissen (`tempfile` / `MW_DATA_DIR`).
+3. **Tests (`tests/test_inbox_suggestions.py`, `tests/test_inbox_analyze_cache.py`, `tests/frontend/welcome.test.js`, `tests/frontend/inbox_loading_state.test.js`):**
+   - In `tests/test_inbox_suggestions.py`: `TestInboxSuggestions.test_inbox_suggestions_single_video_folder_fields_ak2` (Z. 203–260) auf die einheitliche 10er-Endungsliste `GROUP_VIDEO_EXTENSIONS` nachziehen (`MixedFolder.S01` hat mit `.mp4` + `.wmv` nun `video_count == 2` und weiterhin kein `single_video_*`; `FlvOnlyFolder` mit `Video.flv` erscheint nun in `suggestions` mit `video_count == 1`, `single_video_relpath == "FlvOnlyFolder/Video.flv"` und `single_video_filename == "Video.flv"`). Alle übrigen Tests in `tests/test_inbox_suggestions.py` bleiben grün!
+   - Kompakte, aussagekräftige Tests für `E1-AK1` bis `E1-AK4` in `tests/test_inbox_analyze_cache.py`, `tests/frontend/welcome.test.js` und `tests/frontend/inbox_loading_state.test.js`; alle Test-Artefakte strikt in temporären Verzeichnissen (`tempfile` / `MW_DATA_DIR`).
    - Keine Dateien außerhalb von E1 `Erlaubte Dateien` verändern; keine Änderungen aus E2 oder E3 vorziehen!
