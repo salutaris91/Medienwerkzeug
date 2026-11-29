@@ -772,6 +772,11 @@ def execute_streamfab_import(import_items, delete_items):
                         trash.send_to_trash(dir_path)
                     except Exception as e:
                         log_message(f"⚠️ Leerer Ordner konnte nicht in Quarantäne verschoben werden: {dir_path} ({e})")
+    try:
+        from gui.api.project_api import invalidate_inbox_cache
+        invalidate_inbox_cache()
+    except Exception as e:
+        log_message(f"⚠️ Inbox-Cache konnte nach StreamFab-Import nicht invalidiert werden: {e}")
     return count
 
 def find_files_recursively(directory, extensions=None):
@@ -4490,6 +4495,11 @@ def job_queue_worker():
                     cleanup_job_control(task_id, expected_ctrl=run_ctx.ctrl)
                 curr_thread.name = old_name
                 close_job_log(task_id)
+                try:
+                    from gui.api.project_api import invalidate_inbox_cache
+                    invalidate_inbox_cache()
+                except Exception as e:
+                    log_message(f"⚠️ Inbox-Cache konnte nach Job-Abschluss ({task_id}) nicht invalidiert werden: {e}")
                 job_queue.task_done()
 
 _rclone_about_cache = {}

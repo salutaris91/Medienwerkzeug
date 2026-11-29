@@ -13,7 +13,34 @@ export async function fetchYoutubeSubscriptions() {
     return res.ok ? await res.json() : null;
 }
 
-export async function fetchSmartInboxSuggestions() {
-    const res = await fetch("/api/inbox/analyze");
-    return res.ok ? await res.json() : null;
+export async function fetchSmartInboxSuggestions(options = {}) {
+    const { phase, force, signal, throwOnHttpError = false } = options || {};
+    const params = new URLSearchParams();
+    if (phase) {
+        params.set("phase", String(phase));
+    }
+    if (force) {
+        params.set("force", "1");
+    }
+    const qs = params.toString();
+    const url = qs ? `/api/inbox/analyze?${qs}` : "/api/inbox/analyze";
+    const res = signal ? await fetch(url, { signal }) : await fetch(url);
+    if (!res.ok) {
+        if (throwOnHttpError) {
+            let errMsg = `HTTP ${res.status}`;
+            try {
+                const errData = await res.json();
+                if (errData && errData.error) {
+                    errMsg = String(errData.error);
+                }
+            } catch (_) {
+                // ignore JSON parse failure on non-JSON error responses
+            }
+            const err = new Error(errMsg);
+            err.status = res.status;
+            throw err;
+        }
+        return null;
+    }
+    return await res.json();
 }

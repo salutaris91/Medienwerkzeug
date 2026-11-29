@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=127';
-import { cleanSeriesName } from './js/utils.js?v=127';
-import { formatBytes } from './js/format.js?v=127';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=127';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=127';
-import { fetchStats, fetchYoutubeSubscriptions, fetchSmartInboxSuggestions } from './js/welcome.js?v=127';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=127';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=127';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=127';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=127';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=127';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=127';
+import { applyTheme } from './js/theme.js?v=128';
+import { cleanSeriesName } from './js/utils.js?v=128';
+import { formatBytes } from './js/format.js?v=128';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=128';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=128';
+import { fetchStats, fetchYoutubeSubscriptions, fetchSmartInboxSuggestions } from './js/welcome.js?v=128';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=128';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=128';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=128';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=128';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=128';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=128';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -12703,9 +12703,22 @@ async function updateHomepageData(statusData) {
 
 
 
+    initSmartInboxRefreshControls();
+    const inboxRefreshPromise = refreshSmartInbox({ force: false });
+    const statsFetchPromise = (typeof fetchStats === "function"
+        ? fetchStats()
+        : fetch("/api/stats").then((r) => (r && r.ok ? r.json() : null))
+    ).then((data) => ({ ok: true, data }), (error) => ({ ok: false, error }));
+    const subsFetchPromise = (typeof fetchYoutubeSubscriptions === "function"
+        ? fetchYoutubeSubscriptions()
+        : fetch("/api/youtube/subscriptions").then((r) => (r && r.ok ? r.json() : null))
+    ).then((data) => ({ ok: true, data }), (error) => ({ ok: false, error }));
+
     // 4. Fetch Stats for NAS capacity and space savings
     try {
-        const statsData = await fetchStats();
+        const statsOutcome = await statsFetchPromise;
+        if (!statsOutcome.ok) throw statsOutcome.error;
+        const statsData = statsOutcome.data;
         if (statsData) {
             // NAS storage
             const nasInfo = statsData.nas;
@@ -12764,7 +12777,9 @@ async function updateHomepageData(statusData) {
 
     // 5. Fetch YouTube Subscriptions Count
     try {
-        const subsData = await fetchYoutubeSubscriptions();
+        const subsOutcome = await subsFetchPromise;
+        if (!subsOutcome.ok) throw subsOutcome.error;
+        const subsData = subsOutcome.data;
         if (subsData) {
             const subs = subsData.subscriptions || [];
             const abosText = document.getElementById("hero-abos-status-text");
@@ -12781,17 +12796,144 @@ async function updateHomepageData(statusData) {
         console.error("Error fetching subscriptions for homepage:", e);
     }
 
-    // 6. Fetch Smart Inbox Suggestions
-    try {
-        const analyzeData = await fetchSmartInboxSuggestions();
+    // 6. Wait for parallel Smart Inbox Suggestions fetch
+    await inboxRefreshPromise;
+}
+
+let smartInboxFetchSeq = 0;
+let lastSmartInboxUpdatedAt = null;
+
+function formatInboxFreshness(updatedAt, nowSec = Date.now() / 1000) {
+    if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt) || updatedAt <= 0) return "";
+    const tsSec = updatedAt > 1e11 ? updatedAt / 1000 : updatedAt;
+    const diffSec = Math.max(0, Math.floor(nowSec - tsSec));
+    if (diffSec < 60) return `Aktualisiert vor ${diffSec} s`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `Aktualisiert vor ${diffMin} min`;
+    const formatted = formatDateDe(tsSec);
+    return formatted ? `Aktualisiert: ${formatted}` : `Aktualisiert vor ${diffMin} min`;
+}
+
+function updateSmartInboxFreshnessUI(updatedAt) {
+    const freshnessEl = document.getElementById("smart-inbox-freshness");
+    if (freshnessEl) freshnessEl.textContent = formatInboxFreshness(updatedAt);
+}
+
+async function _callFetchSmartInbox(opts = {}) {
+    if (typeof fetchSmartInboxSuggestions === "function") return await fetchSmartInboxSuggestions(opts);
+    const params = new URLSearchParams();
+    if (opts.phase) params.set("phase", String(opts.phase));
+    if (opts.force) params.set("force", "1");
+    const qs = params.toString();
+    const url = qs ? `/api/inbox/analyze?${qs}` : "/api/inbox/analyze";
+    const res = opts.signal ? await fetch(url, { signal: opts.signal }) : await fetch(url);
+    return res && res.ok ? await res.json() : null;
+}
+
+function renderSmartInboxError(err) {
+    const smartInboxList = document.getElementById("smart-inbox-list");
+    if (!smartInboxList) return;
+    smartInboxList.setAttribute("aria-busy", "false");
+    const sortBar = document.getElementById("smart-inbox-sort-bar");
+    if (sortBar) sortBar.style.display = "none";
+    for (const id of ["smart-inbox-group-banner", "smart-inbox-bulk-actions"]) {
+        const bar = document.getElementById(id);
+        if (bar) { bar.style.display = "none"; bar.innerHTML = ""; }
+    }
+    const freshnessEl = document.getElementById("smart-inbox-freshness");
+    if (freshnessEl && freshnessEl.textContent === "Wird aktualisiert…") {
+        updateSmartInboxFreshnessUI(lastSmartInboxUpdatedAt);
+    }
+
+    const detailMsg = (err && err.message && err.message !== "Inbox-Analyse fehlgeschlagen")
+        ? err.message
+        : "Die Projekte in der Inbox konnten nicht geladen werden. Möglicherweise ist der Inbox-Ordner nicht erreichbar.";
+
+    smartInboxList.innerHTML = "";
+    const errorDiv = document.createElement("div");
+    errorDiv.className = "smart-inbox-error";
+    errorDiv.setAttribute("role", "alert");
+    const iconDiv = document.createElement("div");
+    iconDiv.className = "smart-inbox-error-icon";
+    iconDiv.setAttribute("aria-hidden", "true");
+    iconDiv.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`;
+    const bodyDiv = document.createElement("div");
+    bodyDiv.className = "smart-inbox-error-body";
+    const titleStrong = document.createElement("strong");
+    titleStrong.textContent = "Inbox-Analyse fehlgeschlagen";
+    const detailP = document.createElement("p");
+    detailP.className = "smart-inbox-error-detail";
+    detailP.textContent = String(detailMsg);
+    bodyDiv.appendChild(titleStrong);
+    bodyDiv.appendChild(detailP);
+    const retryBtn = document.createElement("button");
+    retryBtn.setAttribute("type", "button");
+    retryBtn.className = "btn btn-secondary btn-sm";
+    retryBtn.id = "btn-inbox-retry";
+    retryBtn.textContent = "Erneut versuchen";
+    retryBtn.addEventListener("click", () => refreshSmartInbox({ force: true }));
+    [iconDiv, bodyDiv, retryBtn].forEach((n) => errorDiv.appendChild(n));
+    smartInboxList.appendChild(errorDiv);
+}
+
+function initSmartInboxRefreshControls() {
+    const refreshBtn = document.getElementById("btn-inbox-refresh");
+    if (refreshBtn && refreshBtn.dataset.initialized !== "true") {
+        refreshBtn.dataset.initialized = "true";
+        refreshBtn.addEventListener("click", () => refreshSmartInbox({ force: true }));
+    }
+}
+
+async function refreshSmartInbox({ force = false } = {}) {
+    initSmartInboxRefreshControls();
+    const mySeq = ++smartInboxFetchSeq;
+    const isForce = Boolean(force);
+    const freshnessEl = document.getElementById("smart-inbox-freshness");
+    const refreshBtn = document.getElementById("btn-inbox-refresh");
+
+    if (isForce) {
+        if (freshnessEl) freshnessEl.textContent = "Wird aktualisiert…";
+        if (refreshBtn) refreshBtn.disabled = true;
+    }
+
+    const applyInboxResponse = (data, updateFreshness = true) => {
+        currentSmartInboxRawSuggestions = data.suggestions;
+        if (updateFreshness) {
+            const ts = typeof data.updated_at === "number" ? data.updated_at : null;
+            if (ts !== null) lastSmartInboxUpdatedAt = ts;
+            updateSmartInboxFreshnessUI(ts);
+        }
         const cardSmartInbox = document.getElementById("card-smart-inbox");
         const smartInboxList = document.getElementById("smart-inbox-list");
-        if (analyzeData && cardSmartInbox && smartInboxList) {
-            currentSmartInboxRawSuggestions = analyzeData.suggestions || [];
+        if (cardSmartInbox && smartInboxList) {
             renderSmartInboxList(currentSmartInboxRawSuggestions, activeProjectsProcessing);
         }
+    };
+
+    try {
+        const structData = await _callFetchSmartInbox({ phase: "structure", force: isForce });
+        if (mySeq !== smartInboxFetchSeq) return;
+        if (!structData || !Array.isArray(structData.suggestions)) {
+            throw new Error((structData && structData.error) || "Inbox-Analyse fehlgeschlagen");
+        }
+        applyInboxResponse(structData, !isForce || structData.codecs_complete !== false);
+
+        if (structData.codecs_complete === false) {
+            const fullData = await _callFetchSmartInbox({ phase: "full", force: isForce });
+            if (mySeq !== smartInboxFetchSeq) return;
+            if (!fullData || !Array.isArray(fullData.suggestions)) {
+                throw new Error((fullData && fullData.error) || "Inbox-Analyse fehlgeschlagen");
+            }
+            applyInboxResponse(fullData, true);
+        }
     } catch (e) {
+        if (mySeq !== smartInboxFetchSeq) return;
         console.error("Error fetching smart inbox suggestions:", e);
+        renderSmartInboxError(e);
+    } finally {
+        if (mySeq === smartInboxFetchSeq && refreshBtn) {
+            refreshBtn.disabled = false;
+        }
     }
 }
 
@@ -13950,6 +14092,9 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
     const sortBar = document.getElementById("smart-inbox-sort-bar");
     if (!cardSmartInbox || !smartInboxList) return;
 
+    initSmartInboxRefreshControls();
+    smartInboxList.setAttribute("aria-busy", "false");
+
     currentSmartInboxRawSuggestions = rawSuggestions || [];
     const suggestions = currentSmartInboxRawSuggestions;
     const currentProcessing = processingSet || new Set();
@@ -14189,7 +14334,11 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 badgeColor = "background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.3);";
             }
 
-            const reasonsHtml = (item.reasons || []).map(r => `<span style="font-size: 0.8em; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.05); color: var(--text-muted);">${escapeHTML(r)}</span>`).join(" ");
+            const reasonsList = (item.reasons || []).map(r => `<span style="font-size: 0.8em; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.05); color: var(--text-muted);">${escapeHTML(r)}</span>`);
+            if (item.codec_checked === false) {
+                reasonsList.push(`<span class="smart-inbox-analysis-chip" aria-live="polite"><span class="loading-spinner" style="width:10px; height:10px; border-width:2px; margin:0; display:inline-block; vertical-align:middle;"></span>Medienanalyse läuft…</span>`);
+            }
+            const reasonsHtml = reasonsList.join(" ");
 
             const metaSegments = [`${escapeHTML(String(item.video_count))} Datei(en)`];
             if (item.total_size !== null && item.total_size !== undefined && typeof item.total_size === 'number') {
@@ -14436,6 +14585,12 @@ if (typeof globalThis !== 'undefined') {
     globalThis.currentQueueJobs = currentQueueJobs;
     globalThis.setCurrentQueueJobs = (val) => { currentQueueJobs = val; };
     globalThis.getCurrentQueueJobs = () => currentQueueJobs;
+    globalThis.updateHomepageData = updateHomepageData;
+    globalThis.refreshSmartInbox = refreshSmartInbox;
+    globalThis.renderSmartInboxList = renderSmartInboxList;
+    globalThis.renderSmartInboxError = renderSmartInboxError;
+    globalThis.formatInboxFreshness = formatInboxFreshness;
+    globalThis.updateSmartInboxFreshnessUI = updateSmartInboxFreshnessUI;
 }
 
 function handleSmartInboxClick(projectName, mediaType, suggestionTitle) {

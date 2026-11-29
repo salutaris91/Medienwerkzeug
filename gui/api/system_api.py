@@ -118,11 +118,16 @@ def handle_api_settings():
             save_env_keys(env_updates)
             mw_metadata.reload_metadata_keys()
 
+        old_inbox_dir = load_settings().get("inbox_dir")
+
         def mutate(data):
             for k, v in params.items():
                 data[k] = v
 
         if update_settings(mutate):
+            if "inbox_dir" in params and params.get("inbox_dir") != old_inbox_dir:
+                from gui.api.project_api import invalidate_inbox_cache
+                invalidate_inbox_cache(clear_codec_cache=True)
             return jsonify({"status": "success", "fields": field_feedback})
         else:
             return jsonify({"error": "Failed to save settings"}), 500
@@ -237,6 +242,9 @@ def _post_profile_logic():
     if not show_name or not profile_data:
         return jsonify({"error": "show_name or profile parameter is missing"}), 400
     success = save_show_profile(show_name, profile_data)
+    if success:
+        from gui.api.project_api import invalidate_inbox_cache
+        invalidate_inbox_cache()
     return jsonify({"success": success})
 
 @system_api.route('/profile', methods=['GET', 'POST'])
@@ -873,6 +881,8 @@ def api_profiles():
         if action == "delete":
             if os.path.exists(filepath):
                 os.remove(filepath)
+            from gui.api.project_api import invalidate_inbox_cache
+            invalidate_inbox_cache()
             return jsonify({"status": "success"})
 
         elif action == "save":
@@ -881,6 +891,8 @@ def api_profiles():
                 return jsonify({"status": "error", "message": "Keine Daten übergeben."}), 400
             with open(filepath, 'w') as file:
                 json.dump(data, file, indent=2)
+            from gui.api.project_api import invalidate_inbox_cache
+            invalidate_inbox_cache()
             return jsonify({"status": "success"})
 
         return jsonify({"status": "error", "message": "Unbekannte Aktion."}), 400

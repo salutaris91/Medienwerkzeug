@@ -241,15 +241,20 @@ class TestInboxSuggestions(unittest.TestCase):
         self.assertEqual(single_sug["single_video_query"], "The.Walking.Dead")
         self.assertEqual(single_sug["video_count"], 1)
 
-        # (b) Folder with 2 videos by 10-ext list does NOT have either field; video_count is 1 (6-ext list)
+        # (b) Folder with 2 videos by unified 10-ext list has video_count == 2 and no single_video_* fields
         self.assertIn("MixedFolder.S01", suggestions)
         mixed_sug = suggestions["MixedFolder.S01"]
         self.assertNotIn("single_video_relpath", mixed_sug)
         self.assertNotIn("single_video_query", mixed_sug)
-        self.assertEqual(mixed_sug["video_count"], 1)
+        self.assertEqual(mixed_sug["video_count"], 2)
 
-        # (c) Folder with 0 videos by 6-ext list does not appear at all
-        self.assertNotIn("FlvOnlyFolder", suggestions)
+        # (c) Folder with 1 .flv video appears with video_count == 1 and single_video_relpath
+        self.assertIn("FlvOnlyFolder", suggestions)
+        flv_sug = suggestions["FlvOnlyFolder"]
+        self.assertEqual(flv_sug["video_count"], 1)
+        self.assertEqual(flv_sug["single_video_relpath"], "FlvOnlyFolder/Video.flv")
+        self.assertEqual(flv_sug["single_video_query"], "FlvOnlyFolder")
+        self.assertEqual(flv_sug["video_filenames"], ["Video.flv"])
 
         # (d) Standalone file does NOT have the additive fields
         self.assertIn("The.Walking.Dead.S11E24.mkv", suggestions)

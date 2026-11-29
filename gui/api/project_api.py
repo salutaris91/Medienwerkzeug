@@ -865,7 +865,8 @@ def handle_api_paths_clean():
         if outbox_dir and os.path.exists(outbox_dir):
             cleaned_outbox = cleanup_empty_dirs(outbox_dir)
             deleted_dirs.extend([f"output/{d}" for d in cleaned_outbox])
-            
+
+        invalidate_inbox_cache()
         return jsonify({
             "status": "ok",
             "deleted_files": deleted_files,
@@ -949,7 +950,8 @@ def handle_api_clean_project():
                         deleted_dirs.append(os.path.relpath(path_d, target_dir))
                     except Exception as e:
                         log_message(f"⚠️ Leerer Ordner konnte nicht in Quarantäne verschoben werden: {path_d} ({e})")
-                        
+
+    invalidate_inbox_cache()
     return jsonify({
         "status": "ok",
         "deleted_files": deleted_files,
@@ -991,6 +993,7 @@ def handle_api_delete_project():
         
     try:
         trash.send_to_trash(target_dir_abs, force=True)
+        invalidate_inbox_cache()
         def log_message(m): print(m)
         log_message(f"🗑️ Ordner erfolgreich in Quarantäne verschoben: {project}")
         return jsonify({"status": "success"})
@@ -1072,7 +1075,8 @@ def handle_api_merge_projects():
         remaining = [f for f in os.listdir(source_dir_abs) if not f.startswith('.')]
         if len(remaining) == 0:
             trash.send_to_trash(source_dir_abs, force=True)
-            
+
+        invalidate_inbox_cache()
         log_message(f"🔄 Ordner zusammengeführt: '{source}' -> '{target}'")
         return jsonify({"status": "success"})
     except Exception as e:
@@ -1171,7 +1175,8 @@ def handle_api_split_project_file():
                     log_message(f"🗑️ Quellordner in Quarantäne verschoben, da leer: {project}")
                 except Exception as e:
                     log_message(f"⚠️ Fehler beim Löschen des leeren Quellordners {project}: {e}")
-                    
+
+        invalidate_inbox_cache()
         return jsonify({
             "status": "success",
             "new_project": new_project_name
@@ -1190,8 +1195,95 @@ from gui.core.utils import load_settings, load_show_profile, clean_show_name
 import gui.core.media as media
 import gui.core.trash as trash
 
+_INBOX_CACHE_TTL = 60
 _inbox_cache = {}
 _inbox_cache_time = 0
+_inbox_cache_codecs_complete = True
+_inbox_generation = 0
+_last_inbox_updated_at = 0
+_inbox_state_lock = threading.Lock()
+_inbox_inflight_probes = {}
+_active_scans_count = 0
+
+
+def _get_inbox_codec_cache_path():
+    from gui.core.persistence import get_data_dir_path
+    return os.path.join(get_data_dir_path(), "inbox_codec_cache.json")
+
+
+def _load_inbox_codec_cache():
+    cache_path = _get_inbox_codec_cache_path()
+    if not os.path.exists(cache_path):
+        return {}
+    try:
+        with open(cache_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        log_message(f"⚠️ Codec-Cache konnte nicht geladen werden ({cache_path}): {e}")
+        return {}
+
+
+def _save_inbox_codec_cache(cache_dict):
+    cache_path = _get_inbox_codec_cache_path()
+    os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+    tmp_path = f"{cache_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(cache_dict, f, indent=2, sort_keys=True)
+        os.replace(tmp_path, cache_path)
+    except Exception as e:
+        log_message(f"⚠️ Codec-Cache konnte nicht gespeichert werden ({cache_path}): {e}")
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _valid_cached_codec(entry, mtime_ns, fsize):
+    c = entry.get("codec") if isinstance(entry, dict) else None
+    if isinstance(entry, dict) and mtime_ns is not None and entry.get("mtime_ns") == mtime_ns and entry.get("size") == fsize and isinstance(c, str) and c.strip():
+        return c.strip().lower()
+    return None
+
+
+def invalidate_inbox_cache(clear_codec_cache=False):
+    global _inbox_cache, _inbox_cache_time, _inbox_cache_codecs_complete, _inbox_generation
+    with _inbox_state_lock:
+        _inbox_generation += 1
+        _inbox_cache = []
+        _inbox_cache_time = 0
+        _inbox_cache_codecs_complete = True
+        _inbox_inflight_probes.clear()
+        if clear_codec_cache and os.path.exists(_get_inbox_codec_cache_path()):
+            _save_inbox_codec_cache({})
+
+
+def _probe_file_single_flight(start_gen, vf, rel_vf, mtime_ns, fsize):
+    probe_key = (start_gen, rel_vf, mtime_ns, fsize)
+    with _inbox_state_lock:
+        entry = _inbox_inflight_probes.get(probe_key)
+        is_leader = entry is None
+        if is_leader:
+            entry = {"event": threading.Event(), "result": None}
+            _inbox_inflight_probes[probe_key] = entry
+    if is_leader:
+        try:
+            raw_codec = media.get_video_codec(vf)
+            entry["result"] = raw_codec.strip().lower() if isinstance(raw_codec, str) and raw_codec.strip() else None
+        except Exception as e:
+            log_message(f"⚠️ Fehler bei der Codec-Prüfung ({vf}): {e}")
+            entry["result"] = None
+        finally:
+            if entry["result"] is None:
+                with _inbox_state_lock:
+                    if _inbox_inflight_probes.get(probe_key) is entry:
+                        del _inbox_inflight_probes[probe_key]
+            entry["event"].set()
+    else:
+        entry["event"].wait()
+    return entry["result"]
 
 def clean_scene_tags(name):
     if not name:
@@ -1315,29 +1407,66 @@ def get_cleaner_suggested_query(folder_name, video_name_no_ext):
     # Fallback
     return clean_scene_tags(folder_name)
 
-def get_inbox_suggestions():
-    global _inbox_cache, _inbox_cache_time
+def get_inbox_suggestions(phase="full", force=False):
+    global _inbox_cache, _inbox_cache_time, _inbox_cache_codecs_complete, _last_inbox_updated_at, _active_scans_count
+    normalized_phase = "structure" if str(phase or "full").strip().lower() == "structure" else "full"
+    force = bool(force)
     now = time.time()
 
-    # 30s Cache
-    if now - _inbox_cache_time < 30:
-        return _inbox_cache
+    with _inbox_state_lock:
+        if not force and _inbox_cache_time > 0 and isinstance(_inbox_cache, list) and (now - _inbox_cache_time < _INBOX_CACHE_TTL):
+            if normalized_phase == "structure" or _inbox_cache_codecs_complete:
+                _last_inbox_updated_at = _inbox_cache_time
+                return list(_inbox_cache)
+        if force:
+            for k in list(_inbox_inflight_probes.keys()):
+                if _inbox_inflight_probes[k]["event"].is_set():
+                    del _inbox_inflight_probes[k]
+        start_gen = _inbox_generation
+        _active_scans_count += 1
+
+    try:
+        return _scan_inbox_suggestions(normalized_phase, force, start_gen, now)
+    finally:
+        with _inbox_state_lock:
+            _active_scans_count -= 1
+            if _active_scans_count <= 0:
+                _active_scans_count = 0
+                _inbox_inflight_probes.clear()
+
+
+def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
+    global _inbox_cache, _inbox_cache_time, _inbox_cache_codecs_complete, _last_inbox_updated_at
+    from concurrent.futures import ThreadPoolExecutor
 
     settings = load_settings()
     inbox_dir = settings.get("inbox_dir")
     
     if not inbox_dir or not os.path.exists(inbox_dir):
+        with _inbox_state_lock:
+            _last_inbox_updated_at = now
+            if _inbox_generation == start_gen and not (normalized_phase == "structure" and force):
+                _inbox_cache = []
+                _inbox_cache_time = now
+                _inbox_cache_codecs_complete = True
         return []
         
+    disk_codec_cache = {} if force else _load_inbox_codec_cache()
+    updated_codec_cache = {}
+    all_vf_stats = {}
+    seen_video_relpaths = set()
+    codec_cache_dirty = False
     suggestions = []
+    video_exts = GROUP_VIDEO_EXTENSIONS
 
     for item in os.listdir(inbox_dir):
-        if item.startswith('.'):
+        if item.startswith('.') or item.lower().endswith('_neu.mkv'):
             continue
 
         full_path = os.path.join(inbox_dir, item)
+        if os.path.islink(full_path):
+            continue
         is_dir = os.path.isdir(full_path)
-        video_exts = {'.mp4', '.mkv', '.avi', '.mov', '.ts', '.webm'}
 
         if not is_dir:
             ext = os.path.splitext(item)[1].lower()
@@ -1350,49 +1479,95 @@ def get_inbox_suggestions():
         group_video_files = []
 
         if is_dir:
-            for root, dirs, files in os.walk(full_path):
+            for root, dirs, files in os.walk(full_path, followlinks=False):
+                dirs[:] = [
+                    d for d in dirs
+                    if not d.startswith('.') and not os.path.islink(os.path.join(root, d))
+                ]
                 for f in files:
-                    if not f.startswith('.'):
+                    if not f.startswith('.') and not f.lower().endswith('_neu.mkv'):
+                        fpath = os.path.join(root, f)
+                        if os.path.islink(fpath):
+                            continue
                         f_ext = os.path.splitext(f)[1].lower()
                         if f_ext in video_exts:
-                            video_files.append(os.path.join(root, f))
+                            video_files.append(fpath)
+                            group_video_files.append(fpath)
                         elif f_ext == '.nfo':
-                            nfo_files.append(os.path.join(root, f))
-                        if f_ext in GROUP_VIDEO_EXTENSIONS:
-                            group_video_files.append(os.path.join(root, f))
+                            nfo_files.append(fpath)
         else:
             video_files.append(full_path)
 
         video_count = len(video_files)
         if video_count == 0:
             continue
-            
-        # Check codecs for up to 10 video files to avoid disk overhead
-        has_inefficient = False
-        files_to_check = video_files[:10]
-        from concurrent.futures import ThreadPoolExecutor
-        try:
-            with ThreadPoolExecutor(max_workers=min(len(files_to_check), 5)) as executor:
-                codecs = list(executor.map(media.get_video_codec, files_to_check))
-            for codec in codecs:
-                if codec and not is_efficient_video_codec(codec):
-                    has_inefficient = True
-                    break
-        except Exception as e:
-            print(f"Error checking codecs in suggestions: {e}")
 
         # Compute total_size and modified_at via os.stat over video_files
         total_size = 0
         mtimes = []
+        vf_stats = {}
         for vf in video_files:
+            rel_vf = os.path.relpath(vf, inbox_dir).replace('\\', '/')
+            seen_video_relpaths.add(rel_vf)
             try:
                 st = os.stat(vf)
                 total_size += st.st_size
                 mtimes.append(st.st_mtime)
+                mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
+                vf_stats[vf] = (rel_vf, int(mtime_ns), int(st.st_size))
             except OSError as e:
                 log_message(f"⚠️ Datei konnte für Größen-/Datums-Berechnung nicht gelesen werden ({vf}): {e}")
+                vf_stats[vf] = (rel_vf, None, None)
 
         modified_at = int(max(mtimes)) if mtimes else None
+
+        # Check codecs for all video files using persistent (relpath, mtime_ns, size) cache
+        has_inefficient = False
+        codec_checked = True
+        files_to_check = video_files
+        cached_codecs = []
+        files_needing_probe = []
+
+        for vf in files_to_check:
+            rel_vf, mtime_ns, fsize = vf_stats.get(vf, (os.path.relpath(vf, inbox_dir).replace('\\', '/'), None, None))
+            all_vf_stats[rel_vf] = (mtime_ns, fsize)
+            norm_cached = None if force else _valid_cached_codec(disk_codec_cache.get(rel_vf), mtime_ns, fsize)
+            if norm_cached is not None:
+                cached_codecs.append(norm_cached)
+                updated_codec_cache[rel_vf] = {"mtime_ns": mtime_ns, "size": fsize, "codec": norm_cached}
+            else:
+                files_needing_probe.append(vf)
+
+        if not files_needing_probe:
+            codec_checked = True
+            has_inefficient = any(c and not is_efficient_video_codec(c) for c in cached_codecs)
+        elif normalized_phase == "structure":
+            codec_checked = False
+            has_inefficient = any(c and not is_efficient_video_codec(c) for c in cached_codecs)
+        else:
+            try:
+                def _probe_one(target_vf):
+                    r_vf, m_ns, f_sz = vf_stats.get(target_vf, (os.path.relpath(target_vf, inbox_dir).replace('\\', '/'), None, None))
+                    return _probe_file_single_flight(start_gen, target_vf, r_vf, m_ns, f_sz)
+
+                with ThreadPoolExecutor(max_workers=4) as executor:
+                    probed_codecs = list(executor.map(_probe_one, files_needing_probe))
+            except Exception as e:
+                log_message(f"⚠️ Fehler bei der Codec-Prüfung in der Inbox-Analyse: {e}")
+                probed_codecs = [None] * len(files_needing_probe)
+
+            valid_probed_codecs = []
+            for vf, probed_codec in zip(files_needing_probe, probed_codecs):
+                norm_probed = probed_codec.strip().lower() if isinstance(probed_codec, str) and probed_codec.strip() else None
+                if norm_probed is not None:
+                    valid_probed_codecs.append(norm_probed)
+                    rel_vf, mtime_ns, fsize = vf_stats.get(vf, (None, None, None))
+                    if rel_vf and mtime_ns is not None and fsize is not None:
+                        updated_codec_cache[rel_vf] = {"mtime_ns": mtime_ns, "size": fsize, "codec": norm_probed}
+                        codec_cache_dirty = True
+
+            codec_checked = len(valid_probed_codecs) == len(files_needing_probe)
+            has_inefficient = any(c and not is_efficient_video_codec(c) for c in (cached_codecs + valid_probed_codecs))
             
         # Check NFO files for Doku keywords
         is_doku = False
@@ -1518,6 +1693,7 @@ def get_inbox_suggestions():
             "suggested_query": suggested_query,
             "video_count": video_count,
             "has_inefficient_codec": has_inefficient,
+            "codec_checked": codec_checked,
             "reasons": reasons,
             "modified_at": modified_at,
             "total_size": total_size,
@@ -1563,18 +1739,72 @@ def get_inbox_suggestions():
             suggestion_entry["single_video_query"] = single_query
 
         suggestions.append(suggestion_entry)
-            
-    _inbox_cache = suggestions
-    _inbox_cache_time = now
-    
+
+    if any(rel_vf not in updated_codec_cache for rel_vf in disk_codec_cache):
+        codec_cache_dirty = True
+
+    codecs_complete = (
+        False
+        if (normalized_phase == "structure" and force)
+        else all(bool(s.get("codec_checked", True)) for s in suggestions)
+    )
+    finished_ts = time.time()
+    with _inbox_state_lock:
+        if _inbox_generation == start_gen:
+            _last_inbox_updated_at = finished_ts
+            if normalized_phase == "full" and (codec_cache_dirty or force):
+                merged_cache = {}
+                if not force:
+                    current_disk = _load_inbox_codec_cache()
+                    for rel_vf, (m_ns, f_sz) in all_vf_stats.items():
+                        c_norm = _valid_cached_codec(current_disk.get(rel_vf), m_ns, f_sz)
+                        if c_norm is not None:
+                            merged_cache[rel_vf] = {"mtime_ns": m_ns, "size": f_sz, "codec": c_norm}
+                for rel_vf, entry in updated_codec_cache.items():
+                    if rel_vf in seen_video_relpaths:
+                        merged_cache[rel_vf] = entry
+                _save_inbox_codec_cache(merged_cache)
+
+            if not (normalized_phase == "structure" and force):
+                if normalized_phase == "full" or not (
+                    _inbox_cache_time > 0
+                    and isinstance(_inbox_cache, list)
+                    and _inbox_cache_codecs_complete
+                    and not codecs_complete
+                ):
+                    _inbox_cache = suggestions
+                    _inbox_cache_time = finished_ts
+                    _inbox_cache_codecs_complete = codecs_complete
+
     return suggestions
+
+
+def get_inbox_analyze_envelope(phase="full", force=False):
+    normalized_phase = "structure" if str(phase or "full").strip().lower() == "structure" else "full"
+    force = bool(force)
+    suggestions = get_inbox_suggestions(phase=normalized_phase, force=force)
+    if normalized_phase == "structure" and force:
+        codecs_complete = False
+    else:
+        codecs_complete = all(bool(item.get("codec_checked", True)) for item in suggestions)
+    updated_at = _inbox_cache_time if (_inbox_cache_time > 0 and not (normalized_phase == "structure" and force)) else (_last_inbox_updated_at or time.time())
+    return {
+        "suggestions": suggestions,
+        "updated_at": updated_at,
+        "codecs_complete": codecs_complete,
+    }
 
 
 @project_api.route('/inbox/analyze', methods=['GET'])
 def api_inbox_analyze():
     try:
-        return jsonify({'suggestions': get_inbox_suggestions()})
+        phase_arg = (request.args.get("phase") or "full").strip().lower()
+        phase = "structure" if phase_arg == "structure" else "full"
+        force_arg = (request.args.get("force") or "").strip().lower()
+        force = force_arg in ("1", "true", "yes")
+        return jsonify(get_inbox_analyze_envelope(phase=phase, force=force))
     except Exception as e:
         import traceback
-        print('Error in analyze_inbox:', traceback.format_exc())
-        return jsonify({'suggestions': []})
+        err_trace = traceback.format_exc()
+        log_message(f"❌ Fehler in /api/inbox/analyze: {e}\n{err_trace}")
+        return jsonify({"error": str(e), "suggestions": []}), 500

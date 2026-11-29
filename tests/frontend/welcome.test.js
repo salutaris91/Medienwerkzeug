@@ -129,3 +129,41 @@ test('fetchSmartInboxSuggestions - network error', async () => {
         restoreFetch();
     }
 });
+
+test('fetchSmartInboxSuggestions - supports optional phase, force, signal and throwOnHttpError while staying backwards-compatible', async () => {
+    const calls = [];
+    globalThis.fetch = (url, opts) => {
+        calls.push({ url, opts });
+        return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ suggestions: [], updated_at: 1700000000, codecs_complete: true })
+        });
+    };
+
+    try {
+        await fetchSmartInboxSuggestions();
+        assert.strictEqual(calls[0].url, '/api/inbox/analyze');
+        assert.strictEqual(calls[0].opts, undefined);
+
+        await fetchSmartInboxSuggestions({ phase: 'structure' });
+        assert.strictEqual(calls[1].url, '/api/inbox/analyze?phase=structure');
+
+        const ctrl = new AbortController();
+        await fetchSmartInboxSuggestions({ phase: 'full', force: true, signal: ctrl.signal });
+        assert.strictEqual(calls[2].url, '/api/inbox/analyze?phase=full&force=1');
+        assert.strictEqual(calls[2].opts.signal, ctrl.signal);
+
+        globalThis.fetch = () => Promise.resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ error: 'Inbox kaputt', suggestions: [] })
+        });
+        await assert.rejects(
+            async () => { await fetchSmartInboxSuggestions({ phase: 'structure', throwOnHttpError: true }); },
+            /Inbox kaputt/
+        );
+    } finally {
+        restoreFetch();
+    }
+});
