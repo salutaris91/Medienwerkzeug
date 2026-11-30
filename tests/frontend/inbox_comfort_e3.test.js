@@ -468,29 +468,55 @@ test('E3-AK1: renderQueue registers project_name + job.files with state priority
     assert.strictEqual(seasonBtns[0].disabled, true);
 });
 
-test('E3-AK2: Slim sidebar without duplicate project list or drag-and-drop, secondary clean button, icon-only quarantine button, unescaped titles, and 11-ext regex', async () => {
+test('E3-AK2: Clean sidebar without INBOX block or drag-and-drop (1a), 2s poll checkbox-lock preservation, secondary clean button, icon-only quarantine button, unescaped titles, and 11-ext regex', async () => {
     const { getEl, confirms, deletedProjects } = setupEnv();
+    const { renderQueue } = globalThis.__e3;
     const appJsRaw = fs.readFileSync(appJsPath, 'utf8');
     const indexHtmlRaw = fs.readFileSync(indexHtmlPath, 'utf8');
 
-    // (a) initSidebarDragAndDrop removed & slim sidebar renders 3 entries
+    // (a) Sidebar INBOX block & initSidebarDragAndDrop removed (1a: Startseite -> Deine Projekte only)
     assert.strictEqual(appJsRaw.includes('initSidebarDragAndDrop'), false, 'initSidebarDragAndDrop must be removed');
-    const selectedCalls = [];
-    globalThis.__e3.setSelectProjectSpy((p) => selectedCalls.push(p));
+    assert.strictEqual(indexHtmlRaw.includes('id="section-project-folders"'), false, 'index.html omits duplicate sidebar INBOX block');
+    assert.strictEqual(indexHtmlRaw.includes('id="nav-inbox-projects"'), false, 'index.html omits #nav-inbox-projects');
+    assert.ok(indexHtmlRaw.includes('id="master-btn-home"'), 'index.html keeps Startseite button');
 
     globalThis.renderProjectList(['ProjectA', 'ProjectB', 'ProjectC'], { ProjectA: true });
     assert.strictEqual(getEl('project-folders-count').textContent, '3');
     const sidebarItems = globalThis.document.querySelectorAll('#project-list-container .project-item');
-    assert.strictEqual(sidebarItems.length, 3, 'Sidebar renders only 3 navigation entries');
+    assert.strictEqual(sidebarItems.length, 0, 'renderProjectList does not populate sidebar project items');
     assert.strictEqual(globalThis.document.querySelectorAll('#project-list-container .project-item-delete').length, 0);
 
-    await sidebarItems[0].click();
-    assert.strictEqual(getEl('view-empty').classList.contains('active'), true);
-    assert.strictEqual(getEl('card-smart-inbox').scrollCalls, 1);
+    // 2s pollQueue -> renderQueue -> updateProjectProcessingStatus preserves mutual movie/series checkbox locks
+    globalThis.renderSmartInboxList([
+        { project: 'SeriesEp.S01E01.mkv', is_dir: false, media_type: 'tv', video_count: 1, reasons: [] },
+        { project: 'MovieItem.2024.mkv', is_dir: false, media_type: 'movie', video_count: 1, reasons: [] },
+        { project: 'ActiveGroupFolder', is_dir: true, single_video_relpath: 'ActiveGroupFolder/S01E02.mkv', media_type: 'tv', video_count: 1, reasons: [] }
+    ], new Set());
+    const rowsByProj = Object.fromEntries(
+        globalThis.document.querySelectorAll('#smart-inbox-list .smart-inbox-item').map(r => [r.getAttribute('data-project'), r])
+    );
+    const seriesRowCb = rowsByProj['SeriesEp.S01E01.mkv'].querySelector('.smart-inbox-cb');
+    const movieRowCb = rowsByProj['MovieItem.2024.mkv'].querySelector('.smart-inbox-movie-cb');
+    const groupMemberCb = rowsByProj['ActiveGroupFolder'].querySelector('.smart-inbox-cb');
 
-    await sidebarItems[1].click();
-    await sidebarItems[2].click();
-    assert.deepStrictEqual(selectedCalls, ['', '__inbox_recursive__']);
+    seriesRowCb.checked = true;
+    await seriesRowCb.dispatchEvent({ type: 'change' });
+    assert.strictEqual(movieRowCb.disabled, true, 'Movie checkbox locked when series checkbox selected');
+
+    // Simulate 2s pollQueue tick with an active files[] group job on ActiveGroupFolder
+    renderQueue([{ id: 'q-grp', status: 'running', project_name: '', files: ['ActiveGroupFolder/S01E02.mkv'] }]);
+    assert.strictEqual(movieRowCb.disabled, true, 'Movie checkbox stays disabled across 2s renderQueue poll');
+    assert.strictEqual(groupMemberCb.disabled, true, 'Group member checkbox stays disabled via isInboxProjectProcessing');
+
+    // Clear series selection, select movie checkbox -> series checkbox stays locked across renderQueue poll
+    seriesRowCb.checked = false;
+    await seriesRowCb.dispatchEvent({ type: 'change' });
+    movieRowCb.checked = true;
+    await movieRowCb.dispatchEvent({ type: 'change' });
+    renderQueue([]);
+    assert.strictEqual(seriesRowCb.disabled, true, 'Series checkbox stays disabled across 2s renderQueue poll when movie selected');
+    movieRowCb.checked = false;
+    await movieRowCb.dispatchEvent({ type: 'change' });
 
     // (b) #btn-paths-clean-trigger, compact workspace paths & .btn-delete-smart
     assert.match(indexHtmlRaw, /class="btn btn-secondary btn-xs"[^>]*id="btn-paths-clean-trigger"[^>]*>Inbox &amp; Outbox aufräumen…<\/button>/);

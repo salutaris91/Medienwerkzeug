@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=129';
-import { cleanSeriesName } from './js/utils.js?v=129';
-import { formatBytes } from './js/format.js?v=129';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=129';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=129';
-import { fetchStats, fetchYoutubeSubscriptions, fetchSmartInboxSuggestions } from './js/welcome.js?v=129';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=129';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=129';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=129';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=129';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=129';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=129';
+import { applyTheme } from './js/theme.js?v=130';
+import { cleanSeriesName } from './js/utils.js?v=130';
+import { formatBytes } from './js/format.js?v=130';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=130';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=130';
+import { fetchStats, fetchYoutubeSubscriptions, fetchSmartInboxSuggestions } from './js/welcome.js?v=130';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=130';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=130';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=130';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=130';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=130';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=130';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -2425,12 +2425,12 @@ async function loadStatus(forceNasCheck = false) {
             sfBtn.classList.add("hidden");
         }
 
-        // Render project lists (sidebar)
-        renderProjectList(data.projects, data.project_types);
-
-        // Update Welcome Dashboard if elements exist (includes folder-size warnings)
-        if (typeof updateHomepageData === "function") {
-            updateHomepageData(data);
+        // Render project lists & welcome dashboard when valid /api/status payload is present
+        if (Array.isArray(data.projects)) {
+            renderProjectList(data.projects, data.project_types);
+            if (typeof updateHomepageData === "function") {
+                updateHomepageData(data);
+            }
         }
 
     } catch (e) {
@@ -2474,22 +2474,6 @@ function openQueuePanel() {
         queuePanel.classList?.remove("hidden");
         queuePanel.classList?.add("open");
         queuePanel.style.transform = "translateX(0)";
-    }
-}
-
-function jumpToSmartInbox() {
-    if (typeof window !== "undefined" && typeof window.goHome === "function") {
-        window.goHome();
-    } else {
-        document.querySelectorAll(".project-item").forEach(item => item.classList?.remove("active"));
-        document.querySelectorAll(".view-panel").forEach(p => { p.classList?.add("hidden"); p.classList?.remove("active"); });
-        const emptyView = document.getElementById("view-empty");
-        if (emptyView) { emptyView.classList?.remove("hidden"); emptyView.classList?.add("active"); }
-        currentProject = "";
-    }
-    const inboxCard = document.getElementById("card-smart-inbox");
-    if (inboxCard && typeof inboxCard.scrollIntoView === "function") {
-        inboxCard.scrollIntoView({ behavior: "smooth", block: "start" });
     }
 }
 
@@ -2544,60 +2528,17 @@ function getInboxGroupJobStatus(members, procSet = activeProjectsProcessing) {
 }
 
 function renderProjectList(projects, projectTypes) {
-    const currentJson = JSON.stringify({ projects, projectTypes });
+    const safeProjects = Array.isArray(projects) ? projects : [];
+    const currentJson = JSON.stringify({ projects: safeProjects, projectTypes });
     if (currentJson === lastProjectListJson && currentProject === lastActiveProject) {
-        return; // Skip DOM update if data hasn't changed
+        return; // Skip update if data hasn't changed
     }
     lastProjectListJson = currentJson;
     lastActiveProject = currentProject;
-    const sectionEl = document.getElementById("section-project-folders");
-    if (sectionEl) {
-        sectionEl.classList?.remove("hidden");
-        sectionEl.classList?.remove("collapsible-section");
-        if (sectionEl.style && sectionEl.style.display === "none") sectionEl.style.display = "";
-    }
-    const container = document.getElementById("project-list-container");
-    if (!container) return;
     const countEl = document.getElementById("project-folders-count");
     if (countEl) {
-        countEl.textContent = projects.length;
+        countEl.textContent = String(safeProjects.length);
     }
-
-    // Save current active list name to keep it selected
-    let html = `
-        <button type="button" class="project-item" id="nav-inbox-projects" data-nav-target="card-smart-inbox">
-            <span class="project-item-name">
-                <span class="nav-icon" aria-hidden="true"></span>
-                <span class="nav-label">Inbox-Projekte</span>
-            </span>
-            <span class="badge inline-style-5" id="project-folders-count">${projects.length}</span>
-        </button>
-        <button class="project-item ${currentProject === "" ? "active" : ""}" data-project="">
-            <span class="project-item-name">
-                <span class="nav-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" style="height:14px; width:14px; color:var(--accent);"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></span>
-                <span class="nav-label">Unsortierte Einzeldateien</span>
-            </span>
-        </button>
-        <button class="project-item ${currentProject === "__inbox_recursive__" ? "active" : ""}" data-project="__inbox_recursive__">
-            <span class="project-item-name">
-                <span class="nav-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" style="height:14px; width:14px; color:var(--accent);"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg></span>
-                <span class="nav-label">Alle Dateien (inkl. Unterordner)</span>
-            </span>
-        </button>
-    `;
-
-    container.innerHTML = html;
-
-    // Bind click events
-    container.querySelectorAll(".project-item").forEach(item => {
-        if (item.id === "nav-inbox-projects" || item.getAttribute("data-nav-target") === "card-smart-inbox") {
-            bindSingleClickAction(item, () => jumpToSmartInbox());
-        } else if (item.hasAttribute("data-project")) {
-            const p = item.getAttribute("data-project");
-            bindSingleClickAction(item, () => selectProject(p));
-        }
-    });
-
     updateSidebarProcessingStates(activeProjectsProcessing);
 }
 
@@ -2778,6 +2719,7 @@ function updateProjectProcessingStatus(activeProjects) {
         applyBtn.style.opacity = isGroupProc ? "0.5" : "";
         applyBtn.style.cursor = isGroupProc ? "not-allowed" : "";
     });
+    syncExclusiveCheckboxLocks();
 }
 
 function configureSmartInboxButton(btn, projectName, isProcessing, jobStatus = null) {
@@ -12904,13 +12846,15 @@ async function updateHomepageData(statusData) {
 
     initSmartInboxRefreshControls();
     const inboxRefreshPromise = refreshSmartInbox({ force: false });
-    const statsFetchPromise = (typeof fetchStats === "function"
-        ? fetchStats()
-        : fetch("/api/stats").then((r) => (r && r.ok ? r.json() : null))
+    const statsFetchPromise = Promise.resolve(
+        typeof fetchStats === "function"
+            ? fetchStats()
+            : fetch("/api/stats").then((r) => (r && r.ok ? r.json() : null))
     ).then((data) => ({ ok: true, data }), (error) => ({ ok: false, error }));
-    const subsFetchPromise = (typeof fetchYoutubeSubscriptions === "function"
-        ? fetchYoutubeSubscriptions()
-        : fetch("/api/youtube/subscriptions").then((r) => (r && r.ok ? r.json() : null))
+    const subsFetchPromise = Promise.resolve(
+        typeof fetchYoutubeSubscriptions === "function"
+            ? fetchYoutubeSubscriptions()
+            : fetch("/api/youtube/subscriptions").then((r) => (r && r.ok ? r.json() : null))
     ).then((data) => ({ ok: true, data }), (error) => ({ ok: false, error }));
 
     // 4. Fetch Stats for NAS capacity and space savings
@@ -13032,14 +12976,17 @@ async function _callFetchSmartInbox(opts = {}) {
 function renderSmartInboxError(err) {
     const smartInboxList = document.getElementById("smart-inbox-list");
     if (!smartInboxList) return;
-    smartInboxList.setAttribute("aria-busy", "false");
+    smartInboxList.setAttribute?.("aria-busy", "false");
     const filterBar = document.getElementById("smart-inbox-filter-bar");
-    if (filterBar) filterBar.style.display = "none";
+    if (filterBar && filterBar.style) filterBar.style.display = "none";
     const sortBar = document.getElementById("smart-inbox-sort-bar");
-    if (sortBar) sortBar.style.display = "none";
+    if (sortBar && sortBar.style) sortBar.style.display = "none";
     for (const id of ["smart-inbox-group-banner", "smart-inbox-bulk-actions"]) {
         const bar = document.getElementById(id);
-        if (bar) { bar.style.display = "none"; bar.innerHTML = ""; }
+        if (bar) {
+            if (bar.style) bar.style.display = "none";
+            bar.innerHTML = "";
+        }
     }
     const freshnessEl = document.getElementById("smart-inbox-freshness");
     if (freshnessEl && freshnessEl.textContent === "Wird aktualisiert…") {
@@ -13051,12 +12998,16 @@ function renderSmartInboxError(err) {
         : "Die Projekte in der Inbox konnten nicht geladen werden. Möglicherweise ist der Inbox-Ordner nicht erreichbar.";
 
     smartInboxList.innerHTML = "";
+    if (typeof document.createElement !== "function" || typeof smartInboxList.appendChild !== "function") {
+        smartInboxList.textContent = `Inbox-Analyse fehlgeschlagen: ${detailMsg}`;
+        return;
+    }
     const errorDiv = document.createElement("div");
     errorDiv.className = "smart-inbox-error";
-    errorDiv.setAttribute("role", "alert");
+    errorDiv.setAttribute?.("role", "alert");
     const iconDiv = document.createElement("div");
     iconDiv.className = "smart-inbox-error-icon";
-    iconDiv.setAttribute("aria-hidden", "true");
+    iconDiv.setAttribute?.("aria-hidden", "true");
     iconDiv.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`;
     const bodyDiv = document.createElement("div");
     bodyDiv.className = "smart-inbox-error-body";
@@ -13065,26 +13016,26 @@ function renderSmartInboxError(err) {
     const detailP = document.createElement("p");
     detailP.className = "smart-inbox-error-detail";
     detailP.textContent = String(detailMsg);
-    bodyDiv.appendChild(titleStrong);
-    bodyDiv.appendChild(detailP);
+    bodyDiv.appendChild?.(titleStrong);
+    bodyDiv.appendChild?.(detailP);
     const retryBtn = document.createElement("button");
-    retryBtn.setAttribute("type", "button");
+    retryBtn.setAttribute?.("type", "button");
     retryBtn.className = "btn btn-secondary btn-sm";
     retryBtn.id = "btn-inbox-retry";
     retryBtn.textContent = "Erneut versuchen";
-    retryBtn.addEventListener("click", () => refreshSmartInbox({ force: true }));
-    [iconDiv, bodyDiv, retryBtn].forEach((n) => errorDiv.appendChild(n));
+    retryBtn.addEventListener?.("click", () => refreshSmartInbox({ force: true }));
+    [iconDiv, bodyDiv, retryBtn].forEach((n) => errorDiv.appendChild?.(n));
     smartInboxList.appendChild(errorDiv);
 }
 
 function initSmartInboxRefreshControls() {
     const refreshBtn = document.getElementById("btn-inbox-refresh");
-    if (refreshBtn && refreshBtn.dataset.initialized !== "true") {
+    if (refreshBtn && refreshBtn.dataset && refreshBtn.dataset.initialized !== "true") {
         refreshBtn.dataset.initialized = "true";
-        refreshBtn.addEventListener("click", () => refreshSmartInbox({ force: true }));
+        refreshBtn.addEventListener?.("click", () => refreshSmartInbox({ force: true }));
     }
     const cleanTriggerBtn = document.getElementById("btn-paths-clean-trigger");
-    if (cleanTriggerBtn && cleanTriggerBtn.dataset.initialized !== "true") {
+    if (cleanTriggerBtn && cleanTriggerBtn.dataset && cleanTriggerBtn.dataset.initialized !== "true") {
         cleanTriggerBtn.dataset.initialized = "true";
         bindSingleClickAction(cleanTriggerBtn, () => {
             if (typeof openPathsCleanModal === "function") {
@@ -13816,7 +13767,8 @@ function syncExclusiveCheckboxLocks() {
 
     smartInboxList.querySelectorAll(".smart-inbox-cb").forEach(cb => {
         const proj = (cb.dataset && cb.dataset.project !== undefined ? cb.dataset.project : cb.getAttribute("data-project")) || "";
-        const proc = activeSet.has(proj) || renderSet.has(proj);
+        const match = rawSuggestions.find(s => s && s.project === proj);
+        const proc = isInboxProjectProcessing(match || proj, activeSet) || isInboxProjectProcessing(match || proj, renderSet);
         const locked = hasMovieSelection && !cb.checked;
         cb.disabled = Boolean(proc || locked);
         cb.style.cursor = cb.disabled ? "not-allowed" : "pointer";
@@ -13824,7 +13776,6 @@ function syncExclusiveCheckboxLocks() {
         if (locked) {
             cb.setAttribute("title", "Erst Filmreihe starten oder Auswahl aufheben");
         } else {
-            const match = rawSuggestions.find(s => s && s.project === proj);
             if (match && match.is_dir === true && match.single_video_relpath) {
                 cb.setAttribute("title", `Verarbeitet wird: ${match.single_video_relpath}`);
             } else if (cb.getAttribute("title") === "Erst Filmreihe starten oder Auswahl aufheben") {
@@ -13836,7 +13787,8 @@ function syncExclusiveCheckboxLocks() {
 
     smartInboxList.querySelectorAll(".smart-inbox-movie-cb").forEach(cb => {
         const proj = (cb.dataset && cb.dataset.project !== undefined ? cb.dataset.project : cb.getAttribute("data-project")) || "";
-        const proc = activeSet.has(proj) || renderSet.has(proj);
+        const match = rawSuggestions.find(s => s && s.project === proj);
+        const proc = isInboxProjectProcessing(match || proj, activeSet) || isInboxProjectProcessing(match || proj, renderSet);
         const locked = hasSeriesSelection && !cb.checked;
         cb.disabled = Boolean(proc || locked);
         cb.style.cursor = cb.disabled ? "not-allowed" : "pointer";

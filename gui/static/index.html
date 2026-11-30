@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=129">
+    <link rel="stylesheet" href="style.css?v=130">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -316,22 +316,6 @@
             <button class="btn btn-primary inline-style-3"  id="master-btn-home" aria-label="Startseite öffnen">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-home" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg> Startseite
             </button>
-
-            <div class="sidebar-section" id="section-project-folders">
-                <h2>Inbox</h2>
-                <div class="nav-list mt-10" id="project-list-container">
-                    <button type="button" class="project-item" id="nav-inbox-projects" data-nav-target="card-smart-inbox" aria-label="Zu Inbox-Projekten springen">
-                        <span class="project-item-name"><span class="nav-icon" aria-hidden="true"></span><span class="nav-label">Inbox-Projekte</span></span>
-                        <span class="badge inline-style-5" id="project-folders-count">0</span>
-                    </button>
-                    <button type="button" class="project-item" data-project="" aria-label="Unsortierte Einzeldateien öffnen">
-                        <span class="project-item-name"><span class="nav-icon" aria-hidden="true"></span><span class="nav-label">Unsortierte Einzeldateien</span></span>
-                    </button>
-                    <button type="button" class="project-item" data-project="__inbox_recursive__" aria-label="Alle Dateien inklusive Unterordner öffnen">
-                        <span class="project-item-name"><span class="nav-icon" aria-hidden="true"></span><span class="nav-label">Alle Dateien (inkl. Unterordner)</span></span>
-                    </button>
-                </div>
-            </div>
 
             <div class="sidebar-section inline-style-7" >
                 <h2>System</h2>
@@ -2745,7 +2729,7 @@ group_add:
     </div>
 </div>
 
-    <script type="module" src="app.js?v=129"></script>
+    <script type="module" src="app.js?v=130"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
