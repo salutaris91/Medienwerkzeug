@@ -11,7 +11,7 @@ die aktive After-Release-Roadmap übernommen.
 | # | Thema | Status | Aufwand (grob) |
 |---|-------|--------|----------------|
 | 1 | Echtes Multi-Cloud (mehrere Cloud-Ziele gleichzeitig) | geplant | mittel |
-| 2 | Distribution & Bündelung (rclone/ffmpeg/yt-dlp mitliefern) | geplant | mittel–groß |
+| 2 | Distribution & Bündelung (rclone/ffmpeg mitliefern; yt-dlp in #100 entfernt) | geplant | mittel–groß |
 | 3 | KI-Cover- & Logo-Generierung (Gemini/OpenRouter) | geplant | mittel |
 | 4 | Selektiver Import für StreamFab-Downloads | erledigt | klein |
 | 5 | Angleichung an Metadatendienst (NAS-Renaming-Tool) | erledigt | mittel |
@@ -190,11 +190,11 @@ Pro Speicherziel ein eigener, unabhängiger Schalter und Zielordner — dynamisc
    - `gui/workers/processor.py`: Transfer-Schleifen iterieren bereits über
      `storage_targets`; die `t_id == "pcloud"`-Sonderfälle (`explicit_remote_base`,
      Defaults) verallgemeinern.
-   - `gui/api/queue_api.py`, `gui/api/youtube_api.py`: Job-Payloads umstellen.
+   - `gui/api/queue_api.py`: Job-Payloads umstellen (`youtube_api.py` entfällt seit #100).
    - `gui/core/transfers.py`: `copy_to_pcloud()`-Wrapper entfernen.
 2. **Kategorie-Mapping:** durchgängig `cat["targets"][target_id]` nutzen;
    `nas_sub`/`pcloud_remote` nur noch als Migrations-Fallback.
-3. **Frontend:** in den Verarbeitungs-Views (Film/Serie/YouTube) die zwei festen
+3. **Frontend:** in den Verarbeitungs-Views (Film/Serie; YouTube-View in #100 entfernt) die zwei festen
    Checkboxen durch **dynamisch gerenderte** ersetzen — eine pro aktivem Ziel, plus
    Zielordner-Dropdown pro Ziel. Settings-Editor: `rclone_remote` editierbar,
    Kategorie-Matrix mit Spalte pro Ziel. Optional: `rclone listremotes`-Dropdown und
@@ -225,8 +225,8 @@ Abstraktion kein anbieterspezifischer Code nötig.
 ## 2. Distribution & Bündelung (Tool an andere weitergeben)
 
 Ziel: Das Tool so verteilbar machen, dass Empfänger möglichst wenig manuell
-installieren müssen. Aktuell werden `ffmpeg`/`ffprobe`, `rclone`, `yt-dlp` per
-bloßem Namen aufgerufen (setzen Homebrew-Installation im `PATH` voraus), und das
+installieren müssen. Aktuell werden `ffmpeg`/`ffprobe` und `rclone` per
+bloßem Namen aufgerufen (setzen Homebrew-Installation im `PATH` voraus; `yt-dlp` und `deno` wurden in #100 entfernt), und das
 `.app` nutzt das System-Python mit nutzereigenen site-packages.
 
 ### Weg A: Binaries ins .app bündeln (selbstständig)
@@ -238,13 +238,13 @@ bloßem Namen aufgerufen (setzen Homebrew-Installation im `PATH` voraus), und da
 - **Stolpersteine:**
   - **Code-Signing & Notarisierung** (Apple Developer ID, ~99 $/Jahr), sonst blockt
     Gatekeeper fremde, unsignierte Binaries.
-  - **Größe:** ffmpeg ~70 MB, rclone ~50 MB, yt-dlp ~30 MB.
+  - **Größe:** ffmpeg ~70 MB, rclone ~50 MB (`yt-dlp`/`deno` entfallen seit #100).
   - **Architektur:** arm64/Intel (am besten Universal-Binaries).
-  - **Lizenzen:** rclone (MIT), yt-dlp (frei) unkritisch; ffmpeg GPL/LGPL → Pflichten.
+  - **Lizenzen:** rclone (MIT) unkritisch; ffmpeg GPL/LGPL → Pflichten.
 
 ### Weg B: Beim ersten Start automatisch installieren
 - Auf Basis des vorhandenen `/api/check-dependencies`-Endpunkts Fehlendes erkennen
-  und via Homebrew installieren (`brew install rclone ffmpeg yt-dlp`) plus
+  und via Homebrew installieren (`brew install rclone ffmpeg`) plus
   `pip install -r requirements.txt`.
 - **Nachteil:** setzt Homebrew voraus (nicht überall vorhanden, nicht sauber still
   installierbar), braucht Netz + Zustimmung, fragiler.
@@ -688,7 +688,7 @@ Nutzer Python oder die Flask-App manuell bedienen müssen.
 - `pywebview` as natives Fenster über dem bestehenden Flask-Backend prüfen.
 - PyInstaller-/py2app-Builds für macOS und Windows aufsetzen.
 - Tool-Pfad-Resolver mit gebündelten oder systemweiten Binaries abstimmen
-  (`ffmpeg`, `yt-dlp`, `rclone`).
+  (`ffmpeg`, `rclone`; `yt-dlp` entfällt seit #100).
 - Plattformhinweise dokumentieren: macOS Gatekeeper, Windows Defender False
   Positives, fehlende Notarisierung ohne Apple Developer Account.
 
@@ -732,7 +732,7 @@ deren Lizenzen.
 
 ### Umsetzung
 - `LICENSES/` oder eine gebündelte Drittanbieter-Hinweisdatei anlegen.
-- Lizenzlage für `ffmpeg` (GPL/LGPL abhängig vom Build), `yt-dlp`, `rclone` und
+- Lizenzlage für `ffmpeg` (GPL/LGPL abhängig vom Build), `rclone` (`yt-dlp`/`deno` entfallen seit #100) und
   relevante Python-/Frontend-Abhängigkeiten prüfen.
 - Docker-Image und spätere Desktop-Bundles auf mitgelieferte Binaries abstimmen.
 - README-/Release-Hinweise um die Lizenzinformationen ergänzen.
@@ -2583,3 +2583,17 @@ Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picke
 - [ ] **Offene globale Theme-Randbeobachtungen außerhalb des Inbox-Scopes (aus Browser-Probe E3, 2026-11-30):**
   1. **`apple-black` `.btn-primary`-Verlauf:** Der globale helle Links-nach-Rechts-Gradient auf `.btn-primary` reduziert auf der linken Buttonhälfte den Kontrast zu weißer Schrift.
   2. **`superfood-light` Topbar-Chip `Import-Quellen: LEER`:** Nutzt im dunklen App-Header dunkle Textfarbe auf dunklem Hintergrund (geringer Kontrast).
+
+---
+
+## 100. Rückbau YouTube, Abos & integrierter Video-/Mediathek-Downloader (inkl. `yt-dlp` & `deno`)
+
+- [x] **Status:** erledigt (2026-11-30, Branch `feat/remove-youtube-downloader`, `docs/sessions/2026-11-30-remove-youtube-downloader/` — **E1** `7f2bfaf`: vollständiges Entfernen von `gui/api/youtube_api.py`, `gui/workers/youtube_worker.py`, allen Stern-Imports, den Download-/Merge-/Abo-Zweigen in `processor.py`/`queue_api.py`/`transfers.py`/`jobs.py`/`persistence.py`, `yt-dlp` aus `requirements.txt`/`.github/workflows/tests.yml` sowie `deno` aus `Dockerfile` und `check_dependency_status()`; Umzug von `fetch_online_jokes_async`/`get_random_joke` nach `gui/core/helpers.py`; Domain-Whitelist für öffentlich-rechtliche Mediathek-URLs in `/api/search` bei vollem Erhalt von `provider == "mediathek"` für lokale Dateien sowie lokaler `"manual"`-Altbestandsschutz ohne TMDb-Fallthrough für bestehende `<mw_provider>ytdlp</mw_provider>`-/`youtube`-NFOs; **E2** `fe864fe`: Entfernen von `#nav-youtube-downloader`, `#view-youtube`, `#yt-losslesscut-modal`, `#yt-mapping-modal`, `#yt-merge-modal`, `#view-youtube-abos`, `#card-hero-abos` und `.homepage-hero`, neutrale Umbenennung von `local_download_folders` unter Erhalt von `#97`, NFO-Agent-`"manual"`-Fallback für Alt-Provider, Cache-Busting `?v=131`, Doku-/Wiki-Bereinigung sowie `tests/test_remove_youtube_e1.py` & `tests/frontend/remove_youtube_e2.test.js`; Interner Plan-Review `APPROVE` R2, Gate-A2 `E1` R1 + `E2` R2 jeweils `APPROVED`)
+
+---
+
+## 101. Startseite überarbeiten & ent-KI-fizieren (Lesbarkeit, Informationshierarchie & Referenz-Recherche)
+
+- [ ] **Status:** Offen (Folgekette 2 direkt im Anschluss an #100; Entscheidung Alex am 2026-11-30: in zwei getrennten Ketten umsetzen, mit Vorab-Recherche realer Apps/Dashboards und OpenCode-Kreativteam)
+
+**Einordnung / Priorität:** Hoch — nach dem Wegfall des YouTube-Hero-Blocks (#100) soll die Startseite (`#view-empty` in `gui/static/index.html`, `gui/static/style.css`, `gui/static/app.js`) von der bisherigen „5-Karten-SaaS-Landingpage“ zu einem ruhigen, gut lesbaren Arbeits-Cockpit umgebaut werden (u. a. `Deine Projekte` klar im Zentrum, keine Card-in-Card-Verschachtelung, konsistenter Docker-Verbindungsstatus, kein roter Fehlalarm bei normal gefüllter Outbox, kompakte Darstellung von Bibliotheks-/Speicher-/Konvertierungskennzahlen statt raumgreifendem Donut/Balkendiagramm/6-Spalten-Protokolltabelle).
