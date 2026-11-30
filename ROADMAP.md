@@ -1977,15 +1977,16 @@ Klein (Click-Handler + Filter + Tests).
 
 ---
 
-## 71. Inbox: Ordner aufklappen und Videodateien einzeln auswählen
+## 71. Inbox: Ordner aufklappen, Einzeldateien auswählen & leichte Ordnerfunktionen direkt in `Deine Projekte`
 
-**Einordnung / Priorität:** Folge-Feature zu #65 (Rückkanal-Abnahme #65 Lauf A, Kandidat P1 des Planungsteams, 09.10.2026; Alex: „Ja, wie von dir empfohlen“). Erst nach #65 Lauf B.
+**Einordnung / Priorität:** Folge-Feature zu #65 & #99 (Rückkanal-Abnahme #65 Lauf A, 09.10.2026; **Erweiterung aus Handtest Smart-Inbox-Rundum am 30.11.2026, Alex: „einverstanden mnit deiner empfehlung“ / `1a`** — statt einer zweiten separaten Dateimanager-Ansicht in der Sidebar sollen Aufklappen, Abspalten und Zusammenfassen per Drag & Drop / Auswahl direkt in `#card-smart-inbox` stattfinden).
 
 **Problem:**
-Ordner-Einträge der Inbox lassen sich nur als Ganzes verarbeiten. Teil-Verarbeitung (z. B. nur Staffel 1 eines Serienordners) oder eine Serie, die über zwei heruntergeladene Ordner verteilt ist, geht nur über Einzelaufträge.
+Ordner-Einträge der Inbox lassen sich nur als Ganzes verarbeiten. Teil-Verarbeitung (z. B. nur Staffel 1 eines Serienordners), das Herauslösen einzelner Filme aus einem Sammelordner oder das Zusammenfassen loser Einzeldateien / getrennter Ordner per Drag & Drop direkt auf der Startseite fehlt heute (während die Backend-Bausteine `/api/split-project-file` und `/api/merge-projects` für Ordner bereits existieren).
 
 **Ziel:**
-Ein Ordner-Eintrag lässt sich aufklappen; seine Videodateien (auch in Unterordnern) werden als auswählbare Kandidaten angezeigt und können über den `files[]`-Weg aus #65 als eine Gruppe verarbeitet werden (enthält: Staffel-übergreifende Gruppe, Cross-Directory-Serie, Rest-Folgen einer halb verarbeiteten Serie).
+1. **Ordner aufklappen & Teil-Auswahl:** Ein Ordner-Eintrag lässt sich direkt in `Deine Projekte` aufklappen; seine Videodateien (auch in Unterordnern) werden als auswählbare Kandidaten angezeigt, lassen sich einzeln als Serie/Film markieren (`files[]`-Weg) oder per Klick in ein eigenes Projekt abspalten (`/api/split-project-file`).
+2. **Leichte Ordner- & Drag-&-Drop-Funktionen direkt in `Deine Projekte`:** Lose Einzeldateien und Projektordner lassen sich per Drag & Drop aufeinanderziehen (oder per Mehrfachauswahl → „In Ordner zusammenfassen“) zu einem gemeinsamen Projektordner bündeln (`/api/merge-projects` erweitert um lose Dateien) und direkt als Film oder Serie markieren — ohne einen separaten Datei-Explorer in der Sidebar pflegen zu müssen.
 
 **Umsetzung:**
 1. Backend: rekursive Auflistung der Videodateien eines Ordners mit Tiefenbegrenzung.
