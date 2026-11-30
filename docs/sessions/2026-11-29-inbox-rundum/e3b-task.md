@@ -1,0 +1,18 @@
+# Aufgabe Etappe E3b (Handtest-Nachzug `light`) — Sidebar `INBOX`-Block entfernen (`1a`) & 2-s-Checkbox-Sperre glätten
+
+Setze den kompakten Handtest-Nachzug zu **Etappe E3** aus `docs/sessions/2026-11-29-inbox-rundum/briefing.md` (Entscheidung Alex im Handtest am 2026-11-30: `"einverstanden mnit deiner empfehlung"` / `1a: INBOX-Block in der Sidebar komplett weglassen (nur Startseite -> Deine Projekte)`) strikt innerhalb der `Erlaubte Dateien` von **E3** um:
+
+1. **Linke Sidebar bereinigen (`1a`, `E3-AK2a`, `gui/static/index.html`, `gui/static/app.js`):**
+   - In `gui/static/index.html`: Den sichtbaren `<div class="sidebar-section" id="section-project-folders">...</div>`-Block zwischen `#master-btn-home` (`Startseite`) und dem `System`-Block vollständig entfernen (sodass unter dem `Startseite`-Button direkt ruhig `System` folgt).
+   - In `gui/static/app.js`: `renderProjectList(projects, projectTypes)` als schlanken State-/Counter-Helfer ohne Sidebar-DOM-Rendering umsetzen (falls optional ein `#project-folders-count` im Test-DOM existiert, Zähler aktualisieren; `#section-project-folders` niemals sichtbar schalten und kein `container.innerHTML` mit `.project-item`-Buttons schreiben; `updateSidebarProcessingStates(activeProjectsProcessing)` → `updateProjectProcessingStatus(activeProjects)` bleibt aufgerufen). Unbenutzten Helfer `jumpToSmartInbox()` sauber aufräumen, falls nirgends sonst benötigt.
+
+2. **Wechselseitige Film-/Serien-Checkbox-Sperre gegen 2-s-Queue-Poll glätten (Rückkanal Finding #1, `E3-AK2a`, `gui/static/app.js`):**
+   - Am Ende von `updateProjectProcessingStatus(activeProjects)` (`gui/static/app.js`) `syncExclusiveCheckboxLocks()` aufrufen, damit der 2-Sekunden-`pollQueue()`-Zyklus das `disabled = true` auf `.smart-inbox-cb` bzw. `.smart-inbox-movie-cb` bei aktiver Gegenauswahl nicht kurzzeitig wieder überschreibt.
+   - In `syncExclusiveCheckboxLocks()` für `proc` statt bloßem `activeSet.has(proj) || renderSet.has(proj)` konsistent `isInboxProjectProcessing(match || proj, activeSet) || isInboxProjectProcessing(match || proj, renderSet)` verwenden (wobei `match = rawSuggestions.find(s => s && s.project === proj)` für beide Schleifen aufgelöst wird), sodass auch `files[]`-Gruppen-Jobs ihre betroffenen Einzelvideo-Ordner-Checkboxen in `syncExclusiveCheckboxLocks()` sauber gesperrt halten.
+
+3. **Cache-Busting & Tests (`gui/static/index.html`, `gui/static/app.js`, `gui/static/js/film_wizard.js`, `tests/frontend/inbox_comfort_e3.test.js`):**
+   - Synchroner `?v=`-Bump auf `130` in `gui/static/index.html` (`style.css?v=130`, `app.js?v=130`), `gui/static/app.js` (alle 12 `./js/...?v=130`-Imports) und `gui/static/js/film_wizard.js` (alle 3 `./...?v=130`-Imports).
+   - In `tests/frontend/inbox_comfort_e3.test.js`:
+     - Den Sidebar-Test in `E3-AK2` auf die `1a`-Entscheidung umstellen: Prüfen, dass `index.html` keinen `#section-project-folders`-/`#nav-inbox-projects`-Sidebar-Block mehr enthält, `initSidebarDragAndDrop` weiterhin entfernt ist und `renderProjectList(['ProjectA', 'ProjectB'])` keine `.project-item`-Einträge in `#project-list-container` erzeugt.
+     - Einen gezielten Regressionstest ergänzen: Wenn eine Serien-Checkbox ausgewählt ist (`selectedInboxProjects` nicht leer) und danach `renderQueue([...])` / `updateProjectProcessingStatus(...)` läuft, bleibt `.smart-inbox-movie-cb` durchgehend `disabled === true` (und umgekehrt bleibt `.smart-inbox-cb` bei aktiver Film-Auswahl `disabled === true`, sowie bei aktivem `files[]`-Gruppenjob `disabled === true`).
+   - Keine Dateien außerhalb von `Erlaubte Dateien` von E3 verändern!
