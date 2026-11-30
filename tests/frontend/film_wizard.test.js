@@ -908,7 +908,6 @@ const guessEpisodeNumber = () => 1;
 const guessSeasonAndEpisode = () => null;
 const cleanFilenameForManualTitle = (f) => f;
 const fetchStats = () => Promise.resolve();
-const fetchYoutubeSubscriptions = () => Promise.resolve();
 const fetchSmartInboxSuggestions = () => Promise.resolve();
 ` + appJsRaw.replace(/import\s+[\s\S]*?from\s+['"].*?['"];?/g, '') + `
 globalThis.__runLegacyMovie = async () => {
@@ -1234,7 +1233,6 @@ const guessEpisodeNumber = () => 1;
 const guessSeasonAndEpisode = () => null;
 const cleanFilenameForManualTitle = (f) => f;
 const fetchStats = () => Promise.resolve();
-const fetchYoutubeSubscriptions = () => Promise.resolve();
 const fetchSmartInboxSuggestions = () => Promise.resolve();
 ` + appJsRaw.replace(/import\s+[\s\S]*?from\s+['"].*?['"];?/g, '') + `
 globalThis.__openLegacySeriesPreview = openPreviewModal;
@@ -1840,7 +1838,6 @@ const guessEpisodeNumber = () => 1;
 const guessSeasonAndEpisode = () => null;
 const cleanFilenameForManualTitle = (f) => f;
 const fetchStats = () => Promise.resolve();
-const fetchYoutubeSubscriptions = () => Promise.resolve();
 const fetchSmartInboxSuggestions = () => Promise.resolve();
 ` + appJsRaw.replace(/import\s+[\s\S]*?from\s+['"].*?['"];?/g, '') + `
 globalThis.__initViews = initViews;

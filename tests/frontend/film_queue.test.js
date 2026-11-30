@@ -268,7 +268,6 @@ function setupInboxAndWizardHarness({ fetchImpl, confirmImpl } = {}) {
     cleanAppJs = `
 const cleanSeriesName = (s) => (s || '').replace(/\\.[a-z0-9]{2,4}$/i, '').replace(/[._]+/g, ' ').trim();
 const fetchStats = async () => ({});
-const fetchYoutubeSubscriptions = async () => [];
 const fetchSmartInboxSuggestions = async () => [];
 const loadConversionRecommendations = async () => {};
 const triggerQualityHintUpdates = () => {};

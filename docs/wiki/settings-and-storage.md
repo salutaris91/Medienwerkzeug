@@ -17,7 +17,7 @@ Die Konfiguration ist eine zentrale Abhängigkeit des Projekts. Sie wird lokal i
 | `import_sources` | Quellen für selektiven Import, etwa StreamFab |
 | `storage_targets` | Dynamische lokale oder Cloud-Speicherziele |
 | `sync_categories` | Kategorien und ihre Ziel-Unterpfade |
-| `youtube_subscriptions` | Konfiguration der YouTube-Abo-Überwachung |
+| `local_download_folders` | Zusätzliche lokale Wurzelpfade für den Ordner-Browser |
 
 ## Speicherziel-Auflösung
 

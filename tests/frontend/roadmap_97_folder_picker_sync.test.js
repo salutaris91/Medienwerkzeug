@@ -134,7 +134,7 @@ function setupAppHarness({ fetchImpl, openLocalFolder = false, settings = {} } =
 const applyTheme = () => {}, cleanSeriesName = (s) => String(s || ''), formatBytes = (b) => b + ' B';
 const guessSeasonAndEpisode = () => null, guessEpisodeNumber = () => 1, cleanFilenameForManualTitle = (f) => f;
 const osBasename = (p) => String(p || ''), formatFskLabel = (f) => f, fetchStats = async () => ({});
-const fetchYoutubeSubscriptions = async () => [], fetchSmartInboxSuggestions = async () => [];
+const fetchSmartInboxSuggestions = async () => [];
 const loadConversionRecommendations = async () => {}, triggerQualityHintUpdates = () => {}, updateMwDataPanel = () => {};
 const prepareSeriesPayload = (s, p) => p, setupMaskedInput = () => {}, setMaskedInputValue = () => {};
 const validateAllMaskedFields = () => true, initFilmWizard = () => ({}), openFilmWizard = () => {};

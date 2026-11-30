@@ -30,7 +30,7 @@ sind Änderungen besonders sensibel?
 | `gui/main.py` | Flask-App, Blueprint-Registrierung und Hintergrund-Threads |
 | `gui/workers/processor.py` | Queue-Verarbeitung und Medien-Workflows |
 | `gui/core/utils.py` | Einstellungen, Profile und gemeinsame Hilfsfunktionen |
-| `gui/core/transfers.py` | NAS-Mount, `rsync`, `ffmpeg`, `yt-dlp` und Cloud-Transfer |
+| `gui/core/transfers.py` | NAS-Mount, `rsync`, `ffmpeg` und Cloud-Transfer |
 | `gui/static/app.js` | Frontend-Zustand, API-Aufrufe und UI-Interaktionen |
 
 ## Wissensgraph richtig einordnen

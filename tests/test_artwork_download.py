@@ -427,8 +427,7 @@ class TestArtworkDownload(unittest.TestCase):
         overrides = {"logo": {"mode": "upload", "data_url": png_data_url}}
 
         with patch.object(mw_metadata, "load_settings", return_value={"media_server": "emby"}), \
-             patch.object(mw_metadata, "log_message", lambda msg: None), \
-             patch.object(mw_metadata, "fetch_ytdlp_url_metadata", return_value=[]):
+             patch.object(mw_metadata, "log_message", lambda msg: None):
             for tmdb_arg in ("manual", "url_mediathek:Tatort", "https://example.org/video"):
                 with self.subTest(tmdb_arg=tmdb_arg), tempfile.TemporaryDirectory() as tmp_dir:
                     res = mw_metadata.generate_movie_nfo(

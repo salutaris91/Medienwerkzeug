@@ -5,7 +5,6 @@ from gui.core.helpers import *
 from gui.core.helpers import log_queue
 from gui.core.transfers import *
 from gui.workers.processor import *
-from gui.workers.youtube_worker import *
 import gui.core.media as media
 import gui.mw_metadata as mw_metadata
 
@@ -66,13 +65,6 @@ def handle_api_match_episodes():
             episodes = mw_metadata.fetch_tvmaze(show_id, season)
         elif provider == "mediathek":
             episodes = mw_metadata.fetch_mediathek_episodes(show_id)
-        elif provider == "ytdlp":
-            entries = mw_metadata.fetch_ytdlp_url_metadata(show_id)
-            episodes = {}
-            if not isinstance(entries, dict):
-                for idx, ent in enumerate(entries):
-                    ep_idx = ent.get("playlist_index") or ent.get("playlist_autonumber") or (idx + 1)
-                    episodes[str(ep_idx)] = {"title": ent.get("title", ""), "plot": ent.get("description", "")}
     except mw_metadata.MetadataProviderUnavailable as e:
         print(f"Provider Error: {e}")
         return jsonify({"error": str(e), "status": "error"}), getattr(e, 'status_code', 503)
@@ -413,6 +405,38 @@ def handle_api_toggle_visibility():
 
 
 
+MEDIATHEK_URL_DOMAINS = (
+    "ardmediathek.de",
+    "daserste.de",
+    "zdf.de",
+    "3sat.de",
+    "arte.tv",
+    "phoenix.de",
+    "kika.de",
+    "br.de",
+    "ndr.de",
+    "wdr.de",
+    "swr.de",
+    "mdr.de",
+    "hr-fernsehen.de",
+    "rbb-online.de",
+    "sr-mediathek.de",
+    "orf.at",
+    "srf.ch",
+    "mediathekviewweb.de",
+)
+
+
+def _is_supported_mediathek_url(url: str) -> bool:
+    try:
+        hostname = (urllib.parse.urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    if not hostname:
+        return False
+    return any(hostname == domain or hostname.endswith("." + domain) for domain in MEDIATHEK_URL_DOMAINS)
+
+
 @search_api.route('/search', methods=['GET', 'POST'])
 def handle_api_search():
     try:
@@ -425,9 +449,10 @@ def handle_api_search():
     
     results = []
     errors = []
+    is_url_query = q.startswith(("http://", "https://"))
     
     try:
-        if q.startswith("http://") or q.startswith("https://"):
+        if is_url_query:
             try:
                 if "fernsehserien.de" in q:
                     slug = q.rstrip("/").split("/")[-1]
@@ -437,48 +462,17 @@ def handle_api_search():
                         "provider": "fernsehserien",
                         "media_type": "tv"
                     }]
-                else:
-                    entries = mw_metadata.fetch_ytdlp_url_metadata(q)
-                    if entries:
-                        if len(entries) > 1:
-                            show_name = entries[0].get("playlist_title") or entries[0].get("playlist") or "YouTube/Mediathek Playlist"
-                            results = [{
-                                "id": q,
-                                "name": f"{show_name} ({len(entries)} Videos via URL)",
-                                "provider": "ytdlp",
-                                "media_type": "tv"
-                            }]
-                        else:
-                            title = entries[0].get("title") or "Video via URL"
-                            # Determine media type based on search request and metadata
-                            has_series_info = any(entries[0].get(k) for k in ["series", "season_number", "episode_number", "season", "episode"])
-                            if media_type in ("tv", "doku") or has_series_info:
-                                res_type = media_type if media_type in ("tv", "doku") else "tv"
-                            else:
-                                res_type = "movie"
-                            results = [{
-                                "id": q,
-                                "name": f"{title} (Video via URL)",
-                                "provider": "ytdlp",
-                                "media_type": res_type
-                            }]
-                    else:
-                        # Fallback for Mediathek/other URLs that yt-dlp fails to extract directly
-                        try:
-                            resolved = mw_metadata.resolve_mediathek_url_topic(q)
-                            if resolved:
-                                res_type = media_type if media_type in ("tv", "doku") else "movie"
-                                name_suffix = "Serie aus URL" if res_type != "movie" else "Film aus URL"
-                                results = [{
-                                    "id": f"url_mediathek:{resolved}",
-                                    "name": f"{resolved} (Mediathek {name_suffix})",
-                                    "provider": "mediathek",
-                                    "media_type": res_type
-                                }]
-                            else:
-                                raise ValueError(f"Could not resolve topic from URL {q}")
-                        except Exception as e:
-                            errors.append(e)
+                elif _is_supported_mediathek_url(q):
+                    resolved = mw_metadata.resolve_mediathek_url_topic(q)
+                    if resolved:
+                        res_type = media_type if media_type in ("tv", "doku") else "movie"
+                        name_suffix = "Serie aus URL" if res_type != "movie" else "Film aus URL"
+                        results = [{
+                            "id": f"url_mediathek:{resolved}",
+                            "name": f"{resolved} (Mediathek {name_suffix})",
+                            "provider": "mediathek",
+                            "media_type": res_type
+                        }]
             except Exception as e:
                 errors.append(e)
         elif media_type == "tv":
@@ -563,7 +557,7 @@ def handle_api_search():
     # Check if we have "real" results (i.e. not only the static Mediathek free-search fallback)
     has_real_results = False
     if results:
-        if media_type == "tv":
+        if media_type == "tv" and not is_url_query:
             has_real_results = len(results) > 1 or (len(results) == 1 and not results[0]["id"].startswith("url_mediathek:"))
         else:
             has_real_results = len(results) > 0
@@ -630,20 +624,6 @@ def handle_api_fetch_episodes():
             episodes = mw_metadata.fetch_tvmaze(show_id, season)
         elif provider == "mediathek":
             episodes = mw_metadata.fetch_mediathek_episodes(show_id)
-        elif provider == "ytdlp":
-            entries = mw_metadata.fetch_ytdlp_url_metadata(show_id)
-            if not isinstance(entries, dict):
-                for idx, ent in enumerate(entries):
-                    ep_idx = ent.get("playlist_index") or ent.get("playlist_autonumber") or (idx + 1)
-                    title = ent.get("title", "")
-                    alt_title = ent.get("alt_title", "")
-                    show_name = ent.get("playlist_title") or ent.get("playlist", "")
-                    ep_title = title
-                    if alt_title and mw_metadata.normalize_title(title) == mw_metadata.normalize_title(show_name):
-                        ep_title = alt_title
-                    elif alt_title and not title:
-                        ep_title = alt_title
-                    episodes[str(ep_idx)] = {"title": ep_title, "plot": ent.get("description", ""), "date": ent.get("upload_date", "")}
         elif provider == "fernsehserien":
             episodes = mw_metadata.get_fernsehserien_episodes(show_id, season)
     except mw_metadata.MetadataProviderUnavailable as e:

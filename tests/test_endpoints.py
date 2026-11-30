@@ -223,52 +223,6 @@ class TestEndpoints(unittest.TestCase):
         res = self.client.get('/api/nas-seasons?folder=Test')
         self.assertEqual(res.status_code, 200)
 
-    @patch.dict(os.environ, {"MW_RUNTIME": "docker"})
-    @patch("gui.api.youtube_api.subprocess.run")
-    def test_yt_fetch_docker_skips_browser_cookies(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=json.dumps({
-                "title": "Test Video",
-                "uploader": "Test Channel",
-                "duration": 42,
-                "formats": [],
-                "subtitles": {},
-                "automatic_captions": {}
-            }),
-            stderr=""
-        )
-
-        res = self._post("/api/yt/fetch", json={"url": "https://youtube.com/watch?v=abc"})
-
-        self.assertEqual(res.status_code, 200)
-        called_cmd = mock_run.call_args[0][0]
-        self.assertNotIn("--cookies-from-browser", called_cmd)
-        self.assertEqual(called_cmd[-1], "https://youtube.com/watch?v=abc")
-
-    @patch.dict(os.environ, {"MW_RUNTIME": "desktop"})
-    @patch("gui.api.youtube_api.subprocess.run")
-    def test_yt_fetch_desktop_uses_browser_cookies_first(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=json.dumps({
-                "title": "Test Video",
-                "uploader": "Test Channel",
-                "duration": 42,
-                "formats": [],
-                "subtitles": {},
-                "automatic_captions": {}
-            }),
-            stderr=""
-        )
-
-        res = self._post("/api/yt/fetch", json={"url": "https://youtube.com/watch?v=abc"})
-
-        self.assertEqual(res.status_code, 200)
-        called_cmd = mock_run.call_args[0][0]
-        self.assertIn("--cookies-from-browser", called_cmd)
-        self.assertIn("chrome", called_cmd)
-
     def test_api_profiles_fallback(self):
         settings = self.persistence.load_settings()
         settings["profiles_path"] = "/readonly/invalid/path/profiles"
@@ -301,21 +255,6 @@ class TestEndpoints(unittest.TestCase):
         self.assertEqual(res.status_code, 502)
         self.assertIn("error", res.json)
         self.assertIn("TMDb TV offline", res.json["error"])
-
-    def test_youtube_tasks_lock_defined(self):
-        from gui.workers.processor import active_yt_tasks, active_yt_tasks_lock
-        from gui.api.youtube_api import active_yt_tasks as api_tasks, active_yt_tasks_lock as api_lock
-        
-        self.assertIsNotNone(active_yt_tasks)
-        self.assertIsNotNone(active_yt_tasks_lock)
-        self.assertIs(active_yt_tasks, api_tasks)
-        self.assertIs(active_yt_tasks_lock, api_lock)
-        
-        res = self.client.get("/api/yt/segments?taskId=nonexistent")
-        self.assertEqual(res.status_code, 200)
-        data = res.get_json()
-        self.assertIn("error", data)
-        self.assertEqual(data["error"], "Task nicht gefunden.")
 
     @patch("gui.api.system_api.fetch_latest_github_version")
     @patch("gui.api.system_api.get_runtime_capabilities")

@@ -75,25 +75,20 @@ class TestDependencyChecking(unittest.TestCase):
     def test_check_dependency_status_up_to_date(self, mock_settings, mock_ffmpeg, mock_github, mock_local):
         mock_settings.return_value = {"check_dependency_updates": True}
         mock_local.side_effect = lambda cmd, *args, **kwargs: {
-            "yt-dlp": "2026.03.17",
             "rclone": "1.65.0",
             "ffmpeg": "7.0",
-            "deno": "1.42.0"
         }.get(cmd)
         
         mock_github.side_effect = lambda repo: {
-            "yt-dlp/yt-dlp": "2026.03.17",
             "rclone/rclone": "1.65.0",
-            "denoland/deno": "1.42.0"
         }.get(repo)
         
         mock_ffmpeg.return_value = "7.0"
 
         res = helpers.check_dependency_status(force_updates=False)
-        self.assertEqual(res["yt-dlp"]["status"], "up_to_date")
+        self.assertEqual(set(res.keys()), {"rclone", "ffmpeg"})
         self.assertEqual(res["rclone"]["status"], "up_to_date")
         self.assertEqual(res["ffmpeg"]["status"], "up_to_date")
-        self.assertEqual(res["deno"]["status"], "up_to_date")
 
     @unittest.mock.patch("gui.core.helpers.get_local_version")
     @unittest.mock.patch("gui.core.helpers.fetch_latest_github_version")
@@ -102,25 +97,20 @@ class TestDependencyChecking(unittest.TestCase):
     def test_check_dependency_status_update_available(self, mock_settings, mock_ffmpeg, mock_github, mock_local):
         mock_settings.return_value = {"check_dependency_updates": True}
         mock_local.side_effect = lambda cmd, *args, **kwargs: {
-            "yt-dlp": "2026.02.17",  # older
             "rclone": "1.64.0",     # older
             "ffmpeg": "6.1",        # older
-            "deno": "1.40.0"        # older
         }.get(cmd)
         
         mock_github.side_effect = lambda repo: {
-            "yt-dlp/yt-dlp": "2026.03.17",
             "rclone/rclone": "1.65.0",
-            "denoland/deno": "1.42.0"
         }.get(repo)
         
         mock_ffmpeg.return_value = "7.0"
 
         res = helpers.check_dependency_status(force_updates=False)
-        self.assertEqual(res["yt-dlp"]["status"], "update_available")
+        self.assertEqual(set(res.keys()), {"rclone", "ffmpeg"})
         self.assertEqual(res["rclone"]["status"], "update_available")
         self.assertEqual(res["ffmpeg"]["status"], "update_available")
-        self.assertEqual(res["deno"]["status"], "update_available")
 
     @unittest.mock.patch("gui.core.helpers.get_local_version")
     @unittest.mock.patch("gui.core.helpers.load_settings")
@@ -132,9 +122,10 @@ class TestDependencyChecking(unittest.TestCase):
         with unittest.mock.patch("gui.core.helpers.fetch_latest_github_version") as mock_github:
             res = helpers.check_dependency_status(force_updates=False)
             mock_github.assert_not_called()
-            self.assertEqual(res["yt-dlp"]["status"], "installed")
-            self.assertEqual(res["yt-dlp"]["installed_version"], "1.0.0")
-            self.assertIsNone(res["yt-dlp"]["latest_version"])
+            self.assertEqual(set(res.keys()), {"rclone", "ffmpeg"})
+            self.assertEqual(res["rclone"]["status"], "installed")
+            self.assertEqual(res["rclone"]["installed_version"], "1.0.0")
+            self.assertIsNone(res["rclone"]["latest_version"])
 
 if __name__ == "__main__":
     unittest.main()

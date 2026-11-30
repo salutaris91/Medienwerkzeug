@@ -50,8 +50,8 @@ Ziele unterstützt.
 
 ## Sensible Stellen
 
-- Die Dateistruktur unterscheidet Filme, Serien und YouTube-Inhalte.
-- Externe Programme wie `ffmpeg`, `rsync`, `rclone` und `yt-dlp` müssen
+- Die Dateistruktur unterscheidet Filme und Serien.
+- Externe Programme wie `ffmpeg`, `rsync` und `rclone` müssen
   Fehler sichtbar melden.
 - Zielpfade stammen aus Einstellungen und Kategorien. Änderungen an IDs oder
   Pfaden wirken direkt auf Kopiervorgänge.

@@ -8,11 +8,6 @@ export async function fetchStats() {
     return res.ok ? await res.json() : null;
 }
 
-export async function fetchYoutubeSubscriptions() {
-    const res = await fetch("/api/youtube/subscriptions");
-    return res.ok ? await res.json() : null;
-}
-
 export async function fetchSmartInboxSuggestions(options = {}) {
     const { phase, force, signal, throwOnHttpError = false } = options || {};
     const params = new URLSearchParams();

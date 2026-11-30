@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=130';
-import { cleanSeriesName } from './js/utils.js?v=130';
-import { formatBytes } from './js/format.js?v=130';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=130';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=130';
-import { fetchStats, fetchYoutubeSubscriptions, fetchSmartInboxSuggestions } from './js/welcome.js?v=130';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=130';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=130';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=130';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=130';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=130';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=130';
+import { applyTheme } from './js/theme.js?v=131';
+import { cleanSeriesName } from './js/utils.js?v=131';
+import { formatBytes } from './js/format.js?v=131';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=131';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=131';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=131';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=131';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=131';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=131';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=131';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=131';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=131';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -240,16 +240,6 @@ let isManualSeriesMode = false;
 let allLocalProfiles = [];
 let selectShowRequestId = 0;
 
-// YouTube Downloader states
-let ytFetchedInfo = null;
-let ytSelectedMovie = null;
-let ytSelectedShow = null;
-let ytEpisodesData = {};
-let activeYtTaskId = null;
-let ytStatusInterval = null;
-let ytDownloaderMergeMode = false;
-let ytDownloaderMergeItems = [];
-let ytDownloaderMergeSubId = null;
 function escapeHTML(str) {
     if (str === null || str === undefined) return "";
     return String(str)
@@ -533,42 +523,6 @@ async function fetchNasSeasons(requestId = null) {
     }
 }
 
-async function fetchYtNasSeasons() {
-    const folderInput = document.getElementById("yt-series-nas-folder-override");
-    const destSelect = document.getElementById("yt-nas-destination");
-    const infoContainer = document.getElementById("yt-selected-series-nas-seasons-info");
-    if (!infoContainer) return;
-
-    const folderName = folderInput ? folderInput.value.trim() : "";
-    if (!folderName) {
-        infoContainer.innerHTML = "";
-        return;
-    }
-
-    const destId = destSelect ? destSelect.value : "";
-    infoContainer.innerHTML = '<span style="color:var(--text-muted); font-style:italic;">Lade Staffelinfo vom NAS...</span>';
-
-    try {
-        const res = await fetch(`/api/nas-seasons?folder=${encodeURIComponent(folderName)}&destination_id=${encodeURIComponent(destId)}`);
-        if (!res.ok) throw new Error("Fehler beim Laden");
-        const data = await res.json();
-
-        if (data.seasons && data.seasons.length > 0) {
-            const badges = data.seasons.map(s => {
-                const episodeText = s.episodes === 1 ? "1 Episode" : `${s.episodes} Episoden`;
-                const sourceText = s.source ? ` [${s.source}]` : "";
-                return `<span style="display:inline-block; padding:2px 8px; margin:2px 4px 2px 0; border-radius:var(--radius-sm); background:rgba(139,92,246,0.15); color:var(--accent); font-size:11px; font-weight:500;">${s.name} <span style='opacity:0.7'>(${episodeText})${sourceText}</span></span>`;
-            }).join("");
-            infoContainer.innerHTML = `<span style="font-size:11px; color:var(--text-muted);"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--accent);"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg>Auf NAS vorhanden:</span><br>${badges}`;
-        } else {
-            infoContainer.innerHTML = '<span style="font-size:11px; color:var(--text-muted);"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--accent);"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg>Keine Staffeln auf dem NAS gefunden.</span>';
-        }
-    } catch (e) {
-        console.error("Error fetching YT NAS seasons:", e);
-        infoContainer.innerHTML = "";
-    }
-}
-
 // ==========================================================================
 // INITIALIZATION
 // ==========================================================================
@@ -693,7 +647,6 @@ document.addEventListener("DOMContentLoaded", () => {
     setInterval(loadStatus, 6000);
 
     setupNasFolderAutocomplete("series-nas-folder-override", "series-nas-folder-dropdown", "btn-load-nas-series", "series-nas-destination");
-    setupNasFolderAutocomplete("yt-series-nas-folder-override", "yt-series-nas-folder-dropdown", "btn-load-yt-nas-series", "yt-nas-destination");
 
     // Register change listeners to update existing NAS seasons info
     const seriesNasDest = document.getElementById("series-nas-destination");
@@ -711,33 +664,11 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    const ytNasDest = document.getElementById("yt-nas-destination");
-    if (ytNasDest) {
-        ytNasDest.addEventListener("change", fetchYtNasSeasons);
-    }
-    const ytOverrideInput = document.getElementById("yt-series-nas-folder-override");
-    if (ytOverrideInput) {
-        ytOverrideInput.addEventListener("input", () => {
-            window.ytNasFolderSelected = ytOverrideInput.value;
-        });
-        ytOverrideInput.addEventListener("change", fetchYtNasSeasons);
-    }
-
     // Automatically match pCloud destination with NAS destination
     if (seriesNasDest) {
         seriesNasDest.addEventListener("change", (e) => {
             if (window.isProgrammaticCategoryChange) return;
             const pcloudDest = document.getElementById("series-pcloud-destination");
-            if (pcloudDest) {
-                pcloudDest.value = e.target.value;
-                pcloudDest.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-        });
-    }
-    if (ytNasDest) {
-        ytNasDest.addEventListener("change", (e) => {
-            if (window.isProgrammaticCategoryChange) return;
-            const pcloudDest = document.getElementById("yt-pcloud-destination");
             if (pcloudDest) {
                 pcloudDest.value = e.target.value;
                 pcloudDest.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1258,7 +1189,7 @@ async function checkOnboardingDependencies() {
 
     if (window.AppCapabilities && window.AppCapabilities.runtime === "docker") {
         listContainer.innerHTML = "";
-        ["deno", "ffmpeg", "rclone", "yt-dlp"].forEach(name => renderOnboardingDepCard(name, "installed"));
+        ["ffmpeg", "rclone"].forEach(name => renderOnboardingDepCard(name, "installed"));
         return;
     }
 
@@ -1425,16 +1356,12 @@ function loadCapabilities() {
                     const finderElements = [
                         "btn-open-nas-folder-series",
                         "btn-settings-toggle-inbox",
-                        "btn-settings-toggle-outbox",
-                        "yt-open-losslesscut-container"
+                        "btn-settings-toggle-outbox"
                     ];
                     finderElements.forEach(id => {
                         const el = document.getElementById(id);
                         if (el) el.style.display = 'none';
                     });
-
-                    const losslessCutCheck = document.getElementById("yt-open-losslesscut");
-                    if (losslessCutCheck) losslessCutCheck.checked = false;
 
                     const outboxFinder = document.getElementById("settings-open-outbox-finder");
                     if (outboxFinder) {
@@ -2044,63 +1971,11 @@ function initViews() {
         });
     }
 
-    // YouTube Downloader Nav
-    const navYtDownloader = document.getElementById("nav-youtube-downloader");
-    if (navYtDownloader) {
-        navYtDownloader.addEventListener("click", () => {
-            document.querySelectorAll(".project-item").forEach(item => item.classList.remove("active"));
-            navYtDownloader.classList.add("active");
-
-            document.querySelectorAll(".view-panel").forEach(p => {
-                p.classList.add("hidden");
-                p.classList.remove("active");
-            });
-            const ytView = document.getElementById("view-youtube");
-            if (ytView) {
-                ytView.classList.remove("hidden");
-                ytView.classList.add("active");
-            }
-            scrollToDetailTop();
-
-            // Clear active project
-            currentProject = "";
-        });
-    }
-
     // Click on top logo goes home
     const headerLogo = document.querySelector(".header-logo");
     if (headerLogo) {
         headerLogo.addEventListener("click", goHome);
     }
-
-    // Quick YouTube Abos page link on Welcome Dashboard
-    window.openYoutubeAbosPage = function() {
-        document.querySelectorAll(".project-item").forEach(item => item.classList.remove("active"));
-        const navDashboard = document.getElementById("nav-dashboard");
-        if(navDashboard) navDashboard.classList.remove("active");
-        const navTools = document.getElementById("nav-tools-dashboard");
-        if(navTools) navTools.classList.remove("active");
-        const navSettings = document.getElementById("nav-settings-dashboard");
-        if(navSettings) navSettings.classList.remove("active");
-
-        document.querySelectorAll(".view-panel").forEach(p => p.classList.add("hidden"));
-        const abosView = document.getElementById("view-youtube-abos");
-        if (abosView) {
-            abosView.classList.remove("hidden");
-            abosView.classList.add("active");
-        }
-
-        loadSubscriptions();
-        scrollToDetailTop();
-        currentProject = "";
-    };
-
-    const btnHeroYtAbos = document.getElementById("btn-hero-yt-abos");
-    if (btnHeroYtAbos) {
-        btnHeroYtAbos.addEventListener("click", window.openYoutubeAbosPage);
-    }
-
-
 
     // Bibliothek & Wartung Nav (NAS-Check + Duplikate)
     const navLibrary = document.getElementById("nav-library");
@@ -2994,14 +2869,10 @@ function selectProject(projectName, isDir = true) {
         }
     });
     // Also remove active from system navs
-    const navYtDownloader = document.getElementById("nav-youtube-downloader");
-    if(navYtDownloader) navYtDownloader.classList.remove("active");
     const navTools = document.getElementById("nav-tools-dashboard");
     if(navTools) navTools.classList.remove("active");
     const navSettings = document.getElementById("nav-settings-dashboard");
     if(navSettings) navSettings.classList.remove("active");
-    const navYtAbos = document.getElementById("nav-youtube-abos");
-    if(navYtAbos) navYtAbos.classList.remove("active");
     const navDashboard = document.getElementById("nav-dashboard");
     if(navDashboard) navDashboard.classList.remove("active");
 
@@ -4050,7 +3921,7 @@ function renderMatchingMatrix(matches = {}, duplicates = {}) {
                     <div style="display: flex; gap: 10px; align-items: flex-end;">
                         <div style="flex: 1;">
                             <label style="display:block; font-size:11px; color:var(--text-muted); margin-bottom:5px;">Episode URL (Scraping):</label>
-                            <input type="text" class="manual-url" id="manual-url-${index}" placeholder="z.B. ARD Mediathek oder YouTube Video URL" style="width:100%;">
+                            <input type="text" class="manual-url" id="manual-url-${index}" placeholder="z.B. ARD oder ZDF Mediathek URL" style="width:100%;">
                         </div>
                         <button type="button" class="btn btn-secondary btn-scrape-row" data-index="${index}" style="padding: 0 15px; height: 38px; display: flex; align-items: center; justify-content: center;">Scrapieren</button>
                     </div>
@@ -4620,7 +4491,7 @@ function selectMovie(movie) {
 }
 
 // ==========================================================================
-// CORE EXECUTION HANDLERS (SERIES & MOVIES & YOUTUBE & TOOLS)
+// CORE EXECUTION HANDLERS (SERIES & MOVIES & TOOLS)
 // ==========================================================================
 async function executeSeriesWorkflow() {
     const isGroupWorkflow = Boolean(typeof activeSeriesGroupFiles !== "undefined" && activeSeriesGroupFiles && activeSeriesGroupFiles.length > 0);
@@ -4889,1756 +4760,6 @@ async function executeMovieWorkflow() {
 
     openPreviewModal(payload);
 }
-
-// ==========================================================================
-// YOUTUBE DOWNLOADER PIPELINE HANDLERS
-// ==========================================================================
-async function analyseYtLink(isHandoff = false) {
-    if (isHandoff !== true) {
-        ytDownloaderMergeMode = false;
-        ytDownloaderMergeItems = [];
-        ytDownloaderMergeSubId = null;
-    }
-
-    const url = document.getElementById("yt-url").value.trim();
-    if (!url) {
-        alert("Bitte eine gültige YouTube-/Mediathek-URL eingeben!");
-        return;
-    }
-
-    const loading = document.getElementById("yt-loading-indicator");
-    const detailsPanel = document.getElementById("yt-details-panel");
-
-    loading.classList.remove("hidden");
-    detailsPanel.classList.add("hidden");
-
-    try {
-        const response = await fetch('/api/yt/fetch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: url })
-        });
-        if (!response.ok) {
-            if (response.status === 401) {
-                alert("Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.");
-                window.location.reload();
-                return;
-            }
-            alert("Fehler bei der Link-Analyse. Bitte Logs prüfen.");
-            loading.classList.add("hidden");
-            return;
-        }
-        const data = await response.json();
-        if (data.error) {
-            alert("Fehler: " + data.error);
-            loading.classList.add("hidden");
-            return;
-        }
-
-        ytFetchedInfo = data;
-
-        // Render Preview Info
-        const previewContainer = document.getElementById("yt-video-info-preview");
-        const minutes = Math.floor(data.duration / 60);
-        const seconds = Math.floor(data.duration % 60);
-        const durationStr = `${minutes}:${seconds.toString().padStart(2, '0')} Min.`;
-
-        previewContainer.innerHTML = `
-            <div class="yt-preview-box">
-                ${data.thumbnail ? `<div class="yt-preview-thumbnail" style="background-image: url('${data.thumbnail}')"></div>` : ''}
-                <div class="yt-preview-title">${data.title}</div>
-                <div class="yt-preview-meta">
-                    <span>👤 ${data.uploader}</span>
-                    <span>⏱️ ${durationStr}</span>
-                </div>
-            </div>
-        `;
-
-        // Populate Formats/Resolutions
-        const formatSelect = document.getElementById("yt-format-select");
-        formatSelect.innerHTML = "";
-
-        data.resolutions.forEach(optData => {
-            const opt = document.createElement("option");
-            opt.value = optData.id;
-            opt.textContent = optData.label;
-            formatSelect.appendChild(opt);
-        });
-
-        // Populate Subtitles Checkboxes
-        const subsContainer = document.getElementById("yt-subtitles-container");
-        subsContainer.innerHTML = "";
-        if (data.subtitles.length === 0) {
-            subsContainer.innerHTML = '<span class="text-muted" style="font-size:12px;">Keine Untertitel gefunden.</span>';
-        } else {
-            data.subtitles.forEach(sub => {
-                const label = document.createElement("label");
-                label.className = "checkbox-container";
-                label.style.fontSize = "12px";
-                label.style.paddingLeft = "22px";
-                label.style.marginBottom = "5px";
-                label.innerHTML = `
-                    <input type="checkbox" name="yt-subs" value="${sub}" ${['de', 'deu', 'ger'].includes(sub.toLowerCase()) ? 'checked' : ''}>
-                    <span class="checkmark" style="height:14px; width:14px; top:2px;"></span>
-                    ${sub}
-                `;
-                subsContainer.appendChild(label);
-            });
-        }
-
-        // Handle Merge Mode VS Tagging/Trim sections visibility
-        const taggingSection = document.getElementById("yt-tagging-section");
-        const trimSection = document.getElementById("yt-trim-section");
-        const mergeDetailsSection = document.getElementById("yt-merge-details-section");
-
-        if (ytDownloaderMergeMode) {
-            if (taggingSection) taggingSection.classList.add("hidden");
-            if (trimSection) trimSection.classList.add("hidden");
-            if (mergeDetailsSection) {
-                mergeDetailsSection.classList.remove("hidden");
-                renderDownloaderMergeItems();
-            }
-        } else {
-            if (taggingSection) taggingSection.classList.remove("hidden");
-            if (trimSection) trimSection.classList.remove("hidden");
-            if (mergeDetailsSection) mergeDetailsSection.classList.add("hidden");
-
-            // Reset Search Fields
-            document.getElementById("yt-meta-mode").value = "youtube";
-            toggleYtMetaSection();
-        }
-
-        // Show Panel
-        detailsPanel.classList.remove("hidden");
-
-    } catch (e) {
-        alert("Fehler: " + e.message);
-    } finally {
-        loading.classList.add("hidden");
-    }
-}
-
-function renderDownloaderMergeItems() {
-    const listContainer = document.getElementById("yt-merge-details-list");
-    if (!listContainer) return;
-
-    listContainer.innerHTML = "";
-
-    ytDownloaderMergeItems.forEach((item, index) => {
-        const row = document.createElement("div");
-        row.className = "merge-item-row";
-        row.style.display = "flex";
-        row.style.alignItems = "center";
-        row.style.justifyContent = "space-between";
-        row.style.gap = "10px";
-        row.style.background = "rgba(255,255,255,0.02)";
-        row.style.border = "1px solid var(--border-glass)";
-        row.style.borderRadius = "var(--radius-sm)";
-        row.style.padding = "8px 12px";
-        row.style.transition = "all 0.2s ease";
-
-        // Left part: Checkbox + Thumbnail + Title
-        const left = document.createElement("div");
-        left.style.display = "flex";
-        left.style.alignItems = "center";
-        left.style.gap = "10px";
-        left.style.flex = "1";
-        left.style.minWidth = "0";
-
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.checked = item.checked;
-        checkbox.disabled = item.isInitial; // Initial item must be checked
-        checkbox.style.cursor = item.isInitial ? "default" : "pointer";
-        checkbox.addEventListener("change", (e) => {
-            item.checked = e.target.checked;
-            const checked = ytDownloaderMergeItems.filter(x => x.checked);
-            const unchecked = ytDownloaderMergeItems.filter(x => !x.checked);
-            ytDownloaderMergeItems = [...checked, ...unchecked];
-            renderDownloaderMergeItems();
-        });
-        left.appendChild(checkbox);
-
-        if (item.thumbnail) {
-            const img = document.createElement("img");
-            img.className = "poster-img";
-            img.setAttribute("data-fallback", "true");
-            img.setAttribute("alt", item.title || "Video");
-            img.setAttribute("data-media-type", "tv");
-            img.style.width = "54px";
-            img.style.height = "30px";
-            img.style.objectFit = "cover";
-            img.style.borderRadius = "2px";
-            img.src = item.thumbnail;
-            left.appendChild(img);
-        } else {
-            const fallback = createFallbackPoster(item.title || "Video", true, "54px", "30px");
-            left.appendChild(fallback);
-        }
-
-        const info = document.createElement("div");
-        info.style.minWidth = "0";
-
-        const titleSpan = document.createElement("div");
-        titleSpan.style.fontWeight = "500";
-        titleSpan.style.fontSize = "12px";
-        titleSpan.style.whiteSpace = "nowrap";
-        titleSpan.style.overflow = "hidden";
-        titleSpan.style.textOverflow = "ellipsis";
-        titleSpan.textContent = item.title;
-        titleSpan.title = item.title;
-        info.appendChild(titleSpan);
-
-        if (item.isInitial) {
-            const badge = document.createElement("span");
-            badge.style.fontSize = "9px";
-            badge.style.background = "rgba(16, 185, 129, 0.15)";
-            badge.style.color = "var(--success)";
-            badge.style.padding = "1px 4px";
-            badge.style.borderRadius = "3px";
-            badge.style.marginLeft = "0px";
-            badge.style.fontWeight = "bold";
-            badge.textContent = "AUSGANGS-VIDEO";
-            info.appendChild(badge);
-        }
-
-        left.appendChild(info);
-        row.appendChild(left);
-
-        // Right part: Re-order controls
-        const right = document.createElement("div");
-        right.style.display = "flex";
-        right.style.gap = "4px";
-
-        const btnUp = document.createElement("button");
-        btnUp.className = "btn btn-secondary btn-xs";
-        btnUp.style.padding = "2px 6px";
-        btnUp.innerHTML = "▲";
-        btnUp.disabled = index === 0;
-        btnUp.addEventListener("click", () => {
-            // Swap with previous
-            const temp = ytDownloaderMergeItems[index - 1];
-            ytDownloaderMergeItems[index - 1] = ytDownloaderMergeItems[index];
-            ytDownloaderMergeItems[index] = temp;
-            renderDownloaderMergeItems();
-        });
-
-        const btnDown = document.createElement("button");
-        btnDown.className = "btn btn-secondary btn-xs";
-        btnDown.style.padding = "2px 6px";
-        btnDown.innerHTML = "▼";
-        btnDown.disabled = index === ytDownloaderMergeItems.length - 1;
-        btnDown.addEventListener("click", () => {
-            // Swap with next
-            const temp = ytDownloaderMergeItems[index + 1];
-            ytDownloaderMergeItems[index + 1] = ytDownloaderMergeItems[index];
-            ytDownloaderMergeItems[index] = temp;
-            renderDownloaderMergeItems();
-        });
-
-        right.appendChild(btnUp);
-        right.appendChild(btnDown);
-        row.appendChild(right);
-
-        listContainer.appendChild(row);
-    });
-}
-
-function toggleYtMetaSection() {
-    const mode = document.getElementById("yt-meta-mode").value;
-    const movieSec = document.getElementById("yt-movie-search-section");
-    const tvSec = document.getElementById("yt-series-search-section");
-
-    movieSec.classList.add("hidden");
-    tvSec.classList.add("hidden");
-
-    // Clear selections
-    ytSelectedMovie = null;
-    ytSelectedShow = null;
-    document.getElementById("yt-selected-movie-card").classList.add("hidden");
-    document.getElementById("yt-selected-series-card").classList.add("hidden");
-    document.getElementById("yt-movie-search-results").innerHTML = "";
-    document.getElementById("yt-series-search-results").innerHTML = "";
-    document.getElementById("yt-movie-search-query").value = "";
-    document.getElementById("yt-series-search-query").value = "";
-
-    if (mode === "movie") {
-        movieSec.classList.remove("hidden");
-        // Pre-fill query
-        document.getElementById("yt-movie-search-query").value = ytFetchedInfo ? ytFetchedInfo.title.replace(/\([0-9]{4}\)/g, "").trim() : "";
-    } else if (mode === "tv") {
-        tvSec.classList.remove("hidden");
-        // Pre-fill query
-        document.getElementById("yt-series-search-query").value = ytFetchedInfo ? ytFetchedInfo.title.replace(/\([0-9]{4}\)/g, "").trim() : "";
-    }
-}
-
-let currentSearchYtMovieController = null;
-let lastSearchYtMovieQuery = "";
-let currentSearchYtSeriesController = null;
-let lastSearchYtSeriesQuery = "";
-
-async function searchYtMovie() {
-    const query = document.getElementById("yt-movie-search-query").value.trim();
-    const resultsContainer = document.getElementById("yt-movie-search-results");
-    if (!query) return;
-
-    if (currentSearchYtMovieController) {
-        currentSearchYtMovieController.abort();
-    }
-    currentSearchYtMovieController = new AbortController();
-    lastSearchYtMovieQuery = query;
-
-    resultsContainer.innerHTML = '<div class="loading-spinner"></div>';
-
-    try {
-        const response = await fetch(`/api/search?type=movie&q=${encodeURIComponent(query)}`, {
-            signal: currentSearchYtMovieController.signal
-        });
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            throw new Error(errData.error || `HTTP-Fehler ${response.status}`);
-        }
-        const data = await response.json();
-        if (!Array.isArray(data)) {
-            throw new Error(data.error || "Unerwartetes Antwortformat vom Server");
-        }
-
-        if (query !== lastSearchYtMovieQuery) return;
-
-        if (data.length === 0) {
-            resultsContainer.innerHTML = '<p class="text-muted text-center" style="padding:10px;">Keine Filme gefunden.</p>';
-            return;
-        }
-
-        let html = "";
-        data.forEach(item => {
-            const escapedId = escapeHTML(item.id);
-            const escapedName = escapeHTML(item.name);
-            const escapedProvider = escapeHTML(item.provider);
-            html += `
-                <div class="search-item yt-movie-search-item" data-id="${escapedId}" data-name="${escapedName}" data-provider="${escapedProvider}">
-                    <div class="search-item-name">${escapedName}</div>
-                    <div class="search-item-provider">Metadatendienst: ${escapedProvider}</div>
-                </div>
-            `;
-        });
-        resultsContainer.innerHTML = html;
-
-        resultsContainer.querySelectorAll(".yt-movie-search-item").forEach(item => {
-            item.addEventListener("click", () => {
-                ytSelectedMovie = {
-                    id: item.getAttribute("data-id"),
-                    name: item.getAttribute("data-name"),
-                    provider: item.getAttribute("data-provider")
-                };
-
-                const card = document.getElementById("yt-selected-movie-card");
-                document.getElementById("yt-selected-movie-title").textContent = ytSelectedMovie.name;
-                document.getElementById("yt-selected-movie-info").textContent = `Provider: ${ytSelectedMovie.provider} (ID: ${ytSelectedMovie.id})`;
-                card.classList.remove("hidden");
-            });
-        });
-
-    } catch (e) {
-        if (e.name === 'AbortError') return; // Ignore aborted requests
-        if (query !== lastSearchYtMovieQuery) return;
-        resultsContainer.innerHTML = `<p class="text-center text-danger">Suchfehler: ${e.message || e}</p>`;
-    }
-}
-
-async function searchYtSeries() {
-    const query = document.getElementById("yt-series-search-query").value.trim();
-    const resultsContainer = document.getElementById("yt-series-search-results");
-    if (!query) return;
-
-    if (currentSearchYtSeriesController) {
-        currentSearchYtSeriesController.abort();
-    }
-    currentSearchYtSeriesController = new AbortController();
-    lastSearchYtSeriesQuery = query;
-
-    resultsContainer.innerHTML = '<div class="loading-spinner"></div>';
-
-    try {
-        const response = await fetch(`/api/search?type=tv&q=${encodeURIComponent(query)}`, {
-            signal: currentSearchYtSeriesController.signal
-        });
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            throw new Error(errData.error || `HTTP-Fehler ${response.status}`);
-        }
-        const data = await response.json();
-        if (!Array.isArray(data)) {
-            throw new Error(data.error || "Unerwartetes Antwortformat vom Server");
-        }
-
-        if (query !== lastSearchYtSeriesQuery) return;
-
-        if (data.length === 0) {
-            resultsContainer.innerHTML = '<p class="text-muted text-center" style="padding:10px;">Keine Serie gefunden.</p>';
-            return;
-        }
-
-        let html = "";
-        data.forEach(item => {
-            const escapedId = escapeHTML(item.id);
-            const escapedName = escapeHTML(item.name);
-            const escapedProvider = escapeHTML(item.provider);
-            html += `
-                <div class="search-item yt-series-search-item" data-id="${escapedId}" data-name="${escapedName}" data-provider="${escapedProvider}">
-                    <div class="search-item-name">${escapedName}</div>
-                    <div class="search-item-provider">Metadatendienst: ${escapedProvider}</div>
-                </div>
-            `;
-        });
-        resultsContainer.innerHTML = html;
-
-        resultsContainer.querySelectorAll(".yt-series-search-item").forEach(item => {
-            item.addEventListener("click", () => {
-                ytSelectedShow = {
-                    id: item.getAttribute("data-id"),
-                    name: item.getAttribute("data-name"),
-                    provider: item.getAttribute("data-provider")
-                };
-
-                const card = document.getElementById("yt-selected-series-card");
-                document.getElementById("yt-selected-series-title").textContent = ytSelectedShow.name;
-                document.getElementById("yt-selected-series-info").textContent = `Provider: ${ytSelectedShow.provider} (ID: ${ytSelectedShow.id})`;
-                card.classList.remove("hidden");
-
-                const ytOverrideInput = document.getElementById("yt-series-nas-folder-override");
-                if (ytOverrideInput) {
-                    if (window.ytNasFolderSelected) {
-                        ytOverrideInput.value = window.ytNasFolderSelected;
-                    } else {
-                        ytOverrideInput.value = cleanSeriesName(ytSelectedShow.name);
-                    }
-                    autoMatchNasFolder("yt-series-nas-folder-override", "yt-nas-destination", ytOverrideInput.value);
-                }
-
-                fetchYtNasSeasons();
-            });
-        });
-
-    } catch (e) {
-        if (e.name === 'AbortError') return; // Ignore aborted requests
-        if (query !== lastSearchYtSeriesQuery) return;
-        resultsContainer.innerHTML = `<p class="text-center text-danger">Suchfehler: ${e.message || e}</p>`;
-    }
-}
-
-function resetYtDownload() {
-    document.getElementById("yt-url").value = "";
-    document.getElementById("yt-details-panel").classList.add("hidden");
-    document.getElementById("yt-video-info-preview").innerHTML = "";
-    const overrideInput = document.getElementById("yt-series-nas-folder-override");
-    if (overrideInput) {
-        overrideInput.value = "";
-    }
-    ytFetchedInfo = null;
-    ytSelectedMovie = null;
-    ytSelectedShow = null;
-    ytEpisodesData = {};
-    ytDownloaderMergeMode = false;
-    ytDownloaderMergeItems = [];
-    ytDownloaderMergeSubId = null;
-}
-
-async function startYtPipeline() {
-    if (!ytFetchedInfo) {
-        alert("Bitte zuerst Video-Informationen abrufen ('Analysieren' klicken)!");
-        return;
-    }
-
-    if (ytDownloaderMergeMode) {
-        const finalTitleInput = document.getElementById("yt-merge-details-title");
-        const finalTitle = finalTitleInput ? finalTitleInput.value.trim() : "";
-        if (!finalTitle) {
-            alert("Bitte gib einen Dateinamen für das zusammengefügte Video an!");
-            return;
-        }
-
-        const selectedItems = ytDownloaderMergeItems.filter(item => item.checked);
-        if (selectedItems.length === 0) {
-            alert("Bitte wähle mindestens ein Video aus!");
-            return;
-        }
-
-        const urls = selectedItems.map(item => item.url);
-        const videoIdsToRemove = selectedItems.map(item => item.id);
-
-        const copyToNas = document.getElementById("yt-option-copy-nas").checked;
-        const copyToPcloud = document.getElementById("yt-option-copy-pcloud").checked;
-        const copyToLocal = document.getElementById("yt-option-copy-local").checked;
-
-        const nasDest = document.getElementById("yt-nas-destination").value;
-        const pcloudDest = document.getElementById("yt-pcloud-destination").value;
-        const localDest = document.getElementById("yt-local-destination").value;
-
-        const ytFormat = document.getElementById("yt-format-select").value;
-
-        expandConsole();
-        appendConsoleLog(`[System]: Starte Merge-Job für "${finalTitle}" mit ${urls.length} Teilen...`);
-
-        try {
-            const res = await fetch("/api/youtube/merge", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    urls: urls,
-                    title: finalTitle,
-                    subscription_id: ytDownloaderMergeSubId,
-                    video_ids_to_remove: videoIdsToRemove,
-                    thumbnail: selectedItems[0].thumbnail || "",
-                    copy_to_nas: copyToNas,
-                    copy_to_pcloud: copyToPcloud,
-                    copy_to_local: copyToLocal,
-                    nas_destination_id: nasDest,
-                    pcloud_destination_id: pcloudDest,
-                    local_destination_id: localDest,
-                    yt_format: ytFormat
-                })
-            });
-            const data = await res.json();
-
-            if (res.ok && data.task_id) {
-                appendConsoleLog(`[System]: Merge-Job im Hintergrund gestartet (Task ID: ${data.task_id}).`);
-
-                // Clear the merge mode state
-                ytDownloaderMergeMode = false;
-                ytDownloaderMergeItems = [];
-                ytDownloaderMergeSubId = null;
-
-                // Hide details panel
-                document.getElementById("yt-details-panel").classList.add("hidden");
-
-                // Switch to Queue panel automatically
-                if (typeof window.openQueue === "function") {
-                    window.openQueue();
-                }
-            } else {
-                appendConsoleLog(`[System]: Fehler beim Starten des Merge-Jobs: ${data.error || 'Serverfehler'}`);
-            }
-        } catch (err) {
-            console.error(err);
-            appendConsoleLog(`[System]: Netzwerkfehler beim Starten des Zusammenfügens: ${err}`);
-        }
-        return;
-    }
-
-    const mode = document.getElementById("yt-meta-mode").value;
-    if (mode === "movie" && !ytSelectedMovie) {
-        alert("Bitte wähle zuerst einen Film aus!");
-        return;
-    }
-    if (mode === "tv" && !ytSelectedShow) {
-        alert("Bitte wähle zuerst eine Serie aus!");
-        return;
-    }
-
-    // Subtitles
-    const checkedSubs = [];
-    document.querySelectorAll("input[name='yt-subs']:checked").forEach(cb => {
-        checkedSubs.push(cb.value);
-    });
-
-    // Payload building
-    const payload = {
-        media_type: "youtube",
-        yt_url: document.getElementById("yt-url").value.trim(),
-        yt_format: document.getElementById("yt-format-select").value,
-        yt_subtitles: checkedSubs,
-        yt_embed_thumbnail: true,
-        yt_thumbnail: ytFetchedInfo ? ytFetchedInfo.thumbnail : "",
-
-        split_chapters: document.getElementById("yt-split-chapters").checked,
-        open_losslesscut: document.getElementById("yt-open-losslesscut").checked,
-        trim_start: document.getElementById("yt-trim-start").value.trim(),
-        trim_end: document.getElementById("yt-trim-end").value.trim(),
-
-        metadata_mode: mode,
-        copy_to_nas: document.getElementById("yt-option-copy-nas").checked,
-        copy_to_pcloud: document.getElementById("yt-option-copy-pcloud").checked,
-        copy_to_local: document.getElementById("yt-option-copy-local").checked,
-        destination_id: document.getElementById("yt-nas-destination").value,
-        nas_destination_id: document.getElementById("yt-nas-destination").value,
-        pcloud_destination_id: document.getElementById("yt-pcloud-destination").value,
-        local_destination_id: document.getElementById("yt-local-destination").value
-    };
-
-    // Enrich details based on mode
-    if (mode === "movie") {
-        payload.movie_id = ytSelectedMovie.id;
-        payload.movie_name = ytSelectedMovie.name;
-        payload.provider = ytSelectedMovie.provider;
-    } else if (mode === "tv") {
-        const seasonVal = parseInt(document.getElementById("yt-series-season").value, 10);
-        if (!isNaN(seasonVal) && seasonVal >= 1000) {
-            const confirmed = confirm(`Warnung: Die Staffel-Nummer ist eine Jahreszahl (${seasonVal})! Bitte prüfen, ob das korrekt ist (z.B. Staffel 56 statt 2026). Möchtest du trotzdem fortfahren?`);
-            if (!confirmed) {
-                return;
-            }
-        }
-        payload.show_id = ytSelectedShow.id;
-        payload.show_name = ytSelectedShow.name;
-        payload.season = seasonVal;
-        payload.provider = ytSelectedShow.provider;
-        const nasShowFolder = document.getElementById("yt-series-nas-folder-override")?.value?.trim();
-        if (nasShowFolder) {
-            payload.nas_show_folder = nasShowFolder;
-        }
-    } else {
-        // General YouTube mode
-        payload.yt_title = ytFetchedInfo.title;
-        payload.yt_uploader = ytFetchedInfo.uploader;
-        payload.yt_description = ytFetchedInfo.description;
-    }
-
-    expandConsole();
-    appendConsoleLog("[System]: Starte YouTube Download Pipeline...");
-
-    try {
-        const response = await fetch("/api/process", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-        });
-        const data = await response.json();
-
-        if (response.ok && data.task_id) {
-            connectLogStream();
-            startYtTaskPolling(data.task_id);
-            document.getElementById("yt-details-panel").classList.add("hidden");
-        } else {
-            appendConsoleLog("[System] Fehler beim Starten der Pipeline.");
-        }
-    } catch (e) {
-        appendConsoleLog(`[System] Fehler: ${e}`);
-    }
-}
-
-async function markYtCutDone() {
-    if (!activeYtTaskId) return;
-    try {
-        const response = await fetch("/api/yt/cut-done", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: activeYtTaskId })
-        });
-        if (response.ok) {
-            appendConsoleLog("[System] Schnitt-Freigabe gesendet. Warte auf Segment-Scan...");
-            document.getElementById("yt-losslesscut-modal").classList.add("hidden");
-        }
-    } catch (e) {
-        console.error("Error setting cut done:", e);
-    }
-}
-
-async function finalizeYtMapping() {
-    if (!activeYtTaskId) return;
-
-    const mapping = {};
-    document.querySelectorAll(".mapping-row").forEach((row, index) => {
-        const seg = row.getAttribute("data-segment");
-        const val = document.getElementById(`yt-seg-select-${index}`).value;
-        if (val !== "skip") {
-            mapping[seg] = parseInt(val, 10);
-        }
-    });
-
-    try {
-        const response = await fetch("/api/yt/finalize", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                task_id: activeYtTaskId,
-                mapping: mapping
-            })
-        });
-        if (response.ok) {
-            appendConsoleLog("[System] Episodenzuordnung gesendet.");
-            document.getElementById("yt-mapping-modal").classList.add("hidden");
-            stopYtTaskPolling();
-        }
-    } catch (e) {
-        console.error("Error sending finalize mapping:", e);
-    }
-}
-
-async function loadYtEpisodesForMapping(provider, showId, season) {
-    try {
-        const response = await fetch(`/api/fetch-episodes?provider=${provider}&show_id=${showId}&season=${season}`);
-        ytEpisodesData = await response.json();
-    } catch (e) {
-        console.error("Error loading mapping episodes:", e);
-    }
-}
-
-function renderYtMappingRows(segments) {
-    const listContainer = document.getElementById("yt-mapping-list");
-    let html = "";
-    segments.forEach((seg, index) => {
-        const guessed = guessEpisodeNumber(seg);
-        html += `
-            <div class="mapping-row" data-segment="${seg}">
-                <div class="filename" title="${seg}">${seg}</div>
-                <div class="match-selection">
-                    <select class="match-select yt-segment-select" id="yt-seg-select-${index}">
-                        <option value="skip">-- Überspringen --</option>
-                        ${Object.entries(ytEpisodesData).map(([num, ep]) => {
-                            const title = typeof ep === 'object' ? ep.title : ep;
-                            const isSel = guessed === parseInt(num, 10);
-                            return `<option value="${num}" ${isSel ? 'selected' : ''}>Episode ${num}: ${title}</option>`;
-                        }).join('')}
-                    </select>
-                    <div class="selected-match-info" id="yt-selected-match-info-${index}"></div>
-                </div>
-            </div>
-        `;
-    });
-    listContainer.innerHTML = html;
-
-    // Bind change listeners to update the selected match info
-    segments.forEach((seg, index) => {
-        const select = document.getElementById(`yt-seg-select-${index}`);
-        const info = document.getElementById(`yt-selected-match-info-${index}`);
-        if (select && info) {
-            const updateInfo = () => {
-                const selectedOption = select.options[select.selectedIndex];
-                if (selectedOption) {
-                    const text = selectedOption.text;
-                    const val = selectedOption.value;
-                    if (val === 'skip') {
-                        info.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px; color:var(--text-muted);"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="height:12px; width:12px; color:var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>Wird übersprungen</span>';
-                        info.classList.remove("matched");
-                    } else {
-                        info.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px; color:var(--success);"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check" style="height:12px; width:12px;"><polyline points="20 6 9 17 4 12"/></svg>Zugeordnet: ${escapeHTML(text)}</span>`;
-                        info.classList.add("matched");
-                    }
-                }
-            };
-            select.addEventListener("change", updateInfo);
-            updateInfo();
-        }
-    });
-}
-
-function startYtTaskPolling(taskId) {
-    activeYtTaskId = taskId;
-    if (ytStatusInterval) clearInterval(ytStatusInterval);
-
-    let mappingRendered = false;
-
-    ytStatusInterval = setInterval(async () => {
-        try {
-            const response = await fetch(`/api/yt/segments?taskId=${taskId}`);
-            if (!response.ok) {
-                stopYtTaskPolling();
-                return;
-            }
-            const data = await response.json();
-            if (data.error) {
-                stopYtTaskPolling();
-                return;
-            }
-
-            const state = data.state;
-            const losslessModal = document.getElementById("yt-losslesscut-modal");
-            const mappingModal = document.getElementById("yt-mapping-modal");
-
-            if (state === "waiting_for_cut") {
-                losslessModal.classList.remove("hidden");
-                mappingModal.classList.add("hidden");
-            } else if (state === "waiting_for_mapping") {
-                losslessModal.classList.add("hidden");
-                mappingModal.classList.remove("hidden");
-
-                if (!mappingRendered) {
-                    mappingRendered = true;
-                    const mode = document.getElementById("yt-meta-mode").value;
-                    if (mode === "tv" && ytSelectedShow) {
-                        const season = document.getElementById("yt-series-season").value;
-                        await loadYtEpisodesForMapping(ytSelectedShow.provider, ytSelectedShow.id, season);
-                        renderYtMappingRows(data.segments);
-                    }
-                }
-            } else {
-                losslessModal.classList.add("hidden");
-                mappingModal.classList.add("hidden");
-            }
-        } catch (e) {
-            console.error("Error polling task:", e);
-        }
-    }, 2000);
-}
-
-function stopYtTaskPolling() {
-    if (ytStatusInterval) {
-        clearInterval(ytStatusInterval);
-        ytStatusInterval = null;
-    }
-    document.getElementById("yt-losslesscut-modal").classList.add("hidden");
-    document.getElementById("yt-mapping-modal").classList.add("hidden");
-    activeYtTaskId = null;
-}
-
-// ==========================================================================
-// YOUTUBE SUBSCRIPTIONS MONITORING HANDLERS
-// ==========================================================================
-let currentSubscriptions = [];
-
-async function loadSubscriptions() {
-    try {
-        const [settingsRes, subsRes] = await Promise.all([
-            fetch("/api/settings"),
-            fetch("/api/youtube/subscriptions")
-        ]);
-
-        if (settingsRes.ok) {
-            currentSettings = await settingsRes.json();
-            updateDestinationDropdowns();
-        }
-
-        if (subsRes.ok) {
-            const data = await subsRes.json();
-            currentSubscriptions = data.subscriptions || [];
-            renderSubscriptionsList();
-        }
-    } catch (e) {
-        console.error("Error loading subscriptions:", e);
-        const listContainer = document.getElementById("youtube-abos-list");
-        if (listContainer) {
-            listContainer.innerHTML = `<div style="text-align:center; padding:30px; color:var(--danger);">Fehler beim Laden der Abonnements.</div>`;
-        }
-    }
-}
-
-function renderSubscriptionsList() {
-    const listContainer = document.getElementById("youtube-abos-list");
-    if (!listContainer) return;
-
-    if (currentSubscriptions.length === 0) {
-        listContainer.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-muted);">Keine aktiven Abonnements vorhanden. Füge oben ein neues hinzu.</div>`;
-        return;
-    }
-
-    listContainer.innerHTML = "";
-
-    // Sort subscriptions: enabled ones at the top, disabled ones at the bottom
-    const sortedSubs = [...currentSubscriptions].sort((a, b) => {
-        if (a.enabled === b.enabled) return 0;
-        return a.enabled ? -1 : 1;
-    });
-
-    sortedSubs.forEach((sub) => {
-        const item = document.createElement("div");
-        item.className = "subscription-item";
-        item.dataset.id = sub.id;
-
-        // Inline premium styles with transitions
-        item.style.background = "rgba(255, 255, 255, 0.02)";
-        item.style.border = "1px solid var(--border-glass)";
-        item.style.borderRadius = "var(--radius-md)";
-        item.style.padding = "12px 20px";
-        item.style.display = "flex";
-        item.style.flexDirection = "column";
-        item.style.gap = "0";
-        item.style.transition = "all 0.3s ease";
-
-        const headerRow = document.createElement("div");
-        headerRow.style.display = "flex";
-        headerRow.style.justifyContent = "space-between";
-        headerRow.style.alignItems = "center";
-        headerRow.style.gap = "15px";
-        headerRow.style.flexWrap = "wrap";
-
-        // Find category name
-        const cats = currentSettings.sync_categories || [];
-
-        // Format last checked timestamp
-        let lastCheckedStr = "Nie";
-        if (sub.last_checked) {
-            const date = new Date(sub.last_checked * 1000);
-            lastCheckedStr = date.toLocaleString('de-DE', {
-                day: '2-digit',
-                month: '2-digit',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit'
-            });
-        }
-
-        // Info column
-        const infoCol = document.createElement("div");
-        infoCol.style.flex = "1";
-        infoCol.style.minWidth = "250px";
-
-        const titleRow = document.createElement("div");
-        titleRow.style.display = "flex";
-        titleRow.style.alignItems = "center";
-        titleRow.style.gap = "10px";
-        titleRow.style.marginBottom = "5px";
-
-        // Collapse/Expand Caret
-        const expandCaret = document.createElement("span");
-        expandCaret.style.display = "inline-block";
-        expandCaret.style.marginRight = "6px";
-        expandCaret.style.color = "var(--text-muted)";
-        expandCaret.style.transition = "all 0.2s ease";
-        expandCaret.innerHTML = "▶";
-        titleRow.appendChild(expandCaret);
-
-        // Show YouTube channel avatar if available
-        if (sub.avatar_url) {
-            const avatarImg = document.createElement("img");
-            avatarImg.src = sub.avatar_url;
-            avatarImg.alt = "Kanal-Logo";
-            avatarImg.style.width = "24px";
-            avatarImg.style.height = "24px";
-            avatarImg.style.borderRadius = "50%";
-            avatarImg.style.objectFit = "cover";
-            avatarImg.style.border = "1px solid rgba(255, 255, 255, 0.15)";
-            avatarImg.style.marginRight = "8px";
-            titleRow.appendChild(avatarImg);
-        }
-
-        const titleSpan = document.createElement("span");
-        titleSpan.style.fontWeight = "600";
-        titleSpan.style.fontSize = "15px";
-        titleSpan.style.color = "var(--text-main)";
-        titleSpan.textContent = sub.name;
-        titleRow.appendChild(titleSpan);
-
-        // Active indicator badge
-        const activeBadge = document.createElement("span");
-        activeBadge.style.fontSize = "10px";
-        activeBadge.style.fontWeight = "bold";
-        activeBadge.style.padding = "2px 6px";
-        activeBadge.style.borderRadius = "4px";
-        activeBadge.style.transition = "all 0.3s ease";
-
-        const updateBadge = (isEnabled) => {
-            if (isEnabled) {
-                activeBadge.style.background = "rgba(16, 185, 129, 0.15)";
-                activeBadge.style.color = "var(--success)";
-                activeBadge.textContent = "AKTIV";
-                item.style.opacity = "1";
-                item.style.borderColor = "var(--border-glass)";
-            } else {
-                activeBadge.style.background = "rgba(239, 68, 68, 0.15)";
-                activeBadge.style.color = "var(--danger)";
-                activeBadge.textContent = "DEAKTIVIERT";
-                item.style.opacity = "0.6";
-                item.style.borderColor = "transparent";
-            }
-        };
-        updateBadge(sub.enabled);
-        titleRow.appendChild(activeBadge);
-
-        let pendingVideos = sub.pending_videos || [];
-        if (pendingVideos.length > 0) {
-            const pendingBadge = document.createElement("span");
-            pendingBadge.style.fontSize = "10px";
-            pendingBadge.style.fontWeight = "bold";
-            pendingBadge.style.padding = "2px 6px";
-            pendingBadge.style.borderRadius = "4px";
-            pendingBadge.style.background = "rgba(255, 159, 67, 0.15)";
-            pendingBadge.style.color = "rgb(255, 159, 67)";
-            pendingBadge.style.marginLeft = "5px";
-            pendingBadge.textContent = `${pendingVideos.length} AUSSTEHEND`;
-            titleRow.appendChild(pendingBadge);
-        }
-
-        infoCol.appendChild(titleRow);
-
-        // Collapsible details container
-        const detailsContainer = document.createElement("div");
-        detailsContainer.style.display = "none";
-        detailsContainer.style.flexDirection = "column";
-        detailsContainer.style.gap = "15px";
-        detailsContainer.style.marginTop = "15px";
-        detailsContainer.style.paddingTop = "10px";
-        detailsContainer.style.borderTop = "1px solid rgba(255, 255, 255, 0.05)";
-
-        // Details row
-        const detailsRow = document.createElement("div");
-        detailsRow.style.fontSize = "12.5px";
-        detailsRow.style.color = "var(--text-muted)";
-        detailsRow.style.display = "flex";
-        detailsRow.style.flexWrap = "wrap";
-        detailsRow.style.gap = "15px";
-
-        // URL link
-        const urlItem = document.createElement("div");
-        urlItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-external-link" style="height:12px; width:12px; color:var(--text-muted);"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg><a href="${sub.url.startsWith('http') ? sub.url : '#'}" target="_blank" style="color: var(--accent); text-decoration: none;">${sub.url.startsWith('http') ? 'Link öffnen' : 'Suchbegriff: "' + sub.url + '"'}</a></span>`;
-        detailsRow.appendChild(urlItem);
-
-        // Filter badge
-        if (sub.search_filter && sub.search_filter.trim() !== "") {
-            const filterItem = document.createElement("div");
-            filterItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height:12px; width:12px; color:var(--text-muted);"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Filter: <span style="background: rgba(255,255,255,0.05); padding: 2px 6px; border-radius: 4px; color: var(--text-main); font-weight: 500;">"${sub.search_filter}"</span></span>`;
-            detailsRow.appendChild(filterItem);
-        }
-
-        // Category/Transfer destination badges
-        const copyToNas = sub.copy_to_nas !== false;
-        if (copyToNas) {
-            const nasId = sub.nas_destination_id || sub.destination_id;
-            const cat = cats.find(c => c.id === nasId);
-            const catName = cat ? cat.name : (nasId || "Unbekannt");
-            const nasItem = document.createElement("div");
-            nasItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-server" style="height:12px; width:12px; color:var(--text-muted);"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>NAS: <span style="color: var(--text-main); font-weight: 500;">${escapeHTML(catName)}</span></span>`;
-            detailsRow.appendChild(nasItem);
-        }
-
-        const copyToPcloud = !!sub.copy_to_pcloud;
-        if (copyToPcloud) {
-            const pcloudId = sub.pcloud_destination_id || sub.destination_id;
-            const cat = cats.find(c => c.id === pcloudId);
-            const catName = cat ? cat.name : (pcloudId || "Unbekannt");
-            const pcloudItem = document.createElement("div");
-            pcloudItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-cloud" style="height:12px; width:12px; color:var(--text-muted);"><path d="M17.5 19A3.5 3.5 0 0 0 21 15.5c0-2.79-2.54-4.5-5-4.5-.42-1.02-1.2-1.85-2.2-2.4C12.8 8.05 11.9 7.7 11 7.7A4.8 4.8 0 0 0 6 12.5c0 .4.04.8.1 1.2A3.5 3.5 0 0 0 3 17.2a3.3 3.3 0 0 0 3.3 3.3c.4 0 .76-.1 1.1-.3"/></svg>pCloud: <span style="color: var(--text-main); font-weight: 500;">${escapeHTML(catName)}</span></span>`;
-            detailsRow.appendChild(pcloudItem);
-        }
-
-        const copyToLocal = !!sub.copy_to_local;
-        if (copyToLocal) {
-            const localId = sub.local_destination_id;
-            let localName = localId || "Unbekannt";
-            if (localId === "__inbox__") {
-                localName = "Input-Ordner";
-            } else if (localId === "__outbox__") {
-                localName = "Output-Ordner";
-            } else if (localId && localId.startsWith("__cat_")) {
-                const cat = cats.find(c => c.id === localId.substring(6));
-                localName = cat ? `${cat.name} (Output)` : localId;
-            } else if (localId && localId.startsWith("__custom_")) {
-                try {
-                    const idx = parseInt(localId.substring(9), 10);
-                    const customFolder = (currentSettings.local_download_folders || [])[idx];
-                    localName = customFolder ? customFolder.name : localId;
-                } catch(e) {
-                    localName = localId;
-                }
-            }
-            const localItem = document.createElement("div");
-            localItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-monitor" style="height:12px; width:12px; color:var(--text-muted);"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>Lokal: <span style="color: var(--text-main); font-weight: 500;">${escapeHTML(localName)}</span></span>`;
-            detailsRow.appendChild(localItem);
-        }
-
-        if (!copyToNas && !copyToPcloud && !copyToLocal) {
-            const warningItem = document.createElement("div");
-            warningItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-triangle" style="height:12px; width:12px; color:var(--danger);"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg><span style="color: var(--danger); font-weight: 500;">Kein Transferziel aktiviert</span></span>`;
-            detailsRow.appendChild(warningItem);
-        }
-
-        // Mode badge
-        const isAuto = sub.auto_download !== false;
-        const modeItem = document.createElement("div");
-        modeItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings" style="height:12px; width:12px; color:var(--text-muted);"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>Modus: <span style="color: var(--text-main); font-weight: 500;">${isAuto ? "Direkt laden" : "Freigabeliste"}</span></span>`;
-        detailsRow.appendChild(modeItem);
-
-        // Schedule badge
-        const schedule = sub.schedule || "hourly";
-        let scheduleText = "Stündlich";
-        if (schedule === "daily") scheduleText = "Täglich";
-        else if (schedule === "on_startup") scheduleText = "Beim App-Start";
-        else if (schedule === "manual") scheduleText = "Nur manuell";
-
-        const scheduleItem = document.createElement("div");
-        scheduleItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height:12px; width:12px; color:var(--text-muted);"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Aktualisierung: <span style="color: var(--text-main); font-weight: 500;">${escapeHTML(scheduleText)}</span></span>`;
-        detailsRow.appendChild(scheduleItem);
-
-        // German language filter badge
-        if (sub.filter_german) {
-            const deItem = document.createElement("div");
-            deItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;">Sprachfilter: <span style="background: rgba(16, 185, 129, 0.1); padding: 2px 6px; border-radius: 4px; color: var(--success); font-weight: 500; font-size: 11px;">Nur Deutsch</span></span>`;
-            detailsRow.appendChild(deItem);
-        }
-
-        // Exclude keywords badge
-        if (sub.exclude_keywords && sub.exclude_keywords.trim() !== "") {
-            const excludeItem = document.createElement("div");
-            excludeItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-ban" style="height:12px; width:12px; color:var(--danger);"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>Ausschluss: <span style="background: rgba(239, 68, 68, 0.08); padding: 2px 6px; border-radius: 4px; color: var(--danger); font-weight: 500; font-size: 11px;">"${escapeHTML(sub.exclude_keywords)}"</span></span>`;
-            detailsRow.appendChild(excludeItem);
-        }
-
-        // Last checked timestamp
-        const timeItem = document.createElement("div");
-        timeItem.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clock" style="height:12px; width:12px; color:var(--text-muted);"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Letzter Check: ${escapeHTML(lastCheckedStr)}</span>`;
-        detailsRow.appendChild(timeItem);
-
-        detailsContainer.appendChild(detailsRow);
-        headerRow.appendChild(infoCol);
-
-        // Controls column (Toggle + Delete)
-        const ctrlCol = document.createElement("div");
-        ctrlCol.style.display = "flex";
-        ctrlCol.style.alignItems = "center";
-        ctrlCol.style.gap = "20px";
-
-        // Toggle Switch Container
-        const switchLabel = document.createElement("label");
-        switchLabel.className = "checkbox-container";
-        switchLabel.style.margin = "0";
-        switchLabel.style.paddingLeft = "28px";
-        switchLabel.style.fontSize = "13px";
-        switchLabel.style.fontWeight = "500";
-
-        const switchInput = document.createElement("input");
-        switchInput.type = "checkbox";
-        switchInput.checked = !!sub.enabled;
-
-        const switchCheckmark = document.createElement("span");
-        switchCheckmark.className = "checkmark";
-
-        const statusText = document.createTextNode(sub.enabled ? "Aktiv" : "Aus");
-
-        switchInput.addEventListener("change", async (e) => {
-            const isEnabled = e.target.checked;
-            sub.enabled = isEnabled;
-            statusText.textContent = isEnabled ? "Aktiv" : "Aus";
-            updateBadge(isEnabled);
-
-            // Background save without full list refresh
-            await saveAllSubscriptions();
-            // Re-render list to sort disabled ones to the bottom
-            renderSubscriptionsList();
-        });
-
-        switchLabel.appendChild(switchInput);
-        switchLabel.appendChild(switchCheckmark);
-        switchLabel.appendChild(statusText);
-
-        ctrlCol.appendChild(switchLabel);
-
-        // Delete button
-        const deleteBtn = document.createElement("button");
-        deleteBtn.className = "btn btn-danger btn-sm";
-        deleteBtn.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2" style="height:13px; width:13px;"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>In Quarantäne</span>';
-        deleteBtn.addEventListener("click", async () => {
-            if (confirm(`Abonnement "${sub.name}" wirklich löschen?`)) {
-                // Visual fadeout effect
-                item.style.transform = "scale(0.9)";
-                item.style.opacity = "0";
-
-                setTimeout(async () => {
-                    currentSubscriptions = currentSubscriptions.filter(s => s.id !== sub.id);
-                    item.remove();
-                    await saveAllSubscriptions();
-                    if (currentSubscriptions.length === 0) {
-                        renderSubscriptionsList();
-                    }
-                }, 300);
-            }
-        });
-        ctrlCol.appendChild(deleteBtn);
-
-        headerRow.appendChild(ctrlCol);
-        item.appendChild(headerRow);
-
-        // Render Inbox (pending_videos) if mode is manual
-        pendingVideos = sub.pending_videos || [];
-        if (!isAuto) {
-            const inboxDiv = document.createElement("div");
-            inboxDiv.style.marginTop = "10px";
-            inboxDiv.style.paddingTop = "15px";
-            inboxDiv.style.borderTop = "1px solid rgba(255, 255, 255, 0.05)";
-            inboxDiv.style.display = "flex";
-            inboxDiv.style.flexDirection = "column";
-            inboxDiv.style.gap = "10px";
-
-            const inboxHeader = document.createElement("div");
-            inboxHeader.style.display = "flex";
-            inboxHeader.style.justifyContent = "space-between";
-            inboxHeader.style.alignItems = "center";
-            inboxHeader.style.fontSize = "13px";
-            inboxHeader.style.fontWeight = "600";
-            inboxHeader.style.color = "var(--text-muted)";
-            inboxHeader.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" style="height:13px; width:13px;"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>Freigabeliste (${pendingVideos.length} ausstehend)</span>`;
-            inboxDiv.appendChild(inboxHeader);
-
-            if (pendingVideos.length === 0) {
-                const emptyMsg = document.createElement("div");
-                emptyMsg.style.fontSize = "12.5px";
-                emptyMsg.style.color = "var(--text-muted)";
-                emptyMsg.style.fontStyle = "italic";
-                emptyMsg.style.padding = "5px 0";
-                emptyMsg.textContent = "Keine neuen Videos ausstehend.";
-                inboxDiv.appendChild(emptyMsg);
-            } else {
-                const listDiv = document.createElement("div");
-                listDiv.style.display = "flex";
-                listDiv.style.flexDirection = "column";
-                listDiv.style.gap = "8px";
-
-                pendingVideos.forEach(v => {
-                    const vRow = document.createElement("div");
-                    vRow.style.display = "flex";
-                    vRow.style.alignItems = "center";
-                    vRow.style.justifyContent = "space-between";
-                    vRow.style.gap = "12px";
-                    vRow.style.background = "rgba(255, 255, 255, 0.01)";
-                    vRow.style.border = "1px solid rgba(255, 255, 255, 0.03)";
-                    vRow.style.borderRadius = "var(--radius-sm)";
-                    vRow.style.padding = "8px 12px";
-                    vRow.style.flexWrap = "wrap";
-                    vRow.style.transition = "all 0.3s ease";
-
-                    const vLeft = document.createElement("div");
-                    vLeft.style.display = "flex";
-                    vLeft.style.alignItems = "center";
-                    vLeft.style.gap = "12px";
-                    vLeft.style.flex = "1";
-                    vLeft.style.minWidth = "200px";
-
-                    if (v.thumbnail) {
-                        const img = document.createElement("img");
-                        img.className = "poster-img";
-                        img.setAttribute("data-fallback", "true");
-                        img.setAttribute("alt", v.title || "Video");
-                        img.setAttribute("data-media-type", "tv");
-                        img.style.width = "72px";
-                        img.style.height = "40px";
-                        img.style.objectFit = "cover";
-                        img.style.borderRadius = "4px";
-                        img.style.border = "1px solid rgba(255, 255, 255, 0.05)";
-                        img.src = v.thumbnail;
-                        vLeft.appendChild(img);
-                    } else {
-                        const fallback = createFallbackPoster(v.title || "Video", true, "72px", "40px");
-                        vLeft.appendChild(fallback);
-                    }
-
-                    const vInfo = document.createElement("div");
-                    vInfo.style.display = "flex";
-                    vInfo.style.flexDirection = "column";
-                    vInfo.style.gap = "2px";
-
-                    const vTitle = document.createElement("div");
-                    vTitle.style.fontWeight = "500";
-                    vTitle.style.fontSize = "13px";
-                    vTitle.style.color = "var(--text-main)";
-                    vTitle.textContent = v.title;
-                    vInfo.appendChild(vTitle);
-
-                    const vMeta = document.createElement("div");
-                    vMeta.style.fontSize = "11px";
-                    vMeta.style.color = "var(--text-muted)";
-                    vMeta.textContent = `${v.channel || "Unbekannter Kanal"}${v.published_at ? " • " + v.published_at : ""}`;
-                    vInfo.appendChild(vMeta);
-
-                    vLeft.appendChild(vInfo);
-                    vRow.appendChild(vLeft);
-
-                    const vRight = document.createElement("div");
-                    vRight.style.display = "flex";
-                    vRight.style.gap = "8px";
-
-                    const btnApprove = document.createElement("button");
-                    btnApprove.className = "btn btn-success btn-xs";
-                    btnApprove.style.padding = "4px 8px";
-                    btnApprove.style.fontSize = "11px";
-                    btnApprove.style.fontWeight = "600";
-                    btnApprove.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-download" style="height:12px; width:12px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>Jetzt laden</span>';
-
-                    const btnProcessInDownloader = document.createElement("button");
-                    btnProcessInDownloader.className = "btn btn-primary btn-xs";
-                    btnProcessInDownloader.style.padding = "4px 8px";
-                    btnProcessInDownloader.style.fontSize = "11px";
-                    btnProcessInDownloader.style.fontWeight = "600";
-                    btnProcessInDownloader.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" style="height:12px; width:12px;"><polygon points="6 3 20 12 6 21 6 3"/></svg>Im Downloader verarbeiten</span>';
-
-                    const btnSearchParts = document.createElement("button");
-                    btnSearchParts.className = "btn btn-accent btn-xs";
-                    btnSearchParts.style.padding = "4px 8px";
-                    btnSearchParts.style.fontSize = "11px";
-                    btnSearchParts.style.fontWeight = "600";
-                    btnSearchParts.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height:12px; width:12px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Teile suchen</span>';
-
-                    const btnIgnore = document.createElement("button");
-                    btnIgnore.className = "btn btn-secondary btn-xs";
-                    btnIgnore.style.padding = "4px 8px";
-                    btnIgnore.style.fontSize = "11px";
-                    btnIgnore.style.fontWeight = "600";
-                    btnIgnore.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2" style="height:12px; width:12px; color:var(--text-muted);"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>Ignorieren</span>';
-
-                    const btnLink = document.createElement("a");
-                    btnLink.href = v.url || `https://www.youtube.com/watch?v=${v.id}`;
-                    btnLink.target = "_blank";
-                    btnLink.className = "btn btn-info btn-xs";
-                    btnLink.style.padding = "4px 8px";
-                    btnLink.style.fontSize = "11px";
-                    btnLink.style.fontWeight = "600";
-                    btnLink.style.textDecoration = "none";
-                    btnLink.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-external-link" style="height:12px; width:12px;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg>Link</span>';
-
-                    btnApprove.addEventListener("click", async () => {
-                        btnApprove.disabled = true;
-                        btnIgnore.disabled = true;
-                        btnApprove.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-2" style="animation: spin 1s linear infinite; height: 12px; width: 12px;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Starte...</span>';
-                        try {
-                            const res = await fetch("/api/youtube/subscriptions/approve", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ subscription_id: sub.id, video_id: v.id })
-                            });
-                            if (res.ok) {
-                                vRow.style.opacity = "0.5";
-                                vRow.style.transform = "scale(0.98)";
-                                setTimeout(() => {
-                                    vRow.remove();
-                                    sub.pending_videos = sub.pending_videos.filter(pv => pv.id !== v.id);
-                                    if (sub.pending_videos.length === 0) {
-                                        inboxHeader.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" style="height:13px; width:13px;"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>Freigabeliste (0 ausstehend)</span>';
-                                        listDiv.innerHTML = `<div style="font-size:12.5px; color:var(--text-muted); font-style:italic; padding:5px 0;">Keine neuen Videos ausstehend.</div>`;
-                                    } else {
-                                        inboxHeader.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" style="height:13px; width:13px;"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>Freigabeliste (${sub.pending_videos.length} ausstehend)</span>`;
-                                    }
-                                }, 300);
-                                appendConsoleLog(`[System]: Video "${v.title}" zur Warteschlange hinzugefügt.`);
-                            } else {
-                                alert("Fehler beim Freigeben des Videos");
-                                btnApprove.disabled = false;
-                                btnIgnore.disabled = false;
-                                btnApprove.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-download" style="height:12px; width:12px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>Jetzt laden</span>';
-                            }
-                        } catch (err) {
-                            console.error(err);
-                            alert("Netzwerkfehler beim Freigeben");
-                            btnApprove.disabled = false;
-                            btnIgnore.disabled = false;
-                            btnApprove.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-download" style="height:12px; width:12px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>Jetzt laden</span>';
-                        }
-                    });
-
-                    btnProcessInDownloader.addEventListener("click", () => {
-                        sendVideoToDownloader(sub, v);
-                    });
-
-                    btnIgnore.addEventListener("click", async () => {
-                        btnApprove.disabled = true;
-                        btnIgnore.disabled = true;
-                        btnIgnore.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-2" style="animation: spin 1s linear infinite; height:12px; width:12px;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Ignoriere...</span>`;
-                        try {
-                            const res = await fetch("/api/youtube/subscriptions/ignore", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ subscription_id: sub.id, video_id: v.id })
-                            });
-                            if (res.ok) {
-                                vRow.style.opacity = "0.5";
-                                vRow.style.transform = "scale(0.98)";
-                                setTimeout(() => {
-                                    vRow.remove();
-                                    sub.pending_videos = sub.pending_videos.filter(pv => pv.id !== v.id);
-                                    if (sub.pending_videos.length === 0) {
-                                        inboxHeader.innerHTML = '<span style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" style="height:15px; width:15px; color:var(--accent);"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>Freigabeliste (0 ausstehend)</span>';
-                                        listDiv.innerHTML = `<div style="font-size:12.5px; color:var(--text-muted); font-style:italic; padding:5px 0;">Keine neuen Videos ausstehend.</div>`;
-                                    } else {
-                                        inboxHeader.innerHTML = `<span style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" style="height:15px; width:15px; color:var(--accent);"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>Freigabeliste (${sub.pending_videos.length} ausstehend)</span>`;
-                                    }
-                                }, 300);
-                                appendConsoleLog(`[System]: Video "${v.title}" als ignoriert markiert.`);
-                            } else {
-                                alert("Fehler beim Ignorieren des Videos");
-                                btnApprove.disabled = false;
-                                btnIgnore.disabled = false;
-                                btnIgnore.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2" style="height:12px; width:12px; color:var(--text-muted);"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>Ignorieren</span>';
-                            }
-                        } catch (err) {
-                            console.error(err);
-                            alert("Netzwerkfehler beim Ignorieren");
-                            btnApprove.disabled = false;
-                            btnIgnore.disabled = false;
-                            btnIgnore.innerHTML = '<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2" style="height:12px; width:12px; color:var(--text-muted);"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>Ignorieren</span>';
-                        }
-                    });
-
-                    btnSearchParts.addEventListener("click", () => {
-                        handoffMergeToDownloader(sub, v);
-                    });
-
-                    vRight.appendChild(btnApprove);
-                    vRight.appendChild(btnProcessInDownloader);
-                    vRight.appendChild(btnSearchParts);
-                    vRight.appendChild(btnIgnore);
-                    vRight.appendChild(btnLink);
-                    vRow.appendChild(vRight);
-                    listDiv.appendChild(vRow);
-                });
-                inboxDiv.appendChild(listDiv);
-            }
-            detailsContainer.appendChild(inboxDiv);
-        }
-
-        // Collapsible states & Click handler
-        let isExpanded = false;
-
-        const updateExpandState = () => {
-            if (isExpanded) {
-                detailsContainer.style.display = "flex";
-                expandCaret.innerHTML = "▼";
-                expandCaret.style.color = "var(--accent)";
-            } else {
-                detailsContainer.style.display = "none";
-                expandCaret.innerHTML = "▶";
-                expandCaret.style.color = "var(--text-muted)";
-            }
-        };
-        updateExpandState();
-
-        infoCol.style.cursor = "pointer";
-        infoCol.addEventListener("click", () => {
-            isExpanded = !isExpanded;
-            updateExpandState();
-        });
-
-        item.appendChild(detailsContainer);
-        listContainer.appendChild(item);
-    });
-}
-
-async function saveAllSubscriptions() {
-    try {
-        const response = await fetch("/api/youtube/subscriptions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ subscriptions: currentSubscriptions })
-        });
-        if (!response.ok) {
-            throw new Error("Fehler beim Speichern");
-        }
-        appendConsoleLog("[System]: YouTube-Abonnements erfolgreich aktualisiert.");
-    } catch (e) {
-        console.error("Error saving subscriptions:", e);
-        alert("Fehler beim Speichern der Abonnements!");
-    }
-}
-
-async function sendVideoToDownloader(sub, v) {
-    document.querySelectorAll(".view-panel").forEach(p => {
-        p.classList.add("hidden");
-        p.classList.remove("active");
-    });
-    const viewYt = document.getElementById("view-youtube");
-    if (viewYt) {
-        viewYt.classList.remove("hidden");
-        viewYt.classList.add("active");
-    }
-    document.querySelectorAll(".project-item").forEach(el => el.classList.remove("active"));
-
-    // Reset merge modes
-    ytDownloaderMergeMode = false;
-    ytDownloaderMergeItems = [];
-    ytDownloaderMergeSubId = null;
-
-    // 2. Pre-fill URL
-    const ytUrlInput = document.getElementById("yt-url");
-    if (ytUrlInput) {
-        ytUrlInput.value = v.url || `https://www.youtube.com/watch?v=${v.id}`;
-    }
-
-    // 3. Pre-fill storage options
-    const cbNas = document.getElementById("yt-option-copy-nas");
-    const cbPcloud = document.getElementById("yt-option-copy-pcloud");
-    const cbLocal = document.getElementById("yt-option-copy-local");
-
-    if (cbNas) {
-        cbNas.checked = sub.copy_to_nas !== false;
-        cbNas.dispatchEvent(new Event("change"));
-    }
-    if (cbPcloud) {
-        cbPcloud.checked = !!sub.copy_to_pcloud;
-        cbPcloud.dispatchEvent(new Event("change"));
-    }
-    if (cbLocal) {
-        cbLocal.checked = !!sub.copy_to_local;
-        cbLocal.dispatchEvent(new Event("change"));
-    }
-
-    const selNas = document.getElementById("yt-nas-destination");
-    const selPcloud = document.getElementById("yt-pcloud-destination");
-    const selLocal = document.getElementById("yt-local-destination");
-
-    const nasDestId = sub.nas_destination_id || sub.destination_id || "";
-    const pcloudDestId = sub.pcloud_destination_id || "";
-    const localDestId = sub.local_destination_id || "";
-
-    if (selNas && nasDestId) selNas.value = nasDestId;
-    if (selPcloud && pcloudDestId) selPcloud.value = pcloudDestId;
-    if (selLocal && localDestId) selLocal.value = localDestId;
-
-    // 4. Remove from subscriptions list in background
-    try {
-        await fetch("/api/youtube/subscriptions/ignore", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ subscription_id: sub.id, video_id: v.id })
-        });
-        // Remove locally from state and refresh UI
-        sub.pending_videos = sub.pending_videos.filter(pv => pv.id !== v.id);
-        renderSubscriptionsList();
-    } catch (e) {
-        console.error("Error archiving video on handoff:", e);
-    }
-
-    // 5. Start Link Analysis automatically
-    analyseYtLink(true);
-}
-
-async function handoffMergeToDownloader(sub, v) {
-    document.querySelectorAll(".view-panel").forEach(p => {
-        p.classList.add("hidden");
-        p.classList.remove("active");
-    });
-    const viewYt = document.getElementById("view-youtube");
-    if (viewYt) {
-        viewYt.classList.remove("hidden");
-        viewYt.classList.add("active");
-    }
-    document.querySelectorAll(".project-item").forEach(el => el.classList.remove("active"));
-
-    // 2. Set merge mode states
-    ytDownloaderMergeMode = true;
-    ytDownloaderMergeSubId = sub.id;
-    ytDownloaderMergeItems = [];
-
-    // Pre-fill URL in downloader tab
-    const ytUrlInput = document.getElementById("yt-url");
-    if (ytUrlInput) {
-        ytUrlInput.value = v.url || `https://www.youtube.com/watch?v=${v.id}`;
-    }
-
-    // Pre-fill storage targets
-    const cbNas = document.getElementById("yt-option-copy-nas");
-    const cbPcloud = document.getElementById("yt-option-copy-pcloud");
-    const cbLocal = document.getElementById("yt-option-copy-local");
-
-    if (cbNas) {
-        cbNas.checked = sub.copy_to_nas !== false;
-        cbNas.dispatchEvent(new Event("change"));
-    }
-    if (cbPcloud) {
-        cbPcloud.checked = !!sub.copy_to_pcloud;
-        cbPcloud.dispatchEvent(new Event("change"));
-    }
-    if (cbLocal) {
-        cbLocal.checked = !!sub.copy_to_local;
-        cbLocal.dispatchEvent(new Event("change"));
-    }
-
-    const selNas = document.getElementById("yt-nas-destination");
-    const selPcloud = document.getElementById("yt-pcloud-destination");
-    const selLocal = document.getElementById("yt-local-destination");
-
-    const nasDestId = sub.nas_destination_id || sub.destination_id || "";
-    const pcloudDestId = sub.pcloud_destination_id || "";
-    const localDestId = sub.local_destination_id || "";
-
-    if (selNas && nasDestId) selNas.value = nasDestId;
-    if (selPcloud && pcloudDestId) selPcloud.value = pcloudDestId;
-    if (selLocal && localDestId) selLocal.value = localDestId;
-
-    // Clean up merge title override
-    let cleanTitle = v.title;
-    const patterns = [
-        /\bteil\s*\d+\b/i,
-        /\bpart\s*\d+\b/i,
-        /\bepisode\s*\d+\b/i,
-        /#\s*\d+\b/i,
-        /\b\d+\s*\/\s*\d+\b/i,
-        /\b\d+\s*von\s*\d+\b/i,
-        /\b\d+\.\s*teil\b/i,
-        /\b\d+\.\s*part\b/i
-    ];
-    patterns.forEach(p => {
-        cleanTitle = cleanTitle.replace(p, "");
-    });
-    cleanTitle = cleanTitle.replace(/\s*-\s*$/, "").replace(/\s+/g, " ").trim();
-
-    const mergeTitleInput = document.getElementById("yt-merge-details-title");
-    if (mergeTitleInput) {
-        mergeTitleInput.value = cleanTitle || v.title;
-    }
-
-    const listContainer = document.getElementById("yt-merge-details-list");
-    if (listContainer) {
-        listContainer.innerHTML = `<div style="text-align:center; padding:20px; color:var(--text-muted);"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-2" style="display:inline-block; vertical-align:middle; margin-right: 6px; animation: spin 1s linear infinite; height: 14px; width: 14px;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Suche nach Teilen auf YouTube...</div>`;
-    }
-
-    // Search parts
-    fetch(`/api/youtube/search-parts?title=${encodeURIComponent(v.title)}`)
-        .then(res => res.json())
-        .then(data => {
-            const results = data.results || [];
-
-            // Build unique list of items
-            const items = [];
-
-            // 1. Add our initial video
-            items.push({
-                id: v.id,
-                title: v.title,
-                url: v.url || `https://www.youtube.com/watch?v=${v.id}`,
-                thumbnail: v.thumbnail,
-                checked: true,
-                isInitial: true
-            });
-
-            // 2. Add search results, avoiding duplicates of the initial video
-            results.forEach(r => {
-                if (r.id !== v.id) {
-                    items.push({
-                        id: r.id,
-                        title: r.title,
-                        url: r.url,
-                        thumbnail: r.thumbnail,
-                        checked: false,
-                        isInitial: false
-                    });
-                }
-            });
-
-            ytDownloaderMergeItems = items;
-            renderDownloaderMergeItems();
-        })
-        .catch(err => {
-            console.error(err);
-            if (listContainer) {
-                listContainer.innerHTML = `<div style="text-align:center; padding:20px; color:var(--danger);">Fehler bei der Suche nach Teilen.</div>`;
-            }
-        });
-
-    // 3. Start Link Analysis automatically on the initial URL to populate formats
-    analyseYtLink(true);
-}
-
-async function addSubscription() {
-    const nameInput = document.getElementById("abo-name");
-    const urlInput = document.getElementById("abo-url");
-    const filterInput = document.getElementById("abo-filter");
-    const modeSelect = document.getElementById("abo-mode");
-    const scheduleSelect = document.getElementById("abo-schedule");
-    const filterGermanCheck = document.getElementById("abo-filter-german");
-    const excludeInput = document.getElementById("abo-exclude");
-
-    const copyNasCheck = document.getElementById("abo-copy-nas");
-    const copyPcloudCheck = document.getElementById("abo-copy-pcloud");
-    const copyLocalCheck = document.getElementById("abo-copy-local");
-    const nasDestSelect = document.getElementById("abo-nas-destination");
-    const pcloudDestSelect = document.getElementById("abo-pcloud-destination");
-    const localDestSelect = document.getElementById("abo-local-destination");
-
-    if (!nameInput || !urlInput) return;
-
-    const name = nameInput.value.trim();
-    const url = urlInput.value.trim();
-    const filter = filterInput ? filterInput.value.trim() : "";
-    const excludeKeywords = excludeInput ? excludeInput.value.trim() : "";
-    const autoDownload = modeSelect ? (modeSelect.value !== "manual") : true;
-    const schedule = scheduleSelect ? scheduleSelect.value : "hourly";
-    const filterGerman = filterGermanCheck ? !!filterGermanCheck.checked : false;
-
-    const copyToNas = copyNasCheck ? !!copyNasCheck.checked : true;
-    const copyToPcloud = copyPcloudCheck ? !!copyPcloudCheck.checked : false;
-    const copyToLocal = copyLocalCheck ? !!copyLocalCheck.checked : false;
-    const nasDestId = nasDestSelect ? nasDestSelect.value : "";
-    const pcloudDestId = pcloudDestSelect ? pcloudDestSelect.value : "";
-    const localDestId = localDestSelect ? localDestSelect.value : "";
-
-    if (!name || !url) {
-        alert("Bitte geben Sie einen Namen und eine YouTube-URL oder einen Suchbegriff ein!");
-        return;
-    }
-
-    // Generate UUID
-    const newId = crypto.randomUUID();
-
-    const newSub = {
-        id: newId,
-        name: name,
-        url: url,
-        search_filter: filter,
-        exclude_keywords: excludeKeywords,
-        destination_id: nasDestId, // Fallback/Backward compatibility
-        nas_destination_id: nasDestId,
-        pcloud_destination_id: pcloudDestId,
-        local_destination_id: localDestId,
-        copy_to_nas: copyToNas,
-        copy_to_pcloud: copyToPcloud,
-        copy_to_local: copyToLocal,
-        enabled: true,
-        last_checked: null,
-        last_checked_timestamp: 0,
-        downloaded_ids: [],
-        auto_download: autoDownload,
-        schedule: schedule,
-        filter_german: filterGerman,
-        pending_videos: []
-    };
-
-    currentSubscriptions.push(newSub);
-
-    // Reset form inputs
-    nameInput.value = "";
-    urlInput.value = "";
-    if (filterInput) filterInput.value = "";
-    if (excludeInput) excludeInput.value = "";
-    if (modeSelect) modeSelect.value = "auto";
-    if (scheduleSelect) scheduleSelect.value = "hourly";
-    if (filterGermanCheck) filterGermanCheck.checked = false;
-
-    if (copyNasCheck) {
-        copyNasCheck.checked = true;
-        copyNasCheck.dispatchEvent(new Event("change"));
-    }
-    if (copyPcloudCheck) {
-        copyPcloudCheck.checked = false;
-        copyPcloudCheck.dispatchEvent(new Event("change"));
-    }
-    if (copyLocalCheck) {
-        copyLocalCheck.checked = false;
-        copyLocalCheck.dispatchEvent(new Event("change"));
-    }
-
-    // Optimistic render and background save
-    renderSubscriptionsList();
-    await saveAllSubscriptions();
-}
-
-async function checkAllSubscriptions() {
-    const btn = document.getElementById("btn-check-all-abos");
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-2" style="animation: spin 1s linear infinite; height: 12px; width: 12px;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Prüfe...</span>`;
-    }
-
-    appendConsoleLog("[System]: Starte manuelle Prüfung aller YouTube Abos...");
-
-    try {
-        const response = await fetch("/api/youtube/subscriptions/check", {
-            method: "POST"
-        });
-        if (response.ok) {
-            appendConsoleLog("YouTube Abo-Überprüfung im Hintergrund gestartet.");
-            alert("Abo-Überprüfung im Hintergrund gestartet! Das kann einige Minuten dauern.");
-        } else {
-            throw new Error("API meldet Fehler");
-        }
-    } catch (e) {
-        console.error("Error checking subscriptions:", e);
-        appendConsoleLog(`❌ Fehler beim Starten der Abo-Überprüfung: ${e}`);
-        alert("Fehler beim Starten der Abo-Überprüfung!");
-    } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Jetzt alle prüfen</span>`;
-        }
-    }
-}
-
 
 // Helper to render files list in clean modal with sizes and video codecs
 function renderCleanFileList(files, isJunk) {
@@ -8118,56 +6239,6 @@ function initEventListeners() {
     });
     document.getElementById("btn-execute-movie-process").addEventListener("click", executeMovieWorkflow);
 
-    // YouTube Downloader
-    document.getElementById("btn-analyse-yt-link").addEventListener("click", analyseYtLink);
-    document.getElementById("yt-url").addEventListener("keypress", (e) => {
-        if (e.key === "Enter") analyseYtLink();
-    });
-
-    document.getElementById("yt-meta-mode").addEventListener("change", toggleYtMetaSection);
-
-    document.getElementById("btn-search-yt-movie").addEventListener("click", searchYtMovie);
-    document.getElementById("yt-movie-search-query").addEventListener("keypress", (e) => {
-        if (e.key === "Enter") searchYtMovie();
-    });
-
-    document.getElementById("btn-search-yt-series").addEventListener("click", searchYtSeries);
-    document.getElementById("yt-series-search-query").addEventListener("keypress", (e) => {
-        if (e.key === "Enter") searchYtSeries();
-    });
-
-    document.getElementById("yt-open-losslesscut").addEventListener("change", (e) => {
-        const panel = document.getElementById("yt-custom-trim-panel");
-        if (e.target.checked) {
-            panel.classList.add("hidden");
-        } else {
-            panel.classList.remove("hidden");
-        }
-    });
-
-    document.getElementById("btn-yt-reset").addEventListener("click", resetYtDownload);
-    document.getElementById("btn-execute-yt-pipeline").addEventListener("click", startYtPipeline);
-
-    document.getElementById("btn-yt-cut-done").addEventListener("click", markYtCutDone);
-    document.getElementById("btn-yt-finalize-mapping").addEventListener("click", finalizeYtMapping);
-
-    // YouTube subscriptions event listeners
-    const btnAddAbo = document.getElementById("btn-add-abo");
-    if (btnAddAbo) {
-        btnAddAbo.addEventListener("click", addSubscription);
-    }
-    const btnCheckAllAbos = document.getElementById("btn-check-all-abos");
-    if (btnCheckAllAbos) {
-        btnCheckAllAbos.addEventListener("click", checkAllSubscriptions);
-    }
-    const urlAboInput = document.getElementById("abo-url");
-    if (urlAboInput) {
-        urlAboInput.addEventListener("keypress", (e) => {
-            if (e.key === "Enter") addSubscription();
-        });
-    }
-
-
     // Tools Tab
     document.getElementById("tool-btn-pull-files")?.addEventListener("click", () => {
         openToolRunnerModal("tool_pull_files", "Dateien hochziehen", "Löst alle Unterordner im gewählten Verzeichnis auf und zieht alle Mediendateien hoch.");
@@ -8438,38 +6509,6 @@ function initEventListeners() {
             autoMatchNasFolder("series-nas-folder-override", "series-nas-destination", showName);
         }
     });
-
-    document.getElementById("yt-nas-destination")?.addEventListener("change", () => {
-        if (window.isProgrammaticCategoryChange) return;
-        if (ytSelectedShow && ytSelectedShow.name) {
-            autoMatchNasFolder("yt-series-nas-folder-override", "yt-nas-destination", ytSelectedShow.name);
-        }
-    });
-
-    // Welcome Dashboard Hero/Card Listeners
-    // (Die frühere "Inbox & Projekte"-Kachel wurde durch die Smart Inbox ersetzt.)
-
-    const cardHeroAbos = document.getElementById("card-hero-abos");
-    if (cardHeroAbos) {
-        cardHeroAbos.addEventListener("click", () => {
-            if (typeof window.openYoutubeAbosPage === "function") {
-                window.openYoutubeAbosPage();
-            }
-        });
-    }
-
-
-
-    const btnHeroYtGo = document.getElementById("btn-hero-yt-go");
-    if (btnHeroYtGo) {
-        btnHeroYtGo.addEventListener("click", handleHeroYtDownload);
-    }
-    const inputHeroYtUrl = document.getElementById("hero-yt-url");
-    if (inputHeroYtUrl) {
-        inputHeroYtUrl.addEventListener("keypress", (e) => {
-            if (e.key === "Enter") handleHeroYtDownload();
-        });
-    }
 
     // Conversion Intelligence Event Listeners
     const seriesIsAnime = document.getElementById("series-is-anime");
@@ -9022,9 +7061,8 @@ async function loadSettings() {
 }
 
 function updateDestinationDropdowns() {
-    const nasSelects = ["movie-nas-destination", "mw-wizard-nas-destination", "series-nas-destination", "yt-nas-destination", "abo-nas-destination", "yt-merge-nas-destination"];
-    const pcloudSelects = ["movie-pcloud-destination", "mw-wizard-pcloud-destination", "series-pcloud-destination", "yt-pcloud-destination", "abo-pcloud-destination", "yt-merge-pcloud-destination"];
-    const localSelects = ["yt-local-destination", "abo-local-destination", "yt-merge-local-destination"];
+    const nasSelects = ["movie-nas-destination", "mw-wizard-nas-destination", "series-nas-destination"];
+    const pcloudSelects = ["movie-pcloud-destination", "mw-wizard-pcloud-destination", "series-pcloud-destination"];
 
     nasSelects.forEach(selId => {
         const select = document.getElementById(selId);
@@ -9075,59 +7113,6 @@ function updateDestinationDropdowns() {
             }
         }
     });
-
-    localSelects.forEach(selId => {
-        const select = document.getElementById(selId);
-        if (!select) return;
-
-        const currentVal = select.value;
-        select.innerHTML = "";
-
-        // Built-in: Input-Ordner
-        const inboxDir = currentSettings.inbox_dir || "~/Downloads/Medien Input";
-        const optInbox = document.createElement("option");
-        optInbox.value = "__inbox__";
-        optInbox.textContent = `Input-Ordner (${inboxDir})`;
-        select.appendChild(optInbox);
-
-        // Built-in: Output-Ordner (root)
-        const outboxDir = currentSettings.outbox_dir || "~/Downloads/Medien Output";
-        const optOutbox = document.createElement("option");
-        optOutbox.value = "__outbox__";
-        optOutbox.textContent = `Output-Ordner (${outboxDir})`;
-        select.appendChild(optOutbox);
-
-        // Sync categories as local outbox subdirectories
-        if (currentSettings.sync_categories && currentSettings.sync_categories.length > 0) {
-            const optGroup = document.createElement("optgroup");
-            optGroup.label = "Kategorien (Output-Unterordner)";
-            currentSettings.sync_categories.forEach(cat => {
-                const opt = document.createElement("option");
-                opt.value = `__cat_${cat.id}`;
-                opt.textContent = `${cat.name} (${outboxDir}${cat.nas_sub})`;
-                optGroup.appendChild(opt);
-            });
-            select.appendChild(optGroup);
-        }
-
-        // Custom local folders from settings
-        if (currentSettings.local_download_folders && currentSettings.local_download_folders.length > 0) {
-            const optGroup = document.createElement("optgroup");
-            optGroup.label = "Eigene Ordner";
-            currentSettings.local_download_folders.forEach((folder, idx) => {
-                if (!folder.path) return;
-                const opt = document.createElement("option");
-                opt.value = `__custom_${idx}`;
-                opt.textContent = `${folder.name || 'Ordner'} (${folder.path})`;
-                optGroup.appendChild(opt);
-            });
-            select.appendChild(optGroup);
-        }
-
-        if (currentVal && Array.from(select.options).some(o => o.value === currentVal)) {
-            select.value = currentVal;
-        }
-    });
 }
 
 function setupDestinationToggles() {
@@ -9135,16 +7120,7 @@ function setupDestinationToggles() {
         { cb: "movie-option-copy-nas", container: "movie-nas-destination-container" },
         { cb: "movie-option-copy-pcloud", container: "movie-pcloud-destination-container" },
         { cb: "series-option-copy-nas", container: "series-nas-destination-container" },
-        { cb: "series-option-copy-pcloud", container: "series-pcloud-destination-container" },
-        { cb: "yt-option-copy-nas", container: "yt-nas-destination-container" },
-        { cb: "yt-option-copy-pcloud", container: "yt-pcloud-destination-container" },
-        { cb: "yt-option-copy-local", container: "yt-local-destination-container" },
-        { cb: "abo-copy-nas", container: "abo-nas-destination-container" },
-        { cb: "abo-copy-pcloud", container: "abo-pcloud-destination-container" },
-        { cb: "abo-copy-local", container: "abo-local-destination-container" },
-        { cb: "yt-merge-option-copy-nas", container: "yt-merge-nas-destination-container" },
-        { cb: "yt-merge-option-copy-pcloud", container: "yt-merge-pcloud-destination-container" },
-        { cb: "yt-merge-option-copy-local", container: "yt-merge-local-destination-container" }
+        { cb: "series-option-copy-pcloud", container: "series-pcloud-destination-container" }
     ];
 
     pairs.forEach(({ cb, container }) => {
@@ -10863,11 +8839,6 @@ function saveConversionSettings() {
         seriesOptionAbsoluteNumbering: document.getElementById("series-option-absolute-numbering")?.checked,
         seriesQualitySlider: document.getElementById("series-quality-slider")?.value,
 
-        ytOptionCopyNas: document.getElementById("yt-option-copy-nas")?.checked,
-        ytOptionCopyPcloud: document.getElementById("yt-option-copy-pcloud")?.checked,
-        ytOptionCopyLocal: document.getElementById("yt-option-copy-local")?.checked,
-        ytLocalDestination: document.getElementById("yt-local-destination")?.value,
-
         toolQualitySlider: document.getElementById("tool-quality-slider")?.value,
         toolForceReconvert: document.getElementById("tool-force-reconvert")?.checked
     };
@@ -10910,14 +8881,6 @@ function loadConversionSettings() {
         setCheckbox("series-option-absolute-numbering", settings.seriesOptionAbsoluteNumbering);
         setSlider("series-quality-slider", "series-quality-val", settings.seriesQualitySlider);
 
-        setCheckbox("yt-option-copy-nas", settings.ytOptionCopyNas);
-        setCheckbox("yt-option-copy-pcloud", settings.ytOptionCopyPcloud);
-        setCheckbox("yt-option-copy-local", settings.ytOptionCopyLocal);
-        const ytLocalDest = document.getElementById("yt-local-destination");
-        if (ytLocalDest && settings.ytLocalDestination) {
-            ytLocalDest.value = settings.ytLocalDestination;
-        }
-
         setSlider("tool-quality-slider", "tool-quality-val", settings.toolQualitySlider);
         setCheckbox("tool-force-reconvert", settings.toolForceReconvert);
     } catch (e) {
@@ -10952,11 +8915,6 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("series-option-copy-nas")?.addEventListener("change", saveConversionSettings);
     document.getElementById("series-option-copy-pcloud")?.addEventListener("change", saveConversionSettings);
     document.getElementById("series-option-absolute-numbering")?.addEventListener("change", saveConversionSettings);
-
-    document.getElementById("yt-option-copy-nas")?.addEventListener("change", saveConversionSettings);
-    document.getElementById("yt-option-copy-pcloud")?.addEventListener("change", saveConversionSettings);
-    document.getElementById("yt-option-copy-local")?.addEventListener("change", saveConversionSettings);
-    document.getElementById("yt-local-destination")?.addEventListener("change", saveConversionSettings);
 
     // Movie quality slider
     const movieSlider = document.getElementById("movie-quality-slider");
@@ -11601,7 +9559,7 @@ function renderQueue(jobs) {
                     <button type="button" class="btn-secondary queue-action-btn" disabled>Wird abgebrochen…</button>
                 </div>
             `;
-        } else if ((job.status === "error" || job.status === "cancelled") && job.type !== "normalize") {
+        } else if ((job.status === "error" || job.status === "cancelled") && !["normalize", "youtube", "youtube_merge", "youtube_subscription_check"].includes(job.type)) {
             actionsHtml = `
                 <div class="queue-card-actions">
                     <button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>
@@ -11701,7 +9659,7 @@ function setupNasFolderAutocomplete(inputId, dropdownId, loadBtnId, destSelectId
 
     const loadFolders = async (shouldFocusInnerSearch = false) => {
         let destVal = destSelect.value;
-        if (inputId === "series-nas-folder-override" || inputId === "yt-series-nas-folder-override") {
+        if (inputId === "series-nas-folder-override") {
             destVal = "all";
         }
         loadBtn.disabled = true;
@@ -11775,8 +9733,6 @@ function setupNasFolderAutocomplete(inputId, dropdownId, loadBtnId, destSelectId
                         input.value = folder;
                         if (inputId === "series-nas-folder-override") {
                             window.nasFolderSelected = folder;
-                        } else if (inputId === "yt-series-nas-folder-override") {
-                            window.ytNasFolderSelected = folder;
                         }
                         closeDropdown();
 
@@ -11814,8 +9770,6 @@ function setupNasFolderAutocomplete(inputId, dropdownId, loadBtnId, destSelectId
                         // Custom action: If this is the series tab autocomplete, trigger show matching!
                         if (inputId === "series-nas-folder-override") {
                             triggerSeriesMatchingFromFolder(folder);
-                        } else if (inputId === "yt-series-nas-folder-override") {
-                            fetchYtNasSeasons();
                         }
                     });
                     itemsContainer.appendChild(item);
@@ -12150,340 +10104,6 @@ function showQuoteModal(quoteData) {
         if (e.target === modal) closeModal();
     });
 }
-
-
-
-// YouTube Merge Modal Logic
-let currentMergeItems = [];
-let mergeSubId = null;
-let mergeInitialVideoId = null;
-
-function openYtMergeModal(initialTitle, initialUrl, initialThumbnail, subId, videoId) {
-    mergeSubId = subId;
-    mergeInitialVideoId = videoId;
-
-    const modal = document.getElementById("yt-merge-modal");
-    if (!modal) return;
-
-    modal.classList.remove("hidden");
-
-    // Load subscription settings if available
-    let copyToNas = true;
-    let copyToPcloud = false;
-    let copyToLocal = false;
-    let nasDest = "";
-    let pcloudDest = "";
-    let localDest = "";
-
-    if (subId && currentSettings && currentSettings.youtube_subscriptions) {
-        const sub = currentSettings.youtube_subscriptions.find(s => s.id === subId);
-        if (sub) {
-            copyToNas = sub.copy_to_nas !== false;
-            copyToPcloud = !!sub.copy_to_pcloud;
-            copyToLocal = !!sub.copy_to_local;
-            nasDest = sub.nas_destination_id || sub.destination_id || "";
-            pcloudDest = sub.pcloud_destination_id || "";
-            localDest = sub.local_destination_id || "";
-        }
-    }
-
-    const cbNas = document.getElementById("yt-merge-option-copy-nas");
-    const cbPcloud = document.getElementById("yt-merge-option-copy-pcloud");
-    const cbLocal = document.getElementById("yt-merge-option-copy-local");
-
-    if (cbNas) cbNas.checked = copyToNas;
-    if (cbPcloud) cbPcloud.checked = copyToPcloud;
-    if (cbLocal) cbLocal.checked = copyToLocal;
-
-    // Trigger change event to sync visibility
-    if (cbNas) cbNas.dispatchEvent(new Event("change"));
-    if (cbPcloud) cbPcloud.dispatchEvent(new Event("change"));
-    if (cbLocal) cbLocal.dispatchEvent(new Event("change"));
-
-    const selNas = document.getElementById("yt-merge-nas-destination");
-    const selPcloud = document.getElementById("yt-merge-pcloud-destination");
-    const selLocal = document.getElementById("yt-merge-local-destination");
-
-    if (selNas && nasDest) selNas.value = nasDest;
-    if (selPcloud && pcloudDest) selPcloud.value = pcloudDest;
-    if (selLocal && localDest) selLocal.value = localDest;
-
-    // Set default final title (clean up part/episode indicators)
-    let cleanTitle = initialTitle;
-    const patterns = [
-        /\bteil\s*\d+\b/i,
-        /\bpart\s*\d+\b/i,
-        /\bepisode\s*\d+\b/i,
-        /#\s*\d+\b/i,
-        /\b\d+\s*\/\s*\d+\b/i,
-        /\b\d+\s*von\s*\d+\b/i,
-        /\b\d+\.\s*teil\b/i,
-        /\b\d+\.\s*part\b/i
-    ];
-    patterns.forEach(p => {
-        cleanTitle = cleanTitle.replace(p, "");
-    });
-    cleanTitle = cleanTitle.replace(/\s*-\s*$/, "").replace(/\s+/g, " ").trim();
-
-    document.getElementById("yt-merge-title").value = cleanTitle || initialTitle;
-    document.getElementById("yt-merge-query").textContent = initialTitle;
-
-    const listContainer = document.getElementById("yt-merge-list");
-    listContainer.innerHTML = `<div style="text-align:center; padding:20px; color:var(--text-muted);"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-2" style="display:inline-block; vertical-align:middle; margin-right: 6px; animation: spin 1s linear infinite; height: 14px; width: 14px;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Suche nach Teilen auf YouTube...</div>`;
-
-    fetch(`/api/youtube/search-parts?title=${encodeURIComponent(initialTitle)}`)
-        .then(res => res.json())
-        .then(data => {
-            const results = data.results || [];
-
-            // Build unique list of items
-            const items = [];
-
-            // 1. Add our initial video
-            items.push({
-                id: videoId,
-                title: initialTitle,
-                url: initialUrl,
-                thumbnail: initialThumbnail,
-                checked: true,
-                isInitial: true
-            });
-
-            // 2. Add search results, avoiding duplicates of the initial video
-            results.forEach(r => {
-                if (r.id !== videoId) {
-                    items.push({
-                        id: r.id,
-                        title: r.title,
-                        url: r.url,
-                        thumbnail: r.thumbnail,
-                        checked: false,
-                        isInitial: false
-                    });
-                }
-            });
-
-            currentMergeItems = items;
-            renderMergeItems();
-        })
-        .catch(err => {
-            console.error(err);
-            listContainer.innerHTML = `<div style="text-align:center; padding:20px; color:var(--danger);">Fehler bei der Suche nach Teilen.</div>`;
-        });
-}
-
-function renderMergeItems() {
-    const listContainer = document.getElementById("yt-merge-list");
-    if (!listContainer) return;
-
-    listContainer.innerHTML = "";
-
-    currentMergeItems.forEach((item, index) => {
-        const row = document.createElement("div");
-        row.className = "merge-item-row";
-        row.style.display = "flex";
-        row.style.alignItems = "center";
-        row.style.justifyContent = "space-between";
-        row.style.gap = "10px";
-        row.style.background = "rgba(255,255,255,0.02)";
-        row.style.border = "1px solid var(--border-glass)";
-        row.style.borderRadius = "var(--radius-sm)";
-        row.style.padding = "8px 12px";
-        row.style.transition = "all 0.2s ease";
-
-        // Left part: Checkbox + Thumbnail + Title
-        const left = document.createElement("div");
-        left.style.display = "flex";
-        left.style.alignItems = "center";
-        left.style.gap = "10px";
-        left.style.flex = "1";
-        left.style.minWidth = "0";
-
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.checked = item.checked;
-        checkbox.disabled = item.isInitial; // Initial item must be checked
-        checkbox.style.cursor = item.isInitial ? "default" : "pointer";
-        checkbox.addEventListener("change", (e) => {
-            item.checked = e.target.checked;
-            const checked = currentMergeItems.filter(x => x.checked);
-            const unchecked = currentMergeItems.filter(x => !x.checked);
-            currentMergeItems = [...checked, ...unchecked];
-            renderMergeItems();
-        });
-        left.appendChild(checkbox);
-
-        if (item.thumbnail) {
-            const img = document.createElement("img");
-            img.className = "poster-img";
-            img.setAttribute("data-fallback", "true");
-            img.setAttribute("alt", item.title || "Video");
-            img.setAttribute("data-media-type", "tv");
-            img.style.width = "54px";
-            img.style.height = "30px";
-            img.style.objectFit = "cover";
-            img.style.borderRadius = "2px";
-            img.src = item.thumbnail;
-            left.appendChild(img);
-        } else {
-            const fallback = createFallbackPoster(item.title || "Video", true, "54px", "30px");
-            left.appendChild(fallback);
-        }
-
-        const info = document.createElement("div");
-        info.style.minWidth = "0";
-
-        const titleSpan = document.createElement("div");
-        titleSpan.style.fontWeight = "500";
-        titleSpan.style.fontSize = "12px";
-        titleSpan.style.whiteSpace = "nowrap";
-        titleSpan.style.overflow = "hidden";
-        titleSpan.style.textOverflow = "ellipsis";
-        titleSpan.textContent = item.title;
-        titleSpan.title = item.title;
-        info.appendChild(titleSpan);
-
-        if (item.isInitial) {
-            const badge = document.createElement("span");
-            badge.style.fontSize = "9px";
-            badge.style.background = "rgba(16, 185, 129, 0.15)";
-            badge.style.color = "var(--success)";
-            badge.style.padding = "1px 4px";
-            badge.style.borderRadius = "3px";
-            badge.style.marginLeft = "0px";
-            badge.style.fontWeight = "bold";
-            badge.textContent = "AUSGANGS-VIDEO";
-            info.appendChild(badge);
-        }
-
-        left.appendChild(info);
-        row.appendChild(left);
-
-        // Right part: Re-order controls
-        const right = document.createElement("div");
-        right.style.display = "flex";
-        right.style.gap = "4px";
-
-        const btnUp = document.createElement("button");
-        btnUp.className = "btn btn-secondary btn-xs";
-        btnUp.style.padding = "2px 6px";
-        btnUp.innerHTML = "▲";
-        btnUp.disabled = index === 0;
-        btnUp.addEventListener("click", () => {
-            // Swap with previous
-            const temp = currentMergeItems[index - 1];
-            currentMergeItems[index - 1] = currentMergeItems[index];
-            currentMergeItems[index] = temp;
-            renderMergeItems();
-        });
-
-        const btnDown = document.createElement("button");
-        btnDown.className = "btn btn-secondary btn-xs";
-        btnDown.style.padding = "2px 6px";
-        btnDown.innerHTML = "▼";
-        btnDown.disabled = index === currentMergeItems.length - 1;
-        btnDown.addEventListener("click", () => {
-            // Swap with next
-            const temp = currentMergeItems[index + 1];
-            currentMergeItems[index + 1] = currentMergeItems[index];
-            currentMergeItems[index] = temp;
-            renderMergeItems();
-        });
-
-        right.appendChild(btnUp);
-        right.appendChild(btnDown);
-        row.appendChild(right);
-
-        listContainer.appendChild(row);
-    });
-}
-
-function closeYtMergeModal() {
-    document.getElementById("yt-merge-modal").classList.add("hidden");
-    currentMergeItems = [];
-    mergeSubId = null;
-    mergeInitialVideoId = null;
-}
-
-// Hook up events
-document.addEventListener("DOMContentLoaded", () => {
-    const btnClose = document.getElementById("btn-close-yt-merge");
-    const btnCancel = document.getElementById("btn-cancel-yt-merge");
-    const btnStart = document.getElementById("btn-start-yt-merge");
-
-    if (btnClose) btnClose.addEventListener("click", closeYtMergeModal);
-    if (btnCancel) btnCancel.addEventListener("click", closeYtMergeModal);
-
-    if (btnStart) {
-        btnStart.addEventListener("click", async () => {
-            const finalTitleInput = document.getElementById("yt-merge-title");
-            const finalTitle = finalTitleInput ? finalTitleInput.value.trim() : "";
-
-            if (!finalTitle) {
-                alert("Bitte gib einen Dateinamen an!");
-                return;
-            }
-
-            const selectedItems = currentMergeItems.filter(item => item.checked);
-            if (selectedItems.length === 0) {
-                alert("Bitte wähle mindestens ein Video aus!");
-                return;
-            }
-
-            const urls = selectedItems.map(item => item.url);
-            const videoIdsToRemove = selectedItems.map(item => item.id);
-
-            btnStart.disabled = true;
-            btnStart.textContent = "Starte Merge...";
-
-            const copyToNas = document.getElementById("yt-merge-option-copy-nas")?.checked ?? false;
-            const copyToPcloud = document.getElementById("yt-merge-option-copy-pcloud")?.checked ?? false;
-            const copyToLocal = document.getElementById("yt-merge-option-copy-local")?.checked ?? false;
-
-            const nasDest = document.getElementById("yt-merge-nas-destination")?.value || "";
-            const pcloudDest = document.getElementById("yt-merge-pcloud-destination")?.value || "";
-            const localDest = document.getElementById("yt-merge-local-destination")?.value || "";
-
-            try {
-                const res = await fetch("/api/youtube/merge", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        urls: urls,
-                        title: finalTitle,
-                        subscription_id: mergeSubId,
-                        video_ids_to_remove: videoIdsToRemove,
-                        thumbnail: selectedItems[0].thumbnail || "",
-                        copy_to_nas: copyToNas,
-                        copy_to_pcloud: copyToPcloud,
-                        copy_to_local: copyToLocal,
-                        nas_destination_id: nasDest,
-                        pcloud_destination_id: pcloudDest,
-                        local_destination_id: localDest
-                    })
-                });
-
-                if (res.ok) {
-                    appendConsoleLog(`[System]: Merge-Job für "${finalTitle}" mit ${urls.length} Teilen gestartet.`);
-                    alert("Merge-Job im Hintergrund gestartet!");
-                    closeYtMergeModal();
-
-                    // Remove processed videos from UI
-                    loadSubscriptions();
-                } else {
-                    const data = await res.json();
-                    alert(`Fehler beim Starten: ${data.error || 'Serverfehler'}`);
-                }
-            } catch (err) {
-                console.error(err);
-                alert("Netzwerkfehler beim Starten des Zusammenfügens.");
-            } finally {
-                btnStart.disabled = false;
-                btnStart.innerHTML = "Teile zusammenfügen & laden";
-            }
-        });
-    }
-});
 
 // Duplicate Compare Modal Logic
 let activeDuplicateInfo = null;
@@ -12851,11 +10471,6 @@ async function updateHomepageData(statusData) {
             ? fetchStats()
             : fetch("/api/stats").then((r) => (r && r.ok ? r.json() : null))
     ).then((data) => ({ ok: true, data }), (error) => ({ ok: false, error }));
-    const subsFetchPromise = Promise.resolve(
-        typeof fetchYoutubeSubscriptions === "function"
-            ? fetchYoutubeSubscriptions()
-            : fetch("/api/youtube/subscriptions").then((r) => (r && r.ok ? r.json() : null))
-    ).then((data) => ({ ok: true, data }), (error) => ({ ok: false, error }));
 
     // 4. Fetch Stats for NAS capacity and space savings
     try {
@@ -12918,28 +10533,7 @@ async function updateHomepageData(statusData) {
         console.error("Error fetching stats for homepage:", e);
     }
 
-    // 5. Fetch YouTube Subscriptions Count
-    try {
-        const subsOutcome = await subsFetchPromise;
-        if (!subsOutcome.ok) throw subsOutcome.error;
-        const subsData = subsOutcome.data;
-        if (subsData) {
-            const subs = subsData.subscriptions || [];
-            const abosText = document.getElementById("hero-abos-status-text");
-            if (abosText) {
-                const pendingCount = subs.reduce((acc, sub) => acc + (sub.pending_videos ? sub.pending_videos.length : 0), 0);
-                if (pendingCount > 0) {
-                    abosText.textContent = `${subs.length} Abo(s) aktiv • ${pendingCount} Video(s) bereit`;
-                } else {
-                    abosText.textContent = `${subs.length} Abo(s) aktiv • Alles aktuell`;
-                }
-            }
-        }
-    } catch (e) {
-        console.error("Error fetching subscriptions for homepage:", e);
-    }
-
-    // 6. Wait for parallel Smart Inbox Suggestions fetch
+    // 5. Wait for parallel Smart Inbox Suggestions fetch
     await inboxRefreshPromise;
 }
 
@@ -14133,7 +11727,7 @@ function startSeriesGroupWorkflow(groupName, files) {
     document.querySelectorAll(".project-item").forEach(item => {
         item.classList.remove("active");
     });
-    ["nav-youtube-downloader", "nav-tools-dashboard", "nav-settings-dashboard", "nav-youtube-abos", "nav-dashboard"].forEach(id => {
+    ["nav-tools-dashboard", "nav-settings-dashboard", "nav-dashboard"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.remove("active");
     });
@@ -15054,46 +12648,6 @@ function handleSmartInboxClick(projectName, mediaType, suggestionTitle) {
         }
     }, 100);
 }
-
-function handleHeroYtDownload() {
-    const heroInput = document.getElementById("hero-yt-url");
-    if (!heroInput) return;
-    const url = heroInput.value.trim();
-    if (!url) {
-        alert("Bitte eine gültige YouTube-/Mediathek-URL eingeben!");
-        return;
-    }
-
-    // Copy to downloader input
-    const ytInput = document.getElementById("yt-url");
-    if (ytInput) {
-        ytInput.value = url;
-    }
-
-    // Clear hero input
-    heroInput.value = "";
-
-    // Navigate to YouTube view
-    document.querySelectorAll(".view-panel").forEach(p => {
-        p.classList.add("hidden");
-        p.classList.remove("active");
-    });
-    const ytView = document.getElementById("view-youtube");
-    if (ytView) {
-        ytView.classList.remove("hidden");
-        ytView.classList.add("active");
-    }
-    // Remove active sidebar project selections
-    document.querySelectorAll(".project-item").forEach(el => el.classList.remove("active"));
-
-    scrollToDetailTop();
-
-    // Call analyseYtLink()
-    analyseYtLink();
-}
-
-
-
 
 async function populateLocalProfilesDropdown() {
     const select = document.getElementById("series-local-profile-select");
@@ -18595,7 +16149,18 @@ function openNfoAgentModal(path, options = {}) {
 
             // Populate backend-resolved ID/provider/name (priority: NFO -> Profile)
             if (data.metadata_provider) {
-                document.getElementById("nfo-agent-provider").value = data.metadata_provider;
+                const providerSelect = document.getElementById("nfo-agent-provider");
+                if (providerSelect) {
+                    const allowedProviders = data.type === "movie"
+                        ? ["tmdb_movie", "ofdb", "manual"]
+                        : ["tvdb", "tmdb_tv", "manual"];
+                    providerSelect.value = allowedProviders.includes(data.metadata_provider)
+                        ? data.metadata_provider
+                        : "manual";
+                    if (!providerSelect.value) {
+                        providerSelect.value = "manual";
+                    }
+                }
             }
             if (data.metadata_id) {
                 document.getElementById("nfo-agent-metadata-id").value = data.metadata_id;
@@ -19274,7 +16839,7 @@ function renderNfoAgentFiles(scanData, loadedEpisodes = {}) {
             if (val === "skip") return;
             const prov = document.getElementById("nfo-agent-provider").value;
             const shId = document.getElementById("nfo-agent-metadata-id").value.trim();
-            if (prov === "manual" || !shId) return;
+            if (!prov || prov === "manual" || !shId) return;
 
             const matchFormat = val.match(/S(\d+)E(\d+)/i);
             if (!matchFormat) return;
@@ -19345,6 +16910,10 @@ function submitNfoAgentJob() {
     let showId = document.getElementById("nfo-agent-metadata-id").value.trim();
     const season = parseInt(document.getElementById("nfo-agent-season").value) || 1;
     const overwriteNfo = document.getElementById("nfo-agent-overwrite-nfo").checked;
+
+    if (!provider || ["ytdlp", "youtube", "ytdlp_movie", "mediathek"].includes(provider)) {
+        provider = "manual";
+    }
 
     // A provider ID is optional: without one there is nothing to fetch, so the
     // entered form fields are written manually instead of blocking the user.

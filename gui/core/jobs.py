@@ -596,7 +596,8 @@ def retry_job(job_id, build_pipeline_fn):
     preview_params = copy.deepcopy(snap.get("params") or {})
     preview_type = preview_params.get("media_type") or snap.get("type")
     ref_pipeline = None
-    if preview_type not in (None, "", "unknown", "normalize"):
+    non_retryable = (None, "", "unknown", "normalize", "youtube", "youtube_merge", "youtube_subscription_check")
+    if preview_type not in non_retryable:
         preview_params.setdefault("media_type", preview_type)
         ref_pipeline = build_pipeline_fn(preview_params)
 
@@ -611,7 +612,7 @@ def retry_job(job_id, build_pipeline_fn):
 
             job_params = copy.deepcopy(job.get("params") or {})
             effective_type = job_params.get("media_type") or job.get("type")
-            if effective_type in (None, "", "unknown", "normalize"):
+            if effective_type in non_retryable:
                 return False, 400, "Dieser Aufgabentyp unterstützt keine Wiederholung."
 
             job_params.setdefault("media_type", effective_type)

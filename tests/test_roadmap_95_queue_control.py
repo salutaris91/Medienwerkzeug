@@ -432,50 +432,6 @@ class TestRoadmap95QueueControl(unittest.TestCase):
         with open(keep_nfo, "rb") as f:
             self.assertEqual(f.read(), b"<movie>PREEXISTING_NFO_BYTES</movie>")
 
-        # 4. youtube_merge cancel during upload preserves pending_videos and cleans .temp_yt_<task_id>
-        settings = self.persistence.load_settings()
-        settings["youtube_subscriptions"] = [{
-            "id": "sub-1",
-            "pending_videos": [{"id": "vid-1", "title": "Part 1"}],
-            "downloaded_ids": [],
-        }]
-        self.persistence.save_settings(settings)
-
-        yt_id = "yt-merge-cancel"
-        yt_params = {
-            "task_id": yt_id,
-            "media_type": "youtube_merge",
-            "yt_urls": ["https://example.com/1"],
-            "title": "MergedDoc",
-            "subscription_id": "sub-1",
-            "video_ids_to_remove": ["vid-1"],
-            "destination_id": "1",
-            "copy_to_nas": True,
-        }
-        self.jobs.create_job(yt_id, "YT Merge", "youtube_merge", yt_params, status="running")
-
-        def fake_ytdlp_ok(cmd, task_id=None, log_queue=None):
-            temp_d = cmd[cmd.index("-P") + 1]
-            with open(os.path.join(temp_d, "part_01.mkv"), "wb") as pf:
-                pf.write(b"part-bytes")
-            return True
-
-        def fake_nas_rsync_cancel(*_a, **_kw):
-            self.jobs.cancel_job(yt_id)
-            raise self.jobs.JobCancelledError("Abgebrochen")
-
-        from gui.workers.processor import process_worker
-        with patch("gui.workers.processor.run_ytdlp_with_progress", side_effect=fake_ytdlp_ok), \
-             patch("gui.workers.processor.ensure_nas_mounted", return_value=True), \
-             patch("gui.workers.processor.run_rsync_with_progress", side_effect=fake_nas_rsync_cancel):
-            with self.assertRaises(self.jobs.JobCancelledError):
-                process_worker(yt_params)
-
-        self.assertFalse(os.path.exists(os.path.join(self.inbox_dir, f".temp_yt_{yt_id}")))
-        sub_after = self.persistence.load_settings()["youtube_subscriptions"][0]
-        self.assertEqual([v["id"] for v in sub_after["pending_videos"]], ["vid-1"])
-        self.assertEqual(sub_after["downloaded_ids"], [])
-
     def test_ak4_cooperative_pause_progress_guard_resume_and_cancel_from_paused(self):
         """AK4: Cooperative pausing -> paused -> resume -> done; progress guard; cancel wakes normalize & YT event."""
         # 1. Cooperative pause on running job + progress/running guard during 'pausing'
@@ -553,27 +509,27 @@ class TestRoadmap95QueueControl(unittest.TestCase):
             self.assertTrue(_wait_until(lambda: self.jobs.get_job(norm_id)["status"] == "cancelled"))
             self.assertEqual(self.jobs.get_job(norm_id)["pipeline"]["normalize"]["status"], "cancelled")
 
-        # 3. YouTube wait_event wakeup on cancel
-        yt_wait_id = "yt-wait-cancel"
-        self.jobs.create_job(yt_wait_id, "YT Wait", "youtube", {}, status="running")
+        # 3. Registered wait_event wakeup on cancel
+        wait_job_id = "wait-event-cancel"
+        self.jobs.create_job(wait_job_id, "Wait Job", "movie", {}, status="running")
         ev = threading.Event()
-        self.jobs.register_job_wait_event(yt_wait_id, ev)
+        self.jobs.register_job_wait_event(wait_job_id, ev)
         woke = []
 
-        def wait_yt():
+        def wait_ev_fn():
             ev.wait(timeout=3.0)
             try:
-                self.jobs.wait_if_paused_or_cancelled(yt_wait_id)
+                self.jobs.wait_if_paused_or_cancelled(wait_job_id)
             except self.jobs.JobCancelledError:
                 woke.append("cancelled")
-                self.jobs.finalize_cancelled_job(yt_wait_id)
+                self.jobs.finalize_cancelled_job(wait_job_id)
 
-        ty = threading.Thread(target=wait_yt, daemon=True)
+        ty = threading.Thread(target=wait_ev_fn, daemon=True)
         ty.start()
-        self._post("/api/queue/cancel", {"task_id": yt_wait_id})
+        self._post("/api/queue/cancel", {"task_id": wait_job_id})
         ty.join(timeout=2.0)
         self.assertEqual(woke, ["cancelled"])
-        self.assertEqual(self.jobs.get_job(yt_wait_id)["status"], "cancelled")
+        self.assertEqual(self.jobs.get_job(wait_job_id)["status"], "cancelled")
 
     def test_interleaving_races_re_pause_parallel_retry_and_finalize_cleanup_barrier(self):
         """Deterministic race tests for R1 Findings 1, 3, and 4."""
