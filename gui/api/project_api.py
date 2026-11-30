@@ -5,7 +5,6 @@ from gui.core.helpers import *
 from gui.core.helpers import log_queue
 from gui.core.transfers import *
 from gui.workers.processor import *
-from gui.workers.youtube_worker import *
 import gui.core.media as media
 import gui.mw_metadata as mw_metadata
 

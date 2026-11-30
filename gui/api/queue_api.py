@@ -5,7 +5,6 @@ from gui.core.helpers import *
 from gui.core.helpers import log_queue
 from gui.core.transfers import *
 from gui.workers.processor import *
-from gui.workers.youtube_worker import *
 import gui.core.media as media
 import gui.mw_metadata as mw_metadata
 from gui.core.similar_titles import find_movie_folders_by_id, find_similar_movie_folders_by_name
@@ -492,21 +491,6 @@ def handle_api_preview_process():
                     episodes = mw_metadata.fetch_tvmaze(show_id, season)
                 elif provider == "mediathek":
                     episodes = mw_metadata.fetch_mediathek_episodes(show_id)
-                elif provider == "ytdlp":
-                    entries = mw_metadata.fetch_ytdlp_url_metadata(show_id)
-                    episodes = {}
-                    if not isinstance(entries, dict):
-                        for idx, ent in enumerate(entries):
-                            ep_idx = ent.get("playlist_index") or ent.get("playlist_autonumber") or (idx + 1)
-                            title = ent.get("title", "")
-                            alt_title = ent.get("alt_title", "")
-                            show_name_yt = ent.get("playlist_title") or ent.get("playlist", "")
-                            ep_title = title
-                            if alt_title and mw_metadata.normalize_title(title) == mw_metadata.normalize_title(show_name_yt):
-                                ep_title = alt_title
-                            elif alt_title and not title:
-                                ep_title = alt_title
-                            episodes[str(ep_idx)] = {"title": ep_title, "plot": ent.get("description", "")}
             except mw_metadata.MetadataProviderUnavailable as e:
                 print(f"Provider Error: {e}")
                 return jsonify({"error": str(e), "status": "error"}), getattr(e, 'status_code', 503)
@@ -537,8 +521,6 @@ def handle_api_preview_process():
                         meta_ep = ep_num.get("metadata_ep_num")
                         if meta_ep:
                             ep_data = episodes.get(str(meta_ep), {})
-                            if not ep_data and provider == "ytdlp" and len(episodes) == 1:
-                                ep_data = list(episodes.values())[0]
                             ep_title = ep_data.get("title", "") if isinstance(ep_data, dict) else str(ep_data)
 
                             match = re.match(r"^S(\d+)E(\d+)$", str(meta_ep), re.IGNORECASE)
@@ -552,8 +534,6 @@ def handle_api_preview_process():
                             curr_season = ui_season_val
                     else:
                         ep_data = episodes.get(str(ep_num), {})
-                        if not ep_data and provider == "ytdlp" and len(episodes) == 1:
-                            ep_data = list(episodes.values())[0]
                         ep_title = ep_data.get("title", "") if isinstance(ep_data, dict) else str(ep_data)
 
                         match = re.match(r"^S(\d+)E(\d+)$", str(ep_num), re.IGNORECASE)
@@ -572,8 +552,6 @@ def handle_api_preview_process():
                             ep_data = ep_num
                         else:
                             ep_data = episodes.get(str(ep_num), {})
-                            if not ep_data and provider == "ytdlp" and len(episodes) == 1:
-                                ep_data = list(episodes.values())[0]
                         abs_num = extract_absolute_episode_number(ep_num, ep_data, basename)
                         curr_season = 1
                         curr_ep_num = abs_num
@@ -843,6 +821,10 @@ def handle_api_process():
     inbox_root = settings.get("inbox_dir", "")
 
     media_type = params.get("media_type", "unknown")
+    if media_type in ("youtube", "youtube_merge", "youtube_subscription_check"):
+        msg = f"Job-Typ '{media_type}' wird nicht mehr unterstützt (Video-Downloader/YouTube entfernt)."
+        return jsonify({"status": "error", "error": msg, "message": msg}), 400
+
     files_param = params.get("files")
     if files_param is not None:
         if media_type != "tv":
@@ -873,8 +855,6 @@ def handle_api_process():
         name = params.get("movie_name")
     elif media_type == "tv" and params.get("show_name"):
         name = params.get("show_name")
-    elif media_type == "youtube":
-        name = "YouTube Download"
     elif media_type == "tool_nfo_agent":
         name = f"NFO Agent: {name}"
 

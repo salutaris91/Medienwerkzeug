@@ -377,12 +377,10 @@ def test_generate_tvshow_nfo_with_url_id(tmp_path):
     from gui.mw_metadata import generate_tvshow_nfo
     from gui.core.nfo_helper import read_nfo_metadata
     
-    # 1. Test ytdlp with URL containing & and other query params
+    # 1. Test ytdlp with URL containing & and other query params (local legacy fallback without yt-dlp)
     url_id = "https://www.youtube.com/playlist?list=PL123&index=5&foo=bar"
-    
-    from unittest.mock import patch
-    with patch("gui.mw_metadata.fetch_ytdlp_url_metadata", return_value=[{"playlist_title": "Nature Docs"}]):
-        res = generate_tvshow_nfo("ytdlp", url_id, str(tmp_path))
+
+    res = generate_tvshow_nfo("ytdlp", url_id, str(tmp_path), nfo_overrides={"title": "Nature Docs"})
         
     assert res["nfo"] is True
     nfo_file = tmp_path / "tvshow.nfo"

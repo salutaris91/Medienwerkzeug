@@ -169,7 +169,7 @@ class TestMigration(unittest.TestCase):
         temp_data_dir = tempfile.TemporaryDirectory()
         os.environ["MW_DATA_DIR"] = temp_data_dir.name
         
-        from gui.workers.youtube_worker import get_random_joke
+        from gui.core.helpers import get_random_joke
         
         # Witz sollte aus der getrackten Resource-Datei geladen werden
         joke = get_random_joke()

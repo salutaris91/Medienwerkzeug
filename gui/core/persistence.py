@@ -202,7 +202,6 @@ DEFAULT_SETTINGS = {
         {"id": "5", "name": "Filme 3D", "nas_sub": "", "pcloud_remote": "", "targets": {"nas": "", "pcloud": ""}},
         {"id": "6", "name": "Sonstiges", "nas_sub": "", "pcloud_remote": "", "targets": {"nas": "", "pcloud": ""}}
     ],
-    "youtube_subscriptions": [],
     "media_server": "",
     "show_console": False,
     "password_hash": "",

@@ -161,8 +161,7 @@ def test_api_search_url_resolution():
     app.config['TESTING'] = True
     client = app.test_client()
 
-    with patch('gui.api.search_api.mw_metadata.resolve_mediathek_url_topic', return_value="Heute Show") as mock_resolve, \
-         patch('gui.api.search_api.mw_metadata.fetch_ytdlp_url_metadata', return_value=[]):
+    with patch('gui.api.search_api.mw_metadata.resolve_mediathek_url_topic', return_value="Heute Show") as mock_resolve:
 
         response = client.get('/api/search?q=https://www.zdf.de/comedy/heute-show&type=tv')
         assert response.status_code == 200

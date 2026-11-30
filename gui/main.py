@@ -8,7 +8,6 @@ import subprocess
 import urllib.request
 from flask import Flask, send_from_directory
 from gui.api.system_api import system_api
-from gui.api.youtube_api import youtube_api
 from gui.api.nas_api import nas_api
 from gui.api.project_api import project_api
 from gui.api.search_api import search_api
@@ -47,7 +46,6 @@ app.before_request(auth_before_request)
 
 # Register endpoints blueprint
 app.register_blueprint(system_api, url_prefix='/api')
-app.register_blueprint(youtube_api, url_prefix='/api')
 app.register_blueprint(nas_api, url_prefix='/api')
 app.register_blueprint(project_api, url_prefix='/api')
 app.register_blueprint(search_api, url_prefix='/api')
@@ -278,7 +276,7 @@ def main():
     
     # Fetch jokes from online repository asynchronously on startup
     try:
-        from gui.workers.youtube_worker import fetch_online_jokes_async
+        from gui.core.helpers import fetch_online_jokes_async
         fetch_online_jokes_async()
         print("Async jokes update started.")
     except Exception as e:

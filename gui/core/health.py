@@ -181,8 +181,12 @@ def _get_provider_from_nfo(nfo_path):
         with open(nfo_path, "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
             m = re.search(r'<mw_provider>(.*?)</mw_provider>', content)
-            if m:
+            if m and m.group(1).strip():
                 return m.group(1).strip()
+
+            m_mw_data = re.search(r'<mw_data>.*?<provider>(.*?)</provider>.*?</mw_data>', content, re.DOTALL)
+            if m_mw_data and m_mw_data.group(1).strip():
+                return m_mw_data.group(1).strip()
 
             # Fallbacks
             if '<tmdbid>' in content:
@@ -682,7 +686,7 @@ def _check_series_show(issues, category, show_path, validator):
             if not has_logo:
                 preferred = validator.get_preferred_series_logo_name()
                 msg = f"{show_dir_name}: ClearLogo fehlt — ggf. manuell als '{preferred}' ablegen"
-                if provider in ("mediathek", "ytdlp", "manual"):
+                if provider in ("mediathek", "ytdlp", "youtube", "manual"):
                     msg += f" (Metadatendienst '{provider}' unterstützt keine Logos)"
                 _add_issue(issues, "info", "missing_logo", category, show_path, msg, media_kind="series", agent_path=show_path)
 
@@ -692,7 +696,7 @@ def _check_series_show(issues, category, show_path, validator):
             if not has_banner:
                 preferred = validator.get_preferred_series_banner_name()
                 msg = f"{show_dir_name}: Banner fehlt — ggf. manuell als '{preferred}' ablegen"
-                if provider in ("mediathek", "ytdlp", "manual"):
+                if provider in ("mediathek", "ytdlp", "youtube", "manual"):
                     msg += f" (Metadatendienst '{provider}' unterstützt keine Banner)"
                 _add_issue(issues, "info", "missing_banner", category, show_path, msg, media_kind="series", agent_path=show_path)
 
@@ -849,7 +853,8 @@ def _check_movie(issues, category, movie_path, validator):
         # Artwork checks using validator
         video_filename = videos[0][1] if videos else f"{name}.mkv"
         video_stem = os.path.splitext(video_filename)[0]
-        provider = _get_provider_from_nfo(os.path.join(movie_path, f"{video_stem}.nfo"))
+        primary_movie_nfo = find_primary_nfo(movie_path, is_movie=True) or os.path.join(movie_path, f"{video_stem}.nfo")
+        provider = _get_provider_from_nfo(primary_movie_nfo)
 
         # 1. Poster check
         has_poster = validator.has_artwork_file(movie_path, validator.get_movie_poster_names(video_filename))
@@ -871,7 +876,7 @@ def _check_movie(issues, category, movie_path, validator):
             if not has_logo:
                 preferred = validator.get_preferred_movie_logo_name(video_filename)
                 msg = f"{name}: ClearLogo fehlt — ggf. manuell als '{preferred}' ablegen"
-                if provider in ("mediathek", "ytdlp", "manual"):
+                if provider in ("mediathek", "ytdlp", "youtube", "manual"):
                     msg += f" (Metadatendienst '{provider}' unterstützt keine Logos)"
                 _add_issue(issues, "info", "missing_logo", category, movie_path, msg, media_kind="movie", agent_path=movie_path)
 
@@ -881,7 +886,7 @@ def _check_movie(issues, category, movie_path, validator):
             if not has_banner:
                 preferred = validator.get_preferred_movie_banner_name(video_filename)
                 msg = f"{name}: Banner fehlt — ggf. manuell als '{preferred}' ablegen"
-                if provider in ("mediathek", "ytdlp", "manual"):
+                if provider in ("mediathek", "ytdlp", "youtube", "manual"):
                     msg += f" (Metadatendienst '{provider}' unterstützt keine Banner)"
                 _add_issue(issues, "info", "missing_banner", category, movie_path, msg, media_kind="movie", agent_path=movie_path)
 

@@ -1014,55 +1014,6 @@ def run_ffmpeg_with_progress(cmd, filepath, task_id=None, log_queue=None):
 
     return proc.returncode == 0
 
-
-def run_ytdlp_with_progress(cmd, task_id=None, log_queue=None):
-    import subprocess
-    import re
-    from gui.core.jobs import (
-        JobCancelledError,
-        is_job_cancelled,
-        register_job_process,
-        resolve_job_id,
-        unregister_job_process,
-        wait_if_paused_or_cancelled,
-    )
-
-    job_id = resolve_job_id(task_id)
-    wait_if_paused_or_cancelled(job_id)
-
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        start_new_session=(os.name != 'nt'),
-    )
-    register_job_process(job_id, proc)
-    progress_pattern = re.compile(r'\[download\]\s+(\d+(?:\.\d+)?)%')
-
-    try:
-        for line in iter(proc.stdout.readline, ''):
-            if log_queue:
-                log_queue.put(line)
-
-            match = progress_pattern.search(line)
-            if match:
-                percent = int(float(match.group(1)))
-                if task_id:
-                    from gui.core.jobs import update_job
-                    update_job(task_id, progress=percent, message=f"Download: {percent}%",
-                               pipeline_step="metadata", pipeline_status="running", pipeline_progress=percent)
-
-        proc.wait()
-    finally:
-        unregister_job_process(job_id, proc)
-
-    if is_job_cancelled(job_id):
-        raise JobCancelledError("Vom Benutzer abgebrochen")
-
-    return proc.returncode == 0
-
 def resolve_target_destination(target, rel_sub, media_type="movie"):
     """
     Resolves the destination folder/path for a specific target based on the relative subpath on NAS.

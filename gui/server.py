@@ -3,7 +3,6 @@ import json
 from gui.core.helpers import *
 from gui.core.transfers import *
 from gui.workers.processor import *
-from gui.workers.youtube_worker import *
 from gui.api.endpoints import *
 from gui.core.utils import *
 import gui.core.media as media
@@ -86,19 +85,6 @@ class GUIRequestHandler:
     @staticmethod
     def handle_api_estimate_conversion_optimization(dummy, params):
         GUIRequestHandler._proxy('/api/estimate-conversion', 'POST', dummy, params)
-
-    @staticmethod
-    def handle_api_subscriptions_approve(dummy, params):
-        GUIRequestHandler._proxy('/api/youtube/subscriptions/approve', 'POST', dummy, params)
-
-    @staticmethod
-    def handle_api_subscriptions_ignore(dummy, params):
-        GUIRequestHandler._proxy('/api/youtube/subscriptions/ignore', 'POST', dummy, params)
-
-    @staticmethod
-    def handle_api_check_subscriptions(dummy, params=None):
-        GUIRequestHandler._proxy('/api/check-subscriptions', 'GET', dummy, params)
-
 
     @staticmethod
     def handle_api_nas_series(dummy, params):

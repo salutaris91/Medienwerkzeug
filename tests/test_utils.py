@@ -2501,17 +2501,8 @@ class TestMediawerkzeugLogic(unittest.TestCase):
         import gui.mw_metadata as mw_metadata
         import tempfile
         
-        # Mock fetch_ytdlp_url_metadata
-        original_fetch = mw_metadata.fetch_ytdlp_url_metadata
-        mw_metadata.fetch_ytdlp_url_metadata = lambda url: [
-            {
-                "title": "Wildkatzen und Wildhunde",
-                "description": "Eine Doku über wilde Tiere.",
-                "thumbnail": "http://example.com/thumb.jpg",
-                "playlist_title": None,
-                "playlist": None
-            }
-        ]
+        original_resolve = mw_metadata.resolve_mediathek_url_topic
+        mw_metadata.resolve_mediathek_url_topic = lambda url: "Wildkatzen und Wildhunde"
         
         class DummyHandler:
             def __init__(self):
@@ -2522,7 +2513,7 @@ class TestMediawerkzeugLogic(unittest.TestCase):
         dummy = DummyHandler()
         
         try:
-            # 1. Test search with type="tv" -> should classify as tv
+            # 1. Test search with type="tv" -> should classify as tv (mediathek URL resolution)
             query_tv = {
                 "q": ["https://www.arte.tv/de/videos/094408-002-F/wildkatzen-und-wildhunde/"],
                 "type": ["tv"]
@@ -2531,7 +2522,7 @@ class TestMediawerkzeugLogic(unittest.TestCase):
             res_tv = dummy.sent_json
             self.assertEqual(len(res_tv), 1)
             self.assertEqual(res_tv[0]["media_type"], "tv")
-            self.assertEqual(res_tv[0]["provider"], "ytdlp")
+            self.assertEqual(res_tv[0]["provider"], "mediathek")
             
             # 2. Test search with type="doku" -> should classify as doku
             query_doku = {
@@ -2564,19 +2555,19 @@ class TestMediawerkzeugLogic(unittest.TestCase):
             self.assertEqual(res_fs[0]["media_type"], "tv")
             self.assertEqual(res_fs[0]["provider"], "fernsehserien")
             
-            # 5. Test generate_episode_nfo when mapping to episode 4
+            # 5. Test generate_episode_nfo local fallback for legacy provider="ytdlp"
             temp_dir = self.temp_dirs[0] if hasattr(self, 'temp_dirs') else tempfile.mkdtemp()
             if not hasattr(self, 'temp_dirs'):
                 self.temp_dirs = [temp_dir]
             
-            # This should use entries[0] from the mock because len(entries) == 1
             nfo_res = mw_metadata.generate_episode_nfo(
                 provider="ytdlp",
                 show_id="https://www.arte.tv/de/videos/094408-002-F/wildkatzen-und-wildhunde/",
                 season=1,
                 episode=4,
                 target_folder=temp_dir,
-                filename_base="Wildkatzen_S01E04"
+                filename_base="Wildkatzen_S01E04",
+                nfo_overrides={"title": "Wildkatzen und Wildhunde", "plot": "Eine Doku über wilde Tiere."},
             )
             
             self.assertTrue(nfo_res.get("nfo"))
@@ -2592,7 +2583,7 @@ class TestMediawerkzeugLogic(unittest.TestCase):
             self.assertIn("<plot>Eine Doku über wilde Tiere.</plot>", nfo_content)
             
         finally:
-            mw_metadata.fetch_ytdlp_url_metadata = original_fetch
+            mw_metadata.resolve_mediathek_url_topic = original_resolve
 
     def test_normalize_title_and_episode_naming(self):
         # 1. Test basic normalization
@@ -2754,125 +2745,6 @@ class TestMediawerkzeugLogic(unittest.TestCase):
         finally:
             utils._MOCK_SETTINGS = None
             server.media.konvertierung_schaetzen = original_konvertierung_schaetzen
-
-    def test_api_subscriptions_approve_and_ignore(self):
-        import gui.server as server
-        from gui.server import GUIRequestHandler
-        
-        import gui.api.youtube_api as youtube_api
-        import gui.workers.processor as processor
-        orig_load_settings = endpoints.load_settings
-        # save_settings/active_jobs müssen im kanonischen Modul gepatcht werden,
-        # in dem der Endpoint sie aufruft (gui.api.youtube_api bzw. gui.workers.processor).
-        orig_save_settings = youtube_api.save_settings
-
-        saved_settings = []
-        mock_subs = [
-            {
-                "id": "sub_1",
-                "name": "My Subscription",
-                "url": "https://youtube.com/channel/abc",
-                "destination_id": "1",
-                "nas_destination_id": "1",
-                "pcloud_destination_id": "2",
-                "local_destination_id": "__inbox__",
-                "copy_to_nas": True,
-                "copy_to_pcloud": True,
-                "copy_to_local": True,
-                "enabled": True,
-                "auto_download": False,
-                "pending_videos": [
-                    {
-                        "id": "vid_123",
-                        "title": "Amazing Video",
-                        "url": "https://youtube.com/watch?v=vid_123",
-                        "thumbnail": "thumb.jpg",
-                        "channel": "Awesome Channel",
-                        "published_at": "2026-05-24"
-                    }
-                ],
-                "downloaded_ids": []
-            }
-        ]
-        
-        utils._MOCK_SETTINGS = {"youtube_subscriptions": mock_subs}
-        def mock_save(sett):
-            saved_settings.append(sett)
-        youtube_api.save_settings = mock_save
-        
-        class DummyHandler:
-            def __init__(self):
-                self.sent_json = None
-                self.sent_error = None
-            def send_json(self, data):
-                self.sent_json = data
-            def send_error(self, code, message=None):
-                self.sent_error = (code, message)
-                
-        dummy = DummyHandler()
-        
-        try:
-            # 1. Test approve
-            params = {
-                "subscription_id": "sub_1",
-                "video_id": "vid_123"
-            }
-            
-            # Mock job queue and active jobs (kanonisches Dict in processor leeren,
-            # nicht neu binden, sonst sieht der Endpoint ein anderes Objekt).
-            orig_active_jobs = dict(processor.active_jobs)
-            processor.active_jobs.clear()
-            
-            GUIRequestHandler.handle_api_subscriptions_approve(dummy, params)
-            
-            self.assertIsNotNone(dummy.sent_json)
-            self.assertEqual(dummy.sent_json.get("status"), "success")
-            
-            # Verify saved settings
-            self.assertEqual(len(saved_settings), 1)
-            updated_subs = saved_settings[0]["youtube_subscriptions"]
-            self.assertEqual(len(updated_subs[0]["pending_videos"]), 0)
-            self.assertIn("vid_123", updated_subs[0]["downloaded_ids"])
-            
-            # Verify job is queued
-            self.assertEqual(len(processor.active_jobs), 1)
-            queued_job = list(processor.active_jobs.values())[0]
-            self.assertEqual(queued_job["params"]["yt_url"], "https://youtube.com/watch?v=vid_123")
-            self.assertEqual(queued_job["params"]["destination_id"], "1")
-            self.assertEqual(queued_job["params"]["nas_destination_id"], "1")
-            self.assertEqual(queued_job["params"]["pcloud_destination_id"], "2")
-            self.assertEqual(queued_job["params"]["local_destination_id"], "__inbox__")
-            self.assertTrue(queued_job["params"]["copy_to_nas"])
-            self.assertTrue(queued_job["params"]["copy_to_pcloud"])
-            self.assertTrue(queued_job["params"]["copy_to_local"])
-            
-            # 2. Test ignore (re-adding pending video first)
-            mock_subs[0]["pending_videos"] = [{
-                "id": "vid_123",
-                "title": "Amazing Video",
-                "url": "https://youtube.com/watch?v=vid_123",
-                "thumbnail": "thumb.jpg",
-                "channel": "Awesome Channel",
-                "published_at": "2026-05-24"
-            }]
-            mock_subs[0]["downloaded_ids"] = []
-            saved_settings.clear()
-            
-            dummy = DummyHandler()
-            GUIRequestHandler.handle_api_subscriptions_ignore(dummy, params)
-            
-            self.assertIsNotNone(dummy.sent_json)
-            self.assertEqual(dummy.sent_json.get("status"), "success")
-            self.assertEqual(len(saved_settings), 1)
-            updated_subs = saved_settings[0]["youtube_subscriptions"]
-            self.assertEqual(len(updated_subs[0]["pending_videos"]), 0)
-            self.assertIn("vid_123", updated_subs[0]["downloaded_ids"])
-            
-        finally:
-            utils._MOCK_SETTINGS = None
-            youtube_api.save_settings = orig_save_settings
-            processor.active_jobs.clear()
-            processor.active_jobs.update(orig_active_jobs)
 
     def test_preview_show_metadata_warning_on_nas(self):
         import gui.server as server
