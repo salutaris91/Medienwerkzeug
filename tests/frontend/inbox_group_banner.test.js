@@ -834,7 +834,10 @@ test('AK2: "Ignorieren" bei nicht-prominentem Vorschlag B schreibt JSON in local
     assert.strictEqual(ignoreBtns.length, 3);
     await ignoreBtns[1].click();
 
-    assert.strictEqual(mockLocalStorage.getItem('smart-inbox-ignore-group-Beta'), '{"ignored":true}');
+    assert.strictEqual(
+        mockLocalStorage.getItem('smart-inbox-ignore-group-Beta'),
+        '{"ignored":true,"episodeCount":2,"members":["Beta.S01E01.mkv","Beta.S01E02.mkv"]}'
+    );
 
     // Alpha remains prominent, only Gamma in "Weitere Vorschläge (1)"
     const primaryZone = env.groupBanner.querySelector('.smart-inbox-group-banner-primary');
@@ -869,7 +872,10 @@ test('AK3: Ignorierter Vorschlag bleibt nach zweitem eval mit frischem Modulzust
     globalThis.renderSmartInboxList(suggestions, new Set());
     const ignoreBtns1 = env1.groupBanner.querySelectorAll('.btn-banner-ignore-group');
     await ignoreBtns1[1].click(); // Ignore Beta
-    assert.strictEqual(mockLocalStorage.getItem('smart-inbox-ignore-group-Beta'), '{"ignored":true}');
+    assert.strictEqual(
+        mockLocalStorage.getItem('smart-inbox-ignore-group-Beta'),
+        '{"ignored":true,"episodeCount":2,"members":["Beta.S01E01.mkv","Beta.S01E02.mkv"]}'
+    );
 
     // Second eval: fresh module state, same localStorage content
     const env2 = setupTestEnvironment();
@@ -1054,7 +1060,10 @@ test('AK7: Vorab gesetzter sessionStorage-Schlüssel blendet Vorschlag nicht aus
 
     assert.strictEqual(mockSessionStorage.getReads(), 0, 'Ignore action must not read sessionStorage');
     assert.strictEqual(mockSessionStorage.getWrites(), 0, 'Ignore action must not write sessionStorage');
-    assert.strictEqual(mockLocalStorage.getItem('smart-inbox-ignore-group-Beta'), '{"ignored":true}');
+    assert.strictEqual(
+        mockLocalStorage.getItem('smart-inbox-ignore-group-Beta'),
+        '{"ignored":true,"episodeCount":2,"members":["Beta.S01E01.mkv","Beta.S01E02.mkv"]}'
+    );
     assert.strictEqual(mockSessionStorage.getItem('smart-inbox-ignore-group-Beta'), null);
 });
 
@@ -1084,7 +1093,10 @@ test('AK8: Gruppenname mit ", \', < und & funktioniert im strengen Selektor-Mock
     const ignoreBtn = env.groupBanner.querySelector('.btn-banner-ignore-group');
     await ignoreBtn.click();
 
-    assert.strictEqual(mockLocalStorage.getItem('smart-inbox-ignore-group-' + specialName), '{"ignored":true}');
+    assert.strictEqual(
+        mockLocalStorage.getItem('smart-inbox-ignore-group-' + specialName),
+        '{"ignored":true,"episodeCount":2,"members":["Special.S01E01.mkv","Special.S01E02.mkv"]}'
+    );
     const ignoredZone = env.groupBanner.querySelector('.smart-inbox-group-banner-ignored');
     assert.ok(ignoredZone);
     assert.strictEqual(

@@ -1905,6 +1905,8 @@ Klein (eine Zeile + ein Test).
 
 ## 68. Inbox-Aufräumen: leere Ordner fremder Projekte nicht in die Quarantäne verschieben
 
+- [x] **Status:** erledigt (2026-11-29, Kette Smart-Inbox-Rundum Etappe E2 — `is_inbox_root_dir`-Schutz in `gui/workers/processor.py` für die Vorab-Bereinigung und `safe_move_recursive` bei Einzeldatei-/Root-Aufträgen für TV und Film inkl. `tests/test_inbox_hygiene_81_68.py` & `tests/test_inbox_group_files.py`; der unten mitnotierte Abbruch-/Wiederaufnahme-Fall N4 ist über #95 Step-Retry + Teil-Artefakt-Bereinigung sowie das Ausblenden von `*_neu.mkv` in E1 abgedeckt)
+
 **Einordnung / Priorität:** Daten-Hygiene (vorbestehender Befund, gefunden 08.10.2026 in der #64/#65-Session, von Claude Code im Code verifiziert). Berührt sich mit #65 (Weg 2: Dateiliste an den Server); bei der #65-Umsetzung mitentscheiden.
 
 **Problem:**
@@ -1952,6 +1954,8 @@ Mittel (UI-Sammeldialog ist der Hauptteil).
 
 ## 70. Inbox: Filter nach Medientyp (Film/Serie/Doku/Anime)
 
+- [x] **Status:** erledigt (2026-11-29, Kette Smart-Inbox-Rundum Etappe E3 — `#smart-inbox-filter-bar` mit Live-Zählern für `Alle`, `Filme`, `Serien`, `Dokus`, `Anime`, `H.265 empfohlen` in `sessionStorage`, Schnellsuche `#smart-inbox-search` und 0-Treffer-Reset, kombinierbar mit `#64`-Sortierung inkl. `tests/frontend/inbox_comfort_e3.test.js`)
+
 **Einordnung / Priorität:** Kleine UX-Ergänzung zu #64 (Rückkanal-Abnahme #64, Kandidat K1, 08.10.2026; Alex: „1–3 wie empfohlen“).
 
 **Problem:**
@@ -1973,15 +1977,16 @@ Klein (Click-Handler + Filter + Tests).
 
 ---
 
-## 71. Inbox: Ordner aufklappen und Videodateien einzeln auswählen
+## 71. Inbox: Ordner aufklappen, Einzeldateien auswählen & leichte Ordnerfunktionen direkt in `Deine Projekte`
 
-**Einordnung / Priorität:** Folge-Feature zu #65 (Rückkanal-Abnahme #65 Lauf A, Kandidat P1 des Planungsteams, 09.10.2026; Alex: „Ja, wie von dir empfohlen“). Erst nach #65 Lauf B.
+**Einordnung / Priorität:** Folge-Feature zu #65 & #99 (Rückkanal-Abnahme #65 Lauf A, 09.10.2026; **Erweiterung aus Handtest Smart-Inbox-Rundum am 30.11.2026, Alex: „einverstanden mnit deiner empfehlung“ / `1a`** — statt einer zweiten separaten Dateimanager-Ansicht in der Sidebar sollen Aufklappen, Abspalten und Zusammenfassen per Drag & Drop / Auswahl direkt in `#card-smart-inbox` stattfinden).
 
 **Problem:**
-Ordner-Einträge der Inbox lassen sich nur als Ganzes verarbeiten. Teil-Verarbeitung (z. B. nur Staffel 1 eines Serienordners) oder eine Serie, die über zwei heruntergeladene Ordner verteilt ist, geht nur über Einzelaufträge.
+Ordner-Einträge der Inbox lassen sich nur als Ganzes verarbeiten. Teil-Verarbeitung (z. B. nur Staffel 1 eines Serienordners), das Herauslösen einzelner Filme aus einem Sammelordner oder das Zusammenfassen loser Einzeldateien / getrennter Ordner per Drag & Drop direkt auf der Startseite fehlt heute (während die Backend-Bausteine `/api/split-project-file` und `/api/merge-projects` für Ordner bereits existieren).
 
 **Ziel:**
-Ein Ordner-Eintrag lässt sich aufklappen; seine Videodateien (auch in Unterordnern) werden als auswählbare Kandidaten angezeigt und können über den `files[]`-Weg aus #65 als eine Gruppe verarbeitet werden (enthält: Staffel-übergreifende Gruppe, Cross-Directory-Serie, Rest-Folgen einer halb verarbeiteten Serie).
+1. **Ordner aufklappen & Teil-Auswahl:** Ein Ordner-Eintrag lässt sich direkt in `Deine Projekte` aufklappen; seine Videodateien (auch in Unterordnern) werden als auswählbare Kandidaten angezeigt, lassen sich einzeln als Serie/Film markieren (`files[]`-Weg) oder per Klick in ein eigenes Projekt abspalten (`/api/split-project-file`).
+2. **Leichte Ordner- & Drag-&-Drop-Funktionen direkt in `Deine Projekte`:** Lose Einzeldateien und Projektordner lassen sich per Drag & Drop aufeinanderziehen (oder per Mehrfachauswahl → „In Ordner zusammenfassen“) zu einem gemeinsamen Projektordner bündeln (`/api/merge-projects` erweitert um lose Dateien) und direkt als Film oder Serie markieren — ohne einen separaten Datei-Explorer in der Sidebar pflegen zu müssen.
 
 **Umsetzung:**
 1. Backend: rekursive Auflistung der Videodateien eines Ordners mit Tiefenbegrenzung.
@@ -2000,6 +2005,8 @@ Mittel (Rekursion mit Tiefenbegrenzung + Aufklapp-UI, 2–3 Gate-A2-Runden).
 ---
 
 ## 72. Härtung `files[]`-Pfad: Restpunkte aus #65
+
+- [ ] **Status:** teilweise erledigt (2026-11-29, Kette Smart-Inbox-Rundum E1–E3: **Punkt 4 Teil 1** `GROUP_VIDEO_EXTENSIONS` in `queue_api.py`, **Punkt 8** einheitliche Video-Endungslisten Backend `GROUP_VIDEO_EXTENSIONS` / Frontend `INBOX_VIDEO_EXT_RE`, **Punkt 9** beidseitige Sperre Gruppen- ↔ Ordner-Aufträge inkl. `#95`-Status-Badges, **Punkt 10a** unescapter Zeilen-/Checkbox-Tooltip mit `&`/`<`/`"` erledigt; offen bleiben Punkte 1–3, 4 Teil 2 `get_group_scope_files`, 5–7 sowie 10b–10d)
 
 **Einordnung / Priorität:** Nicht blockierende Restpunkte aus den Rückkanal-Abnahmen zu #65 Lauf A (`docs/sessions/2026-10-08-roadmap64-65-inbox/rueckkanal-65a-r3.md`, Abschnitt 3; Alex, 11.10.2026: „super ja, die beiden sachen jetzt angehen“). Kein Punkt ist über einen legitimen Client erreichbar oder führt zu stillem Datenverlust.
 
@@ -2195,6 +2202,8 @@ Klein (drei Stellen, Frontend-Tests, ein Gate-A2-Lauf).
 
 ## 81. Einzelvideo-Ordner: Reste in der Inbox nach der Verarbeitung
 
+- [x] **Status:** erledigt (2026-11-29, Kette Smart-Inbox-Rundum Etappe E2 — vorbestandssichere Mitnahme frisch erzeugter `{clean_title}-thumb.jpg` ohne stilles Ziel-Überschreiben sowie atomar gegen Parallel-Job-Claims (`run_quarantine_if_unclaimed_and_active`), Abbruch/Pause, Symlinks, versteckte/unlesbare Dateien und `< 300 MB`-Samples abgesicherte Quellordner-Quarantäne in `gui/workers/processor.py` & `gui/core/jobs.py` inkl. `tests/test_inbox_hygiene_81_68.py`)
+
 **Einordnung / Priorität:** Mittel, Ursache ungeklärt. Beobachtung im Handtest zu #77 (2026-10-16, lokale OrbStack-Testumgebung, Einzelvideo-Ordner `The.Walking.Dead.S11E01…04`, Serien-Ablauf über die Bulk-Leiste).
 
 **Beobachtung:**
@@ -2209,6 +2218,8 @@ Erst Diagnose (Live-Prüfung auf dem NAS, Code `processor.py`), dann eigener Lau
 ---
 
 ## 82. Inbox-Gruppen: ignorierte Vorschläge bei neuen Folgen automatisch zurückholen
+
+- [x] **Status:** erledigt (2026-11-29, Kette Smart-Inbox-Rundum Etappe E3 — `episodeCount` & `members` in `smart-inbox-ignore-group-<key>` mit automatischer Reaktivierung bei neuen Folgen und Abwärtskompatibilität für Alt-Einträge `{"ignored": true}` inkl. `tests/frontend/inbox_comfort_e3.test.js`)
 
 **Einordnung / Priorität:** Niedrig bis mittel. Entscheidung von Alex in der Kette #75 (Freigabepunkt 1, 2026-10-17, wörtlich: „Q1 C, Q2 A, Q3 A, Q4 A – starte Akt 2.“): in #75 nur manuelles Wiederanzeigen, automatisches Zurückholen als eigener Punkt. Sinnvoll erst nach #74 und nach Live-Erfahrung mit #75.
 
@@ -2287,6 +2298,8 @@ Klein.
 
 ## 87. Inbox-Gruppen-Banner: Sofortstart übergibt Folgen unsortiert
 
+- [x] **Status:** erledigt (2026-11-29, Kette Smart-Inbox-Rundum Etappe E3 — aufsteigende Sortierung nach `(season, episode, project)` vor `startSeriesGroupWorkflow` im Einzelstaffel-Banner-Sofortstart inkl. `tests/frontend/inbox_comfort_e3.test.js`)
+
 **Einordnung / Priorität:** Niedrig bis mittel, vorbestehend. Befund W-1 aus dem Rückkanal der Kette #74 (2026-10-19, `docs/sessions/2026-10-18-roadmap74-staffel-kette/rueckkanal.md`) und der Browser-Probe von Claude Code.
 
 **Problem:**
@@ -2333,6 +2346,8 @@ Klein (Backend-Erkennung + Tests, ein Gate-A2-Lauf); ggf. zweite Etappe für die
 ---
 
 ## 90. Sample-Erkennung und Einzelvideo-Ordner: Restpunkte aus #89
+
+- [ ] **Status:** weitgehend erledigt (2026-11-29, Kette Smart-Inbox-Rundum E1–E3: **R1** Top-Level-Projektordner `Sample` via `relative_to_project=False` in `find_sample_video_files`, **R3** sichtbarer Hinweis `+N Sample(s) ignoriert` mit Tooltip `ignored_samples`, **R4** `rel_f_internal_segs`-Angleichung in `queue_api.py` und **R5** einheitliche 10er-Endungsliste `GROUP_VIDEO_EXTENSIONS` erledigt; offen bleibt lediglich der optionale Zusatztest **R6** für TV-Vorschau ohne `files[]` mit Sample-Unterordner)
 
 **Einordnung / Priorität:** Niedrig bis mittel. Sammelpunkt aus dem Rückkanal zu #89 (2026-10-22, `docs/sessions/2026-10-22-roadmap89-sample-ordner/rueckkanal.md`, Befunde B1, B3, B5–B7). Alex, wörtlich: „Ja: B2 per Nachtrag und Gate-A2-Lauf 2 beheben, R1 und R3–R6 als ROADMAP-Sammelpunkt #90 eintragen; danach Handtest.“
 
@@ -2557,3 +2572,14 @@ Klein bis mittel (Frontend `gui/static/app.js` + `gui/static/index.html` mit Cac
 
 ### Aufwand (grob)
 Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picker` + Tests).
+
+---
+
+## 99. Smart Inbox Rundum-Verbesserung & Straffziehen (E1–E3) sowie globale Theme-Randbefunde
+
+- [x] **Status:** erledigt (2026-11-30, Branch `feat/inbox-rundum`, `docs/sessions/2026-11-29-inbox-rundum/` — **E1** `950455a`: 2-Phasen-Analyse `?phase=structure|full` + `?force=1`, persistenter `(relpath, mtime_ns, size)`-Codec-Cache `inbox_codec_cache.json` mit Single-Flight-Lock, `_inbox_generation`-Invalidierung, HTTP-500-Fehlervertrag, Skeleton-Ladezustand, ehrliche `updated_at`-Frischeanzeige und paralleler Startseiten-Abruf; **E2** `7098c11`: `#81` Episoden-Thumbs + atomar abgesicherte Quellordner-Quarantäne, `#68` Schutz fremder leerer Ordner im `inbox_root`, `#90 R1/R5`; **E3 & Handtest-Nachzug E3b**: kompletter Wegfall des doppelten Sidebar-`INBOX`-Blocks (`1a`) und `initSidebarDragAndDrop` zugunsten von `Startseite -> Deine Projekte` (Ordner-/Drag-&-Drop-Ausbau in `#71`), kompakte Pfadzeilen, ruhige Sekundär-Buttons `Inbox & Outbox aufräumen…` / Icon-Quarantäne, klickbare `#95`-Status-Badges + `#72.9`-Gruppensperre inkl. 2-s-Checkbox-Sperren-Glättung, `#90 R3` Sample-Hinweis, `#70` Filter-/Suchleiste, `#82` Auto-Unignore, `#87` sortierter Banner-Start, `app.js?v=130` / `style.css?v=130`; Gate-A2 E1/E2/E3 APPROVED, Browser-Proben über alle 5 Themes grün, Rückkanal `ABNAHME: JA` / `VERDICT: APPROVE`, Handtest Alex bestanden)
+- [x] **erledigt — 2-s-Optik-Refresh auf der wechselseitigen Film-/Serien-Checkbox-Sperre (`app.js` `updateProjectProcessingStatus`):** Im Handtest-Nachzug `E3b` behoben (`syncExclusiveCheckboxLocks()` am Ende von `updateProjectProcessingStatus()` + `isInboxProjectProcessing`-Prüfung).
+- [~] **verworfen / gegenstandslos — Sidebar-Eintrag `Unsortierte Einzeldateien` (`project_name: ""`):** Durch Handtest-Entscheidung `1a` aus der Sidebar entfernt; leichte Ordner- und Drag-&-Drop-Funktionen wandern nach `#71`.
+- [ ] **Offene globale Theme-Randbeobachtungen außerhalb des Inbox-Scopes (aus Browser-Probe E3, 2026-11-30):**
+  1. **`apple-black` `.btn-primary`-Verlauf:** Der globale helle Links-nach-Rechts-Gradient auf `.btn-primary` reduziert auf der linken Buttonhälfte den Kontrast zu weißer Schrift.
+  2. **`superfood-light` Topbar-Chip `Import-Quellen: LEER`:** Nutzt im dunklen App-Header dunkle Textfarbe auf dunklem Hintergrund (geringer Kontrast).

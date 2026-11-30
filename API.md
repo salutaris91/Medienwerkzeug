@@ -120,8 +120,7 @@ Scannt einen Inbox-Projektordner nach Videos, Untertiteln, Junk; erkennt Doku un
 liefert `suggested_query`. Liest den Parameter aus der **Query** (GET).
 
 ### `GET /api/inbox/analyze` *(Feature 1 — Smart Inbox)*
-Analysiert alle Inbox-Projekte und liefert Vorschläge mit Typ, Profil-Match,
-Codec-Status, Begründungs-Chips (`reasons`), Änderungsdatum, Gesamtgröße und Verzeichnis-Status.
+Analysiert alle Inbox-Projekte im 2-Phasen-Modus (`?phase=structure|full`, Default `full`; `?force=1|true` zum Umgehen von In-Memory- und Disk-Codec-Cache) und liefert Vorschläge mit Typ, Profil-Match, Codec-Status, Begründungs-Chips (`reasons`), Änderungsdatum, Gesamtgröße, Verzeichnis-Status sowie Server-Zeitstempel (`updated_at`) und Codec-Vollständigkeit (`codecs_complete`). Temporäre Konvertierungsdateien auf `*_neu.mkv` sowie Symlinks (`followlinks=False`, `os.path.islink`) werden beim Scan ignoriert; die Video-Zählung erfolgt einheitlich über `GROUP_VIDEO_EXTENSIONS` (10 Endungen). Bei internen Ausnahmefehlern antwortet der Endpunkt mit HTTP `500` und `{"error": "...", "suggestions": []}`.
 ```json
 {
   "suggestions": [{
@@ -132,17 +131,33 @@ Codec-Status, Begründungs-Chips (`reasons`), Änderungsdatum, Gesamtgröße und
     "suggested_query": "Heroes",
     "video_count": 1,
     "has_inefficient_codec": true,
+    "codec_checked": true,
     "reasons": ["Profil gefunden", "Serie erkannt", "Codec ineffizient (H.265 empfohlen)"],
     "modified_at": 1728381200,
     "total_size": 1548291000,
-    "is_dir": false
-  }]
+    "is_dir": false,
+    "video_filenames": [],
+    "ignored_sample_count": 0,
+    "ignored_samples": []
+  }],
+  "updated_at": 1728381250.123,
+  "codecs_complete": true
 }
 ```
+Query-Parameter & Envelope-Felder:
+- `phase=structure`: Liest nur Dateisystem und übernimmt bereits im persistenten Disk-Cache (`<data_dir>/inbox_codec_cache.json`, keyed nach `(relpath, mtime_ns, size)`) vorhandene Codecs (`codec_checked: true`); unbekannte Dateien erhalten `codec_checked: false` (`codecs_complete: false`), ohne `ffprobe` zu starten. Sind alle Dateien im Disk-Cache vorhanden, kehrt bereits `phase=structure` mit `codecs_complete: true` zurück.
+- `phase=full` (Default): Ermittelt fehlende Codecs via `ffprobe` (`max_workers=4`), speichert `inbox_codec_cache.json` atomar, entfernt verwaiste `relpath`-Einträge nicht mehr vorhandener Dateien und liefert `codec_checked: true` / `codecs_complete: true`.
+- `force=1` (`true`): Umgeht sowohl den In-Memory-Cache als auch vorhandene Disk-Cache-Einträge (`phase=structure&force=1` liefert `codec_checked: false` / `codecs_complete: false`; `phase=full&force=1` misst Codecs frisch per `ffprobe` und überschreibt `inbox_codec_cache.json`).
+- `updated_at` (`number` Unix-Sekunden): Server-Zeitstempel der tatsächlichen Cache-Berechnung.
+- `codecs_complete` (`bool`): `true`, wenn für sämtliche zurückgegebenen Projekte die Codec-Prüfung abgeschlossen ist.
+
 Liefert pro Eintrag zusätzlich:
+- `codec_checked` (`bool`): `true`, wenn der Codec aus dem Disk-Cache oder per `ffprobe` geprüft wurde; `false`, wenn in `phase=structure` noch eine `ffprobe`-Prüfung aussteht.
 - `modified_at` (`int` Unix-Sekunden oder `null`): Größte `st_mtime` aller Videodateien im Projekt.
 - `total_size` (`int` in Bytes): Summe aller Dateigrößen (`st_size`) der Videodateien im Projekt.
 - `is_dir` (`bool`): `true` für Verzeichnisse (auch mit nur 1 Video), `false` für einzelne Videodateien in der Inbox-Root.
+- `ignored_sample_count` (`int`): Anzahl der im Projektordner über `find_sample_video_files` als Sample erkannten und ignorierten Videodateien (`0` bei keinen Samples oder Einzeldateien).
+- `ignored_samples` (`list[str]`): Alphabetisch sortierte kurze Pfadnamen relativ zum Projektordner für ignorierte Sample-Dateien (maximal 5 Einträge, `[]` bei keinen Samples).
 - `single_video_relpath` (`string` oder abwesend): Relativer Pfad zur einzigen Videodatei nach Abzug von Samples bei Einzelvideo-Ordnern (nach 10er-Liste `GROUP_VIDEO_EXTENSIONS`; als Sample gelten Videos mit `sample` im Dateinamen/Pfadsegment oder < 300 MB neben einer Videodatei > 300 MB), z. B. `"ShowS01E01/Show.S01E01.mkv"`.
 - `single_video_query` (`string` oder abwesend): Aus dem inneren Dateinamen extrahierter Serienname (mit Fallback auf `suggested_query` des Ordners, falls kein Episodenmuster im Dateinamen matcht).
 

@@ -880,7 +880,10 @@ test('AK3: Banner "Ignorieren" saves to localStorage and keeps banner visible wi
     assert.ok(ignoreBtn, 'Banner must have ignore button');
     ignoreBtn.click();
 
-    assert.strictEqual(globalThis.localStorage.getItem('smart-inbox-ignore-group-Show'), '{"ignored":true}');
+    assert.strictEqual(
+        globalThis.localStorage.getItem('smart-inbox-ignore-group-Show'),
+        '{"ignored":true,"episodeCount":2,"members":["Show.S01E01.mkv","Show.S01E02.mkv"]}'
+    );
     assert.strictEqual(env.groupBanner.querySelector('.btn-banner-apply-group'), null, 'Ignored group must no longer be an open proposal');
     assert.notStrictEqual(env.groupBanner.style.display, 'none', 'Banner must remain visible with restore zone');
     assert.ok(env.groupBanner.innerHTML.includes('Ausgeblendete Vorschläge (1)'), 'Banner must show restore counter "Ausgeblendete Vorschläge (1)"');

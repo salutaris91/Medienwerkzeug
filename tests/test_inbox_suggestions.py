@@ -241,15 +241,20 @@ class TestInboxSuggestions(unittest.TestCase):
         self.assertEqual(single_sug["single_video_query"], "The.Walking.Dead")
         self.assertEqual(single_sug["video_count"], 1)
 
-        # (b) Folder with 2 videos by 10-ext list does NOT have either field; video_count is 1 (6-ext list)
+        # (b) Folder with 2 videos by unified 10-ext list has video_count == 2 and no single_video_* fields
         self.assertIn("MixedFolder.S01", suggestions)
         mixed_sug = suggestions["MixedFolder.S01"]
         self.assertNotIn("single_video_relpath", mixed_sug)
         self.assertNotIn("single_video_query", mixed_sug)
-        self.assertEqual(mixed_sug["video_count"], 1)
+        self.assertEqual(mixed_sug["video_count"], 2)
 
-        # (c) Folder with 0 videos by 6-ext list does not appear at all
-        self.assertNotIn("FlvOnlyFolder", suggestions)
+        # (c) Folder with 1 .flv video appears with video_count == 1 and single_video_relpath
+        self.assertIn("FlvOnlyFolder", suggestions)
+        flv_sug = suggestions["FlvOnlyFolder"]
+        self.assertEqual(flv_sug["video_count"], 1)
+        self.assertEqual(flv_sug["single_video_relpath"], "FlvOnlyFolder/Video.flv")
+        self.assertEqual(flv_sug["single_video_query"], "FlvOnlyFolder")
+        self.assertEqual(flv_sug["video_filenames"], ["Video.flv"])
 
         # (d) Standalone file does NOT have the additive fields
         self.assertIn("The.Walking.Dead.S11E24.mkv", suggestions)
@@ -566,6 +571,33 @@ class TestInboxSuggestions(unittest.TestCase):
             mock_log.assert_called()
             logged_messages = [call.args[0] for call in mock_log.call_args_list]
             self.assertTrue(any(main_mkv in msg for msg in logged_messages))
+
+    def test_roadmap_90_r1_top_level_project_folder_named_sample_not_treated_as_sample(self):
+        """#90 R1 (E2-AK4): Top-level project folder named 'Sample' (<inbox_root>/Sample/Show.S01E01.mkv) keeps its main video as non-sample."""
+        top_sample_dir = os.path.join(self.inbox_dir, "Sample")
+        os.makedirs(top_sample_dir, exist_ok=True)
+        with open(os.path.join(top_sample_dir, "Show.S01E01.mkv"), "wb") as f:
+            f.truncate(350 * 1024 * 1024)
+
+        nested_dir = os.path.join(self.inbox_dir, "ShowS01E01")
+        os.makedirs(os.path.join(nested_dir, "Sample"), exist_ok=True)
+        with open(os.path.join(nested_dir, "Show.S01E01.mkv"), "wb") as f:
+            f.truncate(350 * 1024 * 1024)
+        with open(os.path.join(nested_dir, "Sample", "clip.mkv"), "wb") as f:
+            f.truncate(350 * 1024 * 1024)
+
+        with patch("gui.core.media.get_video_codec", return_value="hevc"):
+            res = self.client.get("/api/inbox/analyze")
+        self.assertEqual(res.status_code, 200)
+        suggestions = {s["project"]: s for s in res.get_json()["suggestions"]}
+
+        self.assertIn("Sample", suggestions)
+        self.assertEqual(suggestions["Sample"].get("single_video_relpath"), "Sample/Show.S01E01.mkv")
+        self.assertEqual(suggestions["Sample"].get("video_filenames"), ["Show.S01E01.mkv"])
+
+        self.assertIn("ShowS01E01", suggestions)
+        self.assertEqual(suggestions["ShowS01E01"].get("single_video_relpath"), "ShowS01E01/Show.S01E01.mkv")
+        self.assertEqual(suggestions["ShowS01E01"].get("video_filenames"), ["Show.S01E01.mkv"])
 
 
 if __name__ == "__main__":

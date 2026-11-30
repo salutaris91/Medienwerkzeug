@@ -111,7 +111,7 @@ def handle_api_preview_process():
             current_dir = os.path.dirname(current_dir)
         else:
             all_files = sorted(find_files_recursively(current_dir))
-    video_exts = ('.mp4', '.mkv', '.avi', '.webm', '.mov', '.ts', '.m2ts', '.flv', '.3gp', '.wmv')
+    video_exts = GROUP_VIDEO_EXTENSIONS
     sub_exts = ('.srt', '.vtt', '.ass', '.ssa', '.sub', '.idx')
     from gui.core.artwork_validators import get_all_allowed_metadata_names
     good_meta = tuple(get_all_allowed_metadata_names())
@@ -175,6 +175,7 @@ def handle_api_preview_process():
 
         # Collect video files to identify main film and samples
         video_files_in_proj = []
+        rel_inbox_to_local = {}
         for f in all_files:
             ext = os.path.splitext(f)[1].lower()
             if ext in video_exts:
@@ -184,6 +185,8 @@ def handle_api_preview_process():
                 except Exception:
                     sz = 0
                 video_files_in_proj.append((f, sz))
+                rel_inbox_f = os.path.relpath(full_p, inbox_root).replace('\\', '/')
+                rel_inbox_to_local[rel_inbox_f] = f
 
         # Determine main video and samples
         video_files_in_proj.sort(key=lambda x: x[1], reverse=True)
@@ -192,7 +195,12 @@ def handle_api_preview_process():
 
         if video_files_in_proj:
             largest_file, largest_size = video_files_in_proj[0]
-            samples = find_sample_video_files(video_files_in_proj)
+            inbox_rel_candidates = [
+                (os.path.relpath(os.path.join(current_dir, f), inbox_root).replace('\\', '/'), sz)
+                for f, sz in video_files_in_proj
+            ]
+            detected_sample_rels = find_sample_video_files(inbox_rel_candidates)
+            samples = {rel_inbox_to_local[r] for r in detected_sample_rels if r in rel_inbox_to_local}
 
             # Hauptfilm ist die größte Datei, die kein Sample ist
             non_samples = [f for f, sz in video_files_in_proj if f not in samples]
@@ -213,6 +221,9 @@ def handle_api_preview_process():
         for f in all_files:
             basename = os.path.basename(f)
             ext = os.path.splitext(f)[1].lower()
+            rel_f_inbox = os.path.relpath(os.path.join(current_dir, f), inbox_root).replace('\\', '/')
+            rel_f_segs = [seg for seg in rel_f_inbox.lower().split('/') if seg and seg != '.']
+            rel_f_internal_segs = rel_f_segs[1:-1] if len(rel_f_segs) > 2 else []
 
             # Check if this file belongs to a sample
             belongs_to_sample = False
@@ -220,7 +231,7 @@ def handle_api_preview_process():
                 belongs_to_sample = False
             elif f in samples:
                 belongs_to_sample = True
-            elif samples and ("sample" in basename.lower() or "sample" in f.lower().split(os.sep)):
+            elif samples and ("sample" in basename.lower() or "sample" in rel_f_internal_segs):
                 belongs_to_sample = True
             else:
                 # Prüfen, ob die Datei zu einem der Sample-Videos gehört (Name match)

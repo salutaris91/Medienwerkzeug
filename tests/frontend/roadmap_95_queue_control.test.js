@@ -229,7 +229,16 @@ test('AK7.1: isQueueJobActive governs activeProjectsProcessing, badges, executeS
     env.run(`renderQueue(${JSON.stringify(sampleJobs)})`);
 
     const activeProjects = Array.from(env.run('activeProjectsProcessing'));
-    assert.deepEqual(activeProjects.sort(), ['ProjCancelling', 'ProjPaused', 'ProjPausing', 'ProjQueued']);
+    assert.deepEqual(activeProjects.sort(), [
+        'ProjCancelling',
+        'ProjPaused',
+        'ProjPausing',
+        'ProjQueued',
+        'ep1.mkv',
+        'ep2.mkv',
+        'ep3.mkv',
+        'ep4.mkv',
+    ]);
     assert.equal(env.document.getElementById('queue-badge').textContent, '4');
     assert.equal(env.document.getElementById('header-queue-badge').textContent, '4');
 

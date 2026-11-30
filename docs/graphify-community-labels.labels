@@ -17,9 +17,7 @@
     "gui_core_health_py"
   ],
   "System, Project, NAS Health, and Renamer APIs": [],
-  "Frontend Initialization": [
-    "static_app_initviews"
-  ],
+  "Frontend Initialization": [],
   "Architecture Review Notes": [
     "review_md"
   ],

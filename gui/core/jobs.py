@@ -956,6 +956,130 @@ def get_all_jobs():
     return jobs_copy
 
 
+def _collect_claimed_inbox_top_folders_locked(exclude_job_id=None) -> set[str]:
+    """
+    Internal helper: collects all top-level inbox folder names and root file names
+    claimed by any active job (status in ACTIVE_JOB_STATUSES) except exclude_job_id.
+    Caller MUST hold job_queue.mutex and active_jobs_lock.
+    """
+    from gui.core.helpers import job_queue
+
+    claimed: set[str] = set()
+    exclude_id = str(exclude_job_id).strip() if exclude_job_id else None
+
+    def _collect_from_params(params):
+        if not isinstance(params, dict):
+            return
+        proj = params.get("project_name")
+        if isinstance(proj, str) and proj.strip():
+            raw_proj = proj.strip()
+            if raw_proj != "__inbox_recursive__":
+                if os.path.isabs(raw_proj):
+                    base = os.path.basename(raw_proj.rstrip("/\\"))
+                    if base and base not in (".", ".."):
+                        claimed.add(base)
+                else:
+                    norm_proj = os.path.normpath(raw_proj).replace("\\", "/").strip("/")
+                    parts = [p for p in norm_proj.split("/") if p and p not in (".", "..")]
+                    if parts:
+                        claimed.add(parts[0])
+
+        files_list = params.get("files")
+        if isinstance(files_list, (list, tuple, set)):
+            for f_entry in files_list:
+                if isinstance(f_entry, str) and f_entry.strip():
+                    norm_f = os.path.normpath(f_entry.strip()).replace("\\", "/").strip("/")
+                    parts = [p for p in norm_f.split("/") if p and p not in (".", "..")]
+                    if parts:
+                        claimed.add(parts[0])
+
+    seen_ids = set()
+    for j_id, job in active_jobs.items():
+        if not isinstance(job, dict):
+            continue
+        eff_id = str(job.get("id") or job.get("task_id") or j_id)
+        seen_ids.add(eff_id)
+        if exclude_id and eff_id == exclude_id:
+            continue
+        if job.get("status") not in ACTIVE_JOB_STATUSES:
+            continue
+        _collect_from_params(job.get("params"))
+
+    for q_item in job_queue.queue:
+        if not isinstance(q_item, dict):
+            continue
+        eff_id = str(q_item.get("id") or q_item.get("task_id") or "")
+        if eff_id and eff_id in seen_ids:
+            continue
+        if exclude_id and eff_id == exclude_id:
+            continue
+        if q_item.get("status", "queued") not in ACTIVE_JOB_STATUSES:
+            continue
+        _collect_from_params(q_item.get("params"))
+
+    return claimed
+
+
+def _is_job_stopped_or_paused_locked(task_id, bound_ctrl=None) -> bool:
+    """
+    Internal helper: returns True if task_id is in a non-runnable state
+    ('error', 'cancelled', 'cancelling', 'paused', 'pausing') or its cancel/pause
+    control events indicate cancellation/pause.
+    Caller MUST hold active_jobs_lock and _job_controls_lock.
+    """
+    if not task_id:
+        return False
+    job = active_jobs.get(task_id)
+    status = job.get("status") if isinstance(job, dict) else None
+    if status in ("error", "cancelled", "cancelling", "paused", "pausing"):
+        return True
+    cur_ctrl = _job_controls.get(task_id)
+    for ctrl in (bound_ctrl, cur_ctrl):
+        if ctrl is not None:
+            if ctrl.cancel_event.is_set() or not ctrl.resume_event.is_set():
+                return True
+    return False
+
+
+def get_claimed_inbox_top_folders(exclude_job_id=None) -> set[str]:
+    """
+    Collects all top-level inbox folder names and root file names claimed by any
+    active job (status in ACTIVE_JOB_STATUSES) except exclude_job_id.
+    Strictly preserves the lock hierarchy: job_queue.mutex -> active_jobs_lock.
+    """
+    from gui.core.helpers import job_queue
+
+    with job_queue.mutex:
+        with active_jobs_lock:
+            return _collect_claimed_inbox_top_folders_locked(exclude_job_id=exclude_job_id)
+
+
+def run_quarantine_if_unclaimed_and_active(task_id, top_folder, quarantine_fn):
+    """
+    Atomically verifies that task_id is neither cancelled/paused/errored nor is
+    top_folder claimed by another active job, and executes quarantine_fn() while
+    holding job_queue.mutex -> active_jobs_lock -> _job_controls_lock.
+    Returns ('trashed' | 'claimed' | 'stopped', result_or_None).
+    """
+    from gui.core.helpers import job_queue
+
+    eff_id = resolve_job_id(task_id)
+    bound = get_bound_job_control(eff_id) if eff_id else None
+    folder_key = top_folder.lower() if isinstance(top_folder, str) else ""
+
+    with job_queue.mutex:
+        with active_jobs_lock:
+            with _job_controls_lock:
+                if _is_job_stopped_or_paused_locked(eff_id, bound_ctrl=bound):
+                    return "stopped", None
+                claimed_now = _collect_claimed_inbox_top_folders_locked(exclude_job_id=eff_id)
+                claimed_lower = {c.lower() for c in claimed_now if isinstance(c, str)}
+                if folder_key and folder_key in claimed_lower:
+                    return "claimed", None
+                res = quarantine_fn()
+                return "trashed", res
+
+
 def clear_finished_jobs():
     """Removes only terminal jobs ('done', 'error', 'cancelled'); leaves active/queued jobs intact."""
     global active_jobs

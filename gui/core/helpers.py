@@ -800,10 +800,19 @@ GROUP_EXCLUDED_COMPANION_EXTENSIONS = ('.nfo', '.sfv')
 SAMPLE_SIZE_THRESHOLD_BYTES = 300 * 1024 * 1024
 
 
-def find_sample_video_files(video_files_with_sizes: list) -> set:
+def find_sample_video_files(
+    video_files_with_sizes: list, *, relative_to_project: bool = False
+) -> set:
     """
     Identifies sample video files from a list of (path, size_in_bytes) tuples.
-    Criterion 1: 'sample' in the filename or as a path segment (case-insensitive).
+    By default (relative_to_project=False), paths are treated as inbox-relative
+    (or absolute paths resolved relative to inbox_root), so norm_segments[0] is
+    the top-level project folder (or the filename for loose root files) and only
+    inner subdirectory segments norm_segments[1:-1] inside the project folder
+    count for directory-based sample matching (#90 R1).
+    When relative_to_project=True, paths are already relative to a specific
+    project folder and norm_segments[:-1] are checked.
+    Criterion 1: 'sample' in the filename or as an internal subdirectory segment.
     Criterion 2: File size < 300 MB while at least one video file is > 300 MB.
     Does NOT include the movie-only rule ('all videos except the main movie are samples').
     Returns a set of paths from the input that match either sample criterion.
@@ -811,13 +820,39 @@ def find_sample_video_files(video_files_with_sizes: list) -> set:
     if not video_files_with_sizes:
         return set()
 
+    inbox_real = None
+    try:
+        inbox_cfg = load_settings().get("inbox_dir") or ""
+        if inbox_cfg and os.path.exists(inbox_cfg):
+            inbox_real = os.path.realpath(inbox_cfg)
+    except Exception:
+        inbox_real = None
+
     largest_size = max((sz for _, sz in video_files_with_sizes), default=0)
     samples = set()
 
     for file_path, file_size in video_files_with_sizes:
         basename_lower = os.path.basename(file_path).lower()
-        path_segments = file_path.replace('\\', '/').lower().split('/')
-        if "sample" in basename_lower or "sample" in path_segments:
+        rel_candidate = file_path
+        if os.path.isabs(file_path) and inbox_real:
+            try:
+                fp_real = os.path.realpath(file_path)
+                if os.path.commonpath([fp_real, inbox_real]) == inbox_real and fp_real != inbox_real:
+                    rel_candidate = os.path.relpath(fp_real, inbox_real)
+            except (ValueError, OSError):
+                rel_candidate = file_path
+
+        norm_segments = [
+            seg for seg in rel_candidate.replace('\\', '/').lower().split('/')
+            if seg and seg != '.'
+        ]
+        if relative_to_project:
+            internal_dir_segments = norm_segments[:-1]
+        else:
+            # Top-level project folder is norm_segments[0] (when len >= 2); filename is norm_segments[-1].
+            # Only inner directory segments inside the project folder count (#90 R1).
+            internal_dir_segments = norm_segments[1:-1]
+        if "sample" in basename_lower or "sample" in internal_dir_segments:
             samples.add(file_path)
         elif file_size < SAMPLE_SIZE_THRESHOLD_BYTES and largest_size > SAMPLE_SIZE_THRESHOLD_BYTES:
             samples.add(file_path)
