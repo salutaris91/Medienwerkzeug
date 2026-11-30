@@ -64,3 +64,18 @@ Byte-genau identisch mit dem Markdown-Codeblock in `/Users/alex/Documents/Medien
 
 ABNAHME: JA
 VERDICT: APPROVE
+
+
+---
+
+## 6. Post-Gate-Delta-Review `E3b` (`225beeb..cc42437`, Handtest-Nachzug `1a`)
+
+- **Geprüfter Delta-Bereich:** `db77b80`, `aa0bf77`, `cc42437` (`feat(inbox): remove sidebar inbox block (1a) and preserve checkbox locks on queue polls`).
+- **Beide früheren `[wichtig]`-Befunde (#1 und #2 oben) behoben:**
+  - **Zu #1:** `updateProjectProcessingStatus()` ruft am Ende `syncExclusiveCheckboxLocks()` auf (`gui/static/app.js:2722`), wobei `isInboxProjectProcessing(match || proj, ...)` auch laufende `files[]`-Gruppen-Jobs schützt (`tests/frontend/inbox_comfort_e3.test.js:471–564` + Browser-Probe E3b über `4959 ms` / 3 Queue-Polls grün).
+  - **Zu #2:** Durch die komplette Entfernung von `#section-project-folders` (`1a`, Alex: `"einverstanden mnit deiner empfehlung"`) entfällt der veraltete Sidebar-Einstieg `Unsortierte Einzeldateien` vollständig; weiterführende Inline-Ordner-/Drag-&-Drop-Ideen sind in `ROADMAP.md` unter `#71` festgehalten.
+- **Kosmetische Restnotizen (nicht blockierend, für `#71` vorgemerkt):** Defensive Alt-Referenzen in `setupCollapsibleSections()` / `updateSidebarProcessingStates()` sowie das für `#71` wiederverwendbare `mergeProjects()` in `gui/static/app.js`; optionale Parameter-Durchreichung in `syncExclusiveCheckboxLocks()`.
+- **Verifikation:** `backdoor_scan.py` Exit `0`, isolierte Container-Suite (`496` Backend-Unittests + `314/314` Frontend-Tests) Exit `0`, Browser-Probe `E3b` (`127.0.0.1:15814`) **GRÜN** (`0` Console-Errors).
+
+ABNAHME: JA
+VERDICT: APPROVE
