@@ -126,14 +126,13 @@ test('E1-AK3(a) & E1-AK4: index.html skeleton, freshness, refresh button, CSS va
 });
 
 test('E1-AK3(b): updateHomepageData starts inbox fetch in parallel and skips phase=full when codecs_complete===true', async () => {
-    let resolveStats, resolveSubs;
-    const statsP = new Promise((r) => { resolveStats = r; }), subsP = new Promise((r) => { resolveSubs = r; });
+    let resolveStats;
+    const statsP = new Promise((r) => { resolveStats = r; });
     const nowSec = Math.floor(Date.now() / 1000) - 7;
 
     const env = createInboxLoadingEnv({
         onFetch: async (url) => {
             if (url === '/api/stats') return statsP;
-            if (url === '/api/youtube/subscriptions') return subsP;
             if (url === '/api/inbox/analyze?phase=structure') {
                 return jsonRes({
                     suggestions: [{ project: 'CachedMovie.2024.mkv', media_type: 'movie', video_count: 1, codec_checked: true, reasons: ['Film erkannt'] }],
@@ -153,7 +152,6 @@ test('E1-AK3(b): updateHomepageData starts inbox fetch in parallel and skips pha
     assert.match(env.freshness.textContent, /^Aktualisiert vor \d+ s$/);
 
     resolveStats(jsonRes({}));
-    resolveSubs(jsonRes({ subscriptions: [] }));
     await homepageP;
     assert.deepEqual(env.fetchCalls.map((c) => c.url).filter((u) => u.startsWith('/api/inbox/analyze')), ['/api/inbox/analyze?phase=structure']);
 });

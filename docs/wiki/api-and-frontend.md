@@ -15,7 +15,6 @@ ausgewählte Projekte, Profile und Verarbeitungsoptionen im Browser.
 | `nas_api` | `gui/api/nas_api.py` | NAS-Inhalte, Health-Scan und Duplikate |
 | `search_api` | `gui/api/search_api.py` | Metadaten, Episoden-Matching und Schätzungen |
 | `queue_api` | `gui/api/queue_api.py` | Vorschau, Job-Queue und Wiederholungen |
-| `youtube_api` | `gui/api/youtube_api.py` | Downloads, Merge und Abonnements |
 | `nas_renamer_api` | `gui/api/nas_renamer_api.py` | Vorschau, Ausführung und Rollback von NAS-Umbenennungen |
 
 Die vollständige Liste der Endpunkte und Payloads steht in

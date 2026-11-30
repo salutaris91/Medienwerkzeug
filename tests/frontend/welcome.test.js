@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { fetchStats, fetchYoutubeSubscriptions, fetchSmartInboxSuggestions } from '../../gui/static/js/welcome.js';
+import { fetchStats, fetchSmartInboxSuggestions } from '../../gui/static/js/welcome.js';
 
 // Helper to back up and restore global fetch
 const originalFetch = globalThis.fetch;
@@ -51,42 +51,6 @@ test('fetchStats - network error', async () => {
     try {
         await assert.rejects(
             async () => { await fetchStats(); },
-            /TypeError: fetch failed/
-        );
-    } finally {
-        restoreFetch();
-    }
-});
-
-test('fetchYoutubeSubscriptions - success', async () => {
-    const mockData = { subscriptions: [{ name: "Test Channel" }] };
-    mockFetch(mockData, true, 200);
-
-    try {
-        const result = await fetchYoutubeSubscriptions();
-        assert.deepStrictEqual(result, mockData);
-    } finally {
-        restoreFetch();
-    }
-});
-
-test('fetchYoutubeSubscriptions - non-ok status', async () => {
-    mockFetch(null, false, 404);
-
-    try {
-        const result = await fetchYoutubeSubscriptions();
-        assert.strictEqual(result, null);
-    } finally {
-        restoreFetch();
-    }
-});
-
-test('fetchYoutubeSubscriptions - network error', async () => {
-    mockFetch(null, false, 500, true);
-
-    try {
-        await assert.rejects(
-            async () => { await fetchYoutubeSubscriptions(); },
             /TypeError: fetch failed/
         );
     } finally {

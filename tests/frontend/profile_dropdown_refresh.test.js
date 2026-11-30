@@ -137,7 +137,6 @@ async function setupTestEnvironment() {
     globalThis.osBasename = (s) => s;
     globalThis.formatFskLabel = (s) => s;
     globalThis.fetchStats = () => {};
-    globalThis.fetchYoutubeSubscriptions = () => {};
     globalThis.fetchSmartInboxSuggestions = () => {};
     globalThis.loadConversionRecommendations = () => {};
     globalThis.triggerQualityHintUpdates = () => {};

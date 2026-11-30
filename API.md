@@ -16,7 +16,6 @@ Modul unter `gui/api/`:
 | `nas_api` | `gui/api/nas_api.py` | NAS-Serien/-Staffeln, Duplikate, Health-Scan |
 | `search_api` | `gui/api/search_api.py` | Metadaten-Suche, Episoden-Matching, Schätzung |
 | `queue_api` | `gui/api/queue_api.py` | Job-Queue, Verarbeitung |
-| `youtube_api` | `gui/api/youtube_api.py` | Optionale Online-Medien-Verarbeitung, Schnitt, Freigabelisten |
 | `nas_renamer_api` | `gui/api/nas_renamer_api.py` | NAS-Renaming mit Vorschau, Ausführung und Rollback |
 
 Server-Start und Browser-Öffnung laufen über `gui/main.py`. Lokal läuft die App
@@ -81,7 +80,7 @@ Empfohlene Encoding-Einstellungen pro Content-Typ, aus der Konvertierungs-Histor
 Einzel-Profil laden/speichern bzw. alle lokalen Profile auflisten.
 
 ### `GET|POST /api/check-dependencies`
-Prüft Verfügbarkeit/Versionen externer Tools (`ffmpeg`, `yt-dlp`, `rclone`).
+Prüft Verfügbarkeit/Versionen externer Tools (`ffmpeg`, `rclone`).
 
 ### `POST /api/system-open-folder`
 Öffnet einen Ordner im macOS-Finder. Payload (JSON): `path` (absoluter Pfad) oder `category_id` (und optional `folder_name`).
@@ -260,7 +259,7 @@ registrierte Hinweisarten aus `health_issue_registry.py`); jedes Issue trägt
 ## search_api — Metadaten
 
 ### `GET|POST /api/search?type=<movie|tv>&q=<Begriff>`
-Sucht Filme/Serien (TMDB/TVDB/TVmaze).
+Sucht Filme/Serien (TMDB/TVDB/TVmaze/Mediathek).
 
 ### `GET|POST /api/artwork/candidates`
 Liefert sortierte TMDb-Bildkandidaten (`posters`, `backdrops`, `logos`, Sprachreihenfolge `de` → sprachneutral → `en`) für Schritt 3 des Film-Assistenten. Akzeptiert `tmdb_id` (direkte numerische TMDb-ID) oder `query` (+ optional `year`) für die automatische TMDb-Titelsuche bei OFDb-/Manuell-Importen. Antwortet mit `tmdb_id`, `matched_title`, `matches` (`[{id, name}]`) sowie je Rolle Original-URL (`url`), Thumbnail-URL (`thumb_url`, `w185`/`w300`), Sprache (`lang`) und Abmessungen (`width`, `height`).
@@ -314,25 +313,3 @@ Für `media_type` `'movie'` steuert das optionale Objekt `artwork_overrides` (`p
 - `POST /api/queue/cancel` (`/api/queue-cancel`): Payload `{"task_id": "<id>"}`. Bricht einen wartenden, pausierten oder laufenden Job ab (aktive Subprozess-Gruppen erhalten `SIGTERM` und nach `1.5 s` `SIGKILL`; unvollständige Zieldateien werden vorbestandssicher bereinigt). Antwort: `200 {"status": "success", "job_status": "cancelled"|"cancelling"}` (`400` bei fehlender `task_id` oder bereits terminalem Status `done`/`error`/`cancelled`, `404` bei unbekannter ID).
 - `POST /api/queue/retry` (`/api/queue-retry`): Payload `{"task_id": "<id>"}`. Reiht einen Job im Status `error`, `cancelled` oder `done` erneut ein und behält bereits erledigte (`done`) oder übersprungene (`skipped`) Pipeline-Schritte bei; nicht wiederholbare Spezialtypen (`normalize`, `unknown`) werden mit HTTP `400` abgelehnt.
 - `POST /api/queue/clear` (`/api/queue-clear`): Entfernt ausschließlich abgeschlossene Endzustände (`done`, `error`, `cancelled`) aus der Liste; laufende, wartende und pausierte Jobs bleiben erhalten.
-
----
-
-## youtube_api — optionale Online-Medien
-
-Diese Endpunkte sind fuer berechtigte Inhalte gedacht. Nutzer muessen selbst
-sicherstellen, dass sie Rechte und Plattformbedingungen einhalten.
-
-### `POST /api/yt/fetch`
-Ruft Metadaten und verfügbare Videoauflösungen/-formate eines YouTube-Links oder einer Mediatheks-URL ab. Payload (JSON): `{"url": "<video-url>"}`.
-
-### `GET|POST /api/yt/segments` · `POST /api/yt/cut-done` · `POST /api/yt/finalize`
-Segmente ermitteln/schneiden (GET/POST), Schnitt abschließen (POST) oder Finalisieren des Download-Jobs (POST).
-
-### `POST /api/youtube/merge` · `GET|POST /api/youtube/search-parts`
-Teile zusammenführen (POST), mehrteilige Videos suchen (GET/POST).
-
-### `GET|POST /api/youtube/subscriptions`
-Abonnements lesen (GET) oder speichern (POST).
-
-### `POST /api/youtube/subscriptions/approve` · `/ignore` · `/check`
-Pending-Video freigeben (reiht den Verarbeitungslauf ein), ignorieren, alle beobachteten Quellen prüfen.

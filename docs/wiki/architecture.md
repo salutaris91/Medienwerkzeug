@@ -13,7 +13,7 @@ flowchart TD
     API --> Worker["Hintergrund-Worker: gui/workers/"]
     Worker --> Core
     Core --> FS["Dateisystem, NAS und Cloud"]
-    Core --> Metadata["TMDB, TVDB und TVmaze"]
+    Core --> Metadata["TMDB, TVDB, TVmaze und Mediathek"]
 ```
 
 ## Verzeichnisse
@@ -29,7 +29,7 @@ flowchart TD
 
 ## Startablauf
 
-`gui/main.py` registriert sieben Blueprints: `system_api`, `youtube_api`,
+`gui/main.py` registriert sechs Blueprints: `system_api`,
 `nas_api`, `project_api`, `search_api`, `queue_api` und `nas_renamer_api`.
 Beim Start werden Inbox und Outbox angelegt, der `job_queue_worker()` gestartet
 und ein Thread zur Größenüberwachung der Arbeitsordner eingerichtet.

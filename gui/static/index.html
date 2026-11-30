@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=130">
+    <link rel="stylesheet" href="style.css?v=131">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -320,14 +320,6 @@
             <div class="sidebar-section inline-style-7" >
                 <h2>System</h2>
                 <div class="nav-list mt-10" >
-                    <button class="project-item" id="nav-youtube-downloader" aria-label="Video-Downloader öffnen">
-                        <span class="project-item-name">
-                            <span class="nav-icon" aria-hidden="true">
-                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg>
-                            </span>
-                            <span class="nav-label">Video-Downloader</span>
-                        </span>
-                    </button>
                     <button class="project-item" id="nav-tools-dashboard" aria-label="Werkzeuge öffnen">
                         <span class="project-item-name">
                             <span class="nav-icon" aria-hidden="true">
@@ -392,19 +384,6 @@
                             <h4 style="margin: 0 0 4px 0; color: #ef4444;">Speicherplatz-Warnung</h4>
                             <p id="folder-size-warning-text" style="margin: 0; font-size: 0.9em; color: #fca5a5;"></p>
                         </div>
-                    </div>
-                </div>
-
-                <!-- Hero Section -->
-                <div class="homepage-hero" style="margin-bottom: 24px;">
-                    <h2 class="hero-title">Willkommen in deinem Medienwerkzeug</h2>
-                    <p class="hero-desc">Verwalte deine Projektordner, optimiere deine Mediendateien und behalte die Speicherbelegung im Blick.</p>
-
-                    <!-- Optional online media input -->
-                    <div class="hero-action-box">
-                        <input type="text" id="hero-yt-url" aria-label="Link für Video-Downloader eingeben" placeholder="Optionalen Medien-Link eingeben...">
-                        <button class="btn btn-accent" id="btn-hero-yt-go" style="white-space: nowrap;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg> Vorschau generieren</button>
-                        <button class="btn btn-primary fw-600" id="btn-hero-yt-abos" style="white-space: nowrap;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-tv" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><rect width="20" height="15" x="2" y="3" rx="2"/><path d="M12 18v4"/><path d="m8 21 8-3"/></svg> Quellen verwalten</button>
                     </div>
                 </div>
 
@@ -480,17 +459,6 @@
                             <span id="queue-compact-status-text" style="font-size: 0.85em; color: var(--text-main);">Verarbeitung läuft...</span>
                         </div>
                         <button class="btn btn-secondary btn-xs" id="btn-queue-compact-open">Warteschlange anzeigen</button>
-                    </div>
-                </div>
-
-                <!-- BEREINIGTE YOUTUBE ABONNEMENTS (Fakultativ, falls aktiv) -->
-                <div class="card hidden" id="card-hero-abos" style="margin-bottom: 24px;">
-                    <div class="card-hero-header">
-                        <span class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-tv"><rect width="20" height="15" x="2" y="3" rx="2"/><path d="M12 18v4"/><path d="m8 21 8-3"/></svg></span>
-                        <h3 style="margin:0;">YouTube-Abonnements</h3>
-                    </div>
-                    <div id="hero-abos-summary" class="mt-15" style="font-size: 0.9em; color: var(--text-muted);">
-                        Lade Abonnements...
                     </div>
                 </div>
 
@@ -1406,8 +1374,8 @@
 
 
                         <div class="form-group inline-style-117" >
-                            <span class="form-label-style">Eigene lokale Zielordner (Video-Downloader):</span>
-                            <p class="inline-style-118">Diese Ordner erscheinen als Ziel in der Video-Downloader-Ansicht unter „In lokalen Ordner speichern". Der Input- und Output-Ordner sind automatisch verfügbar.</p>
+                            <span class="form-label-style">Zusätzliche lokale Ordner (Ordner-Browser):</span>
+                            <p class="inline-style-118">Diese Ordner stehen im Ordner-Browser als zusätzliche lokale Wurzelpfade zur Verfügung.</p>
                             <div id="settings-local-folders-container" class="inline-style-119">
                                 <!-- Dynamically populated -->
                             </div>
@@ -1923,246 +1891,6 @@
                 </div>
             </div>
 
-            <!-- STATE: YOUTUBE -->
-            <div id="view-youtube" class="view-panel hidden">
-                <div class="card" id="yt-input-card">
-                    <h2>Video-Downloader</h2>
-                    <p class="section-desc">Berechtigte YouTube- oder Mediathek-Inhalte verarbeiten, schneiden und automatisch taggen.</p>
-
-                    <div class="form-group inline-style-47" >
-                        <label for="yt-url">Video- oder Playlist-URL:</label>
-                        <div class="search-input-group inline-style-22" >
-                            <input type="text" id="yt-url" placeholder="https://www.youtube.com/watch?v=..." class="inline-style-30">
-                            <button class="btn btn-accent" id="btn-analyse-yt-link" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Link analysieren</button>
-                        </div>
-                    </div>
-                    <div id="yt-loading-indicator" class="hidden inline-style-148" >
-                        <div class="loading-spinner"></div>
-                        <p class="inline-style-149">Video-Informationen werden geladen...</p>
-                    </div>
-                </div>
-
-                <div class="grid-2col hidden inline-style-150" id="yt-details-panel" >
-                    <!-- Left: Metadata -->
-                    <div class="card">
-                        <h3>Video Info</h3>
-                        <div id="yt-video-info-preview"></div>
-                        <hr class="inline-style-151">
-
-                        <div id="yt-tagging-section">
-                            <h3>Tagging Modus</h3>
-                            <div class="form-group">
-                                <label for="yt-meta-mode">Typ:</label>
-                                <select id="yt-meta-mode" class="form-select inline-style-40" >
-                                    <option value="youtube">Allgemein (YouTube)</option>
-                                    <option value="movie">Film (TMDb)</option>
-                                    <option value="tv">Serie (TMDb/TVDb)</option>
-                                </select>
-                            </div>
-
-                            <!-- Movie Search -->
-                            <div id="yt-movie-search-section" class="hidden inline-style-29" >
-                                <div class="search-input-group inline-style-22" >
-                                    <input type="text" id="yt-movie-search-query" placeholder="Filmname..." class="inline-style-30">
-                                    <button class="btn btn-primary btn-sm" id="btn-search-yt-movie">Suchen</button>
-                                </div>
-                                <div id="yt-movie-search-results" class="inline-style-152"></div>
-                                <div class="selected-show-card hidden" id="yt-selected-movie-card">
-                                    <h4 id="yt-selected-movie-title">Ausgewählter Film</h4>
-                                    <p class="text-muted" id="yt-selected-movie-info"></p>
-                                </div>
-                            </div>
-
-                            <!-- Series Search -->
-                            <div id="yt-series-search-section" class="hidden inline-style-29" >
-                                <div class="search-input-group inline-style-22" >
-                                    <input type="text" id="yt-series-search-query" placeholder="Serienname..." class="inline-style-30">
-                                    <button class="btn btn-primary btn-sm" id="btn-search-yt-series">Suchen</button>
-                                </div>
-                                <div id="yt-series-search-results" class="inline-style-152"></div>
-                                <div class="selected-show-card hidden" id="yt-selected-series-card">
-                                    <h4 id="yt-selected-series-title">Ausgewählte Serie</h4>
-                                    <p class="text-muted" id="yt-selected-series-info"></p>
-                                    <div id="yt-selected-series-nas-seasons-info" class="inline-style-56"></div>
-                                    <div class="form-group inline-style-152" >
-                                        <label for="yt-series-season">Staffel:</label>
-                                        <input type="number" id="yt-series-season" min="1" value="1" class="inline-style-153">
-                                    </div>
-                                    <div class="form-group inline-style-154" >
-                                        <div class="inline-style-51">
-                                            <label for="yt-series-nas-folder-override" class="inline-style-52">Serienname / Ordnername auf NAS (anpassbar):</label>
-                                            <button class="btn btn-secondary btn-xs inline-style-54" id="btn-load-yt-nas-series" type="button"  aria-label="NAS laden">NAS laden</button>
-                                        </div>
-                                        <input type="text" id="yt-series-nas-folder-override" placeholder="Automatisch (z.B. Sendung mit der Maus)" class="inline-style-55" autocomplete="off">
-                                        <div id="yt-series-nas-folder-dropdown" class="autocomplete-dropdown hidden"></div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Merge Mode Section -->
-                        <div id="yt-merge-details-section" class="hidden">
-                            <h3 class="inline-style-32" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-link" style="height: 16px; width: 16px; color: var(--accent);"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Zusammenzufügende Videos</h3>
-                            <div id="yt-merge-details-list" class="inline-style-155"></div>
-                            <div class="form-group">
-                                <label for="yt-merge-details-title">Name für die fertige Datei (ohne Endung):</label>
-                                <input type="text" id="yt-merge-details-title" class="inline-style-40" placeholder="z.B. Die große Doku">
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Right: Options -->
-                    <div class="card">
-                        <h3>Verarbeitungsoptionen</h3>
-                        <div class="form-group">
-                            <label for="yt-format-select">Qualität:</label>
-                            <select id="yt-format-select" class="form-select inline-style-40" ></select>
-                        </div>
-                        <div class="form-group">
-                            <span class="form-label-style">Untertitel laden:</span>
-                            <div id="yt-subtitles-container" class="subs-checkboxes-list"></div>
-                        </div>
-
-                        <div id="yt-trim-section">
-                            <h3 class="inline-style-47">Videoschnitt</h3>
-                            <div class="options-grid inline-style-156" >
-                                <label class="checkbox-container" for="yt-split-chapters">
-                                    <input type="checkbox" id="yt-split-chapters">
-                                    <span class="checkmark"></span> Kapitel aufteilen
-                                </label>
-                                <label class="checkbox-container" id="yt-open-losslesscut-container" for="yt-open-losslesscut">
-                                    <input type="checkbox" id="yt-open-losslesscut" checked>
-                                    <span class="checkmark"></span> In LosslessCut öffnen
-                                </label>
-                            </div>
-                            <div class="form-group custom-trim-fields hidden mt-15" id="yt-custom-trim-panel" >
-                                <span class="form-label-style">Manueller Ausschnitt:</span>
-                                <div class="inline-style-64">
-                                    <input type="text" id="yt-trim-start" placeholder="00:00:00" class="inline-style-157" aria-label="Ausschnitt Startzeit">
-                                    <input type="text" id="yt-trim-end" placeholder="00:10:00" class="inline-style-157" aria-label="Ausschnitt Endzeit">
-                                </div>
-                            </div>
-                        </div>
-
-                        <h3 class="inline-style-158">Ziel & Transfer</h3>
-                        <div class="options-grid inline-style-156" >
-                            <label class="checkbox-container" for="yt-option-copy-nas">
-                                <input type="checkbox" id="yt-option-copy-nas" checked>
-                                <span class="checkmark"></span> Auf NAS kopieren
-                            </label>
-                            <label class="checkbox-container" for="yt-option-copy-pcloud">
-                                <input type="checkbox" id="yt-option-copy-pcloud">
-                                <span class="checkmark"></span> Auch in <span class="cloud-target-name">Cloud</span> sichern
-                            </label>
-                            <label class="checkbox-container" for="yt-option-copy-local">
-                                <input type="checkbox" id="yt-option-copy-local">
-                                <span class="checkmark"></span> In lokalen Ordner speichern
-                            </label>
-                            <div class="form-group" id="yt-nas-destination-container">
-                                <label for="yt-nas-destination">Zielordner (<span class="nas-target-name">NAS</span>):</label>
-                                <select id="yt-nas-destination" class="form-select inline-style-40" >
-                                    <option value="">(Wähle Zielordner)</option>
-                                </select>
-                            </div>
-                            <div class="form-group mt-5" id="yt-pcloud-destination-container" >
-                                <label for="yt-pcloud-destination">Zielordner (<span class="cloud-target-name">pCloud</span>):</label>
-                                <select id="yt-pcloud-destination" class="form-select inline-style-40" >
-                                </select>
-                            </div>
-                            <div class="form-group hidden mt-5" id="yt-local-destination-container" >
-                                <label for="yt-local-destination">Zielordner (Lokal):</label>
-                                <select id="yt-local-destination" class="form-select inline-style-40" ></select>
-                            </div>
-                        </div>
-
-                        <div class="inline-style-159">
-                            <button class="btn btn-secondary inline-style-30" id="btn-yt-reset" >Abbrechen</button>
-                            <button class="btn btn-accent inline-style-160" id="btn-execute-yt-pipeline" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" style="height: 14px; width: 14px;"><polygon points="6 3 20 12 6 21 6 3"/></svg>Starten</button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-             <!-- Wait Gate: LosslessCut -->
-            <div class="modal-overlay hidden" id="yt-losslesscut-modal">
-                <div class="modal-card">
-                    <div class="inline-style-161"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-film" style="color: var(--accent);"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><line x1="9" x2="9" y1="3" y2="21"/><line x1="15" x2="15" y1="3" y2="21"/><line x1="3" x2="9" y1="9" y2="9"/><line x1="15" x2="21" y1="9" y2="9"/><line x1="3" x2="9" y1="15" y2="15"/><line x1="15" x2="21" y1="15" y2="15"/></svg></div>
-                    <h2>Schnitt in LosslessCut aktiv</h2>
-                    <p>Führe die Schnitte in LosslessCut aus und exportiere sie.</p>
-                    <button class="btn btn-accent btn-lg inline-style-150" id="btn-yt-cut-done" >Schnitt abgeschlossen</button>
-                </div>
-            </div>
-
-            <!-- Wait Gate: Segment Mapping -->
-            <div class="modal-overlay hidden" id="yt-mapping-modal">
-                <div class="modal-card inline-style-162" >
-                    <div class="inline-style-161"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-tv" style="color: var(--accent);"><rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg></div>
-                    <h2>Kapitel zu Episoden zuweisen</h2>
-                    <div id="yt-mapping-list" class="inline-style-163"></div>
-                    <button class="btn btn-accent btn-lg" id="btn-yt-finalize-mapping">Zuweisung abschließen</button>
-                </div>
-            </div>
-
-            <!-- YouTube Part Merge Modal -->
-            <div class="modal-overlay hidden" id="yt-merge-modal">
-                <div class="modal-card inline-style-164" >
-                    <div class="inline-style-165">
-                        <h2 class="inline-style-166"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-link" style="display:inline-block; vertical-align:middle; margin-right: 6px;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Mehrteiliges Video zusammenfügen</h2>
-                        <button id="btn-close-yt-merge" class="inline-style-167">&times;</button>
-                    </div>
-                    <p class="inline-style-168">
-                        Wähle die berechtigten Teile aus, die du verarbeiten und zusammenfügen möchtest. Du kannst die Reihenfolge anpassen. Die Videos werden verlustfrei über den FFmpeg <code>concat</code>-Demuxer verschmolzen.
-                    </p>
-
-                    <div class="inline-style-169">
-                        <strong>Suchbegriff für YouTube:</strong> <span id="yt-merge-query" class="inline-style-170"></span>
-                    </div>
-
-                    <div class="inline-style-171">Videos in Merge-Reihenfolge:</div>
-                    <div id="yt-merge-list" class="inline-style-172">
-                        <!-- Dynamisch befüllt -->
-                    </div>
-
-                    <div class="mb-20">
-                        <label class="inline-style-173">Name für die fertige Datei (ohne Endung):</label>
-                        <input type="text" id="yt-merge-title" class="inline-style-40" placeholder="z.B. Die große Doku">
-                    </div>
-
-                    <div class="inline-style-174">Ziel & Transfer:</div>
-                    <div class="options-grid inline-style-175" >
-                        <label class="checkbox-container" for="yt-merge-option-copy-nas">
-                            <input type="checkbox" id="yt-merge-option-copy-nas" checked>
-                            <span class="checkmark"></span> Auf NAS kopieren
-                        </label>
-                        <label class="checkbox-container" for="yt-merge-option-copy-pcloud">
-                            <input type="checkbox" id="yt-merge-option-copy-pcloud">
-                            <span class="checkmark"></span> Auch in <span class="cloud-target-name">pCloud</span> sichern
-                        </label>
-                        <label class="checkbox-container" for="yt-merge-option-copy-local">
-                            <input type="checkbox" id="yt-merge-option-copy-local">
-                            <span class="checkmark"></span> In lokalen Ordner speichern
-                        </label>
-                        <div class="form-group" id="yt-merge-nas-destination-container">
-                            <label for="yt-merge-nas-destination">Zielordner (<span class="nas-target-name">NAS</span>):</label>
-                            <select id="yt-merge-nas-destination" class="form-select inline-style-40" ></select>
-                        </div>
-                        <div class="form-group hidden mt-5" id="yt-merge-pcloud-destination-container" >
-                            <label for="yt-merge-pcloud-destination">Zielordner (<span class="cloud-target-name">pCloud</span>):</label>
-                            <select id="yt-merge-pcloud-destination" class="form-select inline-style-40" ></select>
-                        </div>
-                        <div class="form-group hidden mt-5" id="yt-merge-local-destination-container" >
-                            <label for="yt-merge-local-destination">Zielordner (Lokal):</label>
-                            <select id="yt-merge-local-destination" class="form-select inline-style-40" ></select>
-                        </div>
-                    </div>
-
-                    <div class="inline-style-176">
-                        <button class="btn btn-secondary" id="btn-cancel-yt-merge">Abbrechen</button>
-                        <button class="btn btn-accent" id="btn-start-yt-merge">Teile zusammenfügen & laden</button>
-                    </div>
-                </div>
-            </div>
-
             <!-- Duplicate Compare & Upgrade Modal -->
             <div class="modal-overlay hidden" id="duplicate-compare-modal">
                 <div class="modal-card inline-style-177" >
@@ -2344,112 +2072,6 @@
                 </div>
             </div>
 
-            <!-- STATE: YOUTUBE ABOS -->
-            <div id="view-youtube-abos" class="view-panel hidden">
-                <div class="card inline-style-60" >
-                    <div class="inline-style-61"><svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-tv" style="color: var(--accent);"><rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg></div>
-                    <div class="inline-style-193">
-                        <div>
-                            <h2 class="inline-style-194">YouTube Quellen & Freigaben</h2>
-                            <p class="section-desc inline-style-195" >Kanäle oder Playlists beobachten und neue berechtigte Videos in einer Freigabeliste sammeln oder gezielt verarbeiten.</p>
-                        </div>
-                        <button class="btn btn-accent" id="btn-check-all-abos"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> Alle Quellen prüfen</button>
-                    </div>
-
-                    <!-- Add subscription form -->
-                    <div class="inline-style-196">
-                        <h3 class="inline-style-197">Abonnement hinzufügen</h3>
-                        <div class="inline-style-198">
-                            <div>
-                                <label class="inline-style-173">Name / Titel:</label>
-                                <input type="text" id="abo-name" placeholder="z.B. ARD Dokus" class="inline-style-40">
-                            </div>
-                            <div>
-                                <label class="inline-style-173">YouTube Kanal / Playlist / Suchbegriff:</label>
-                                <input type="text" id="abo-url" placeholder="https://www.youtube.com/ oder Suchbegriff" class="inline-style-40">
-                            </div>
-                            <div>
-                                <label class="inline-style-173">Suchfilter (optional):</label>
-                                <input type="text" id="abo-filter" placeholder="z.B. Natur" class="inline-style-40">
-                            </div>
-                            <div>
-                                <label class="inline-style-173">Ausschließen-Wörter (Komma-separiert):</label>
-                                <input type="text" id="abo-exclude" placeholder="z.B. Trailer, Let's Play, Shorts" class="inline-style-40">
-                            </div>
-                            <div>
-                                <label class="inline-style-173">Modus:</label>
-                                <select id="abo-mode" class="form-select inline-style-199" >
-                                    <option value="auto">Direkt verarbeiten</option>
-                                    <option value="manual">In Freigabeliste ablegen</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label class="inline-style-173">Aktualisierung:</label>
-                                <select id="abo-schedule" class="form-select inline-style-199" >
-                                    <option value="hourly">Stündlich</option>
-                                    <option value="daily">Einmal am Tag</option>
-                                    <option value="on_startup">Beim Start der App</option>
-                                    <option value="manual">Nur manuell</option>
-                                </select>
-                            </div>
-                            <div class="inline-style-200">
-                                <label class="checkbox-container inline-style-201" for="abo-filter-german" >
-                                    <input type="checkbox" id="abo-filter-german">
-                                    <span class="checkmark"></span> Nur deutsche Videos
-                                </label>
-                            </div>
-                        </div>
-
-                        <!-- Destinations & Transfer Options -->
-                        <div class="inline-style-202">
-                            <h4 class="inline-style-203">Ziele & Transfer:</h4>
-                            <div class="inline-style-204">
-                                <!-- NAS -->
-                                <div class="inline-style-205">
-                                    <label class="checkbox-container inline-style-206" for="abo-copy-nas" >
-                                        <input type="checkbox" id="abo-copy-nas" checked>
-                                        <span class="checkmark"></span> Auf NAS kopieren
-                                    </label>
-                                    <div id="abo-nas-destination-container">
-                                        <select id="abo-nas-destination" class="form-select inline-style-207" >
-                                        </select>
-                                    </div>
-                                </div>
-                                <!-- pCloud -->
-                                <div class="inline-style-205">
-                                    <label class="checkbox-container inline-style-206" for="abo-copy-pcloud" >
-                                        <input type="checkbox" id="abo-copy-pcloud">
-                                        <span class="checkmark"></span> Auch in <span class="cloud-target-name">pCloud</span> sichern
-                                    </label>
-                                    <div id="abo-pcloud-destination-container">
-                                        <select id="abo-pcloud-destination" class="form-select inline-style-207" >
-                                        </select>
-                                    </div>
-                                </div>
-                                <!-- Local -->
-                                <div class="inline-style-205">
-                                    <label class="checkbox-container inline-style-206" for="abo-copy-local" >
-                                        <input type="checkbox" id="abo-copy-local">
-                                        <span class="checkmark"></span> In lokalen Ordner speichern
-                                    </label>
-                                    <div id="abo-local-destination-container">
-                                        <select id="abo-local-destination" class="form-select inline-style-207" >
-                                        </select>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <button class="btn btn-primary inline-style-208" id="btn-add-abo" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 14px; width: 14px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Abo hinzufügen</button>
-                    </div>
-
-                    <!-- List of subscriptions -->
-                    <h3 class="inline-style-209">Aktive Abonnements</h3>
-                    <div id="youtube-abos-list" class="inline-style-210">
-                        <div class="inline-style-211">Lade Abonnements...</div>
-                    </div>
-                </div>
-            </div>
-
             <!-- STATE: HELP & FAQ -->
             <div id="view-faq" class="view-panel hidden">
                 <div class="card mb-20 text-center">
@@ -2477,7 +2099,7 @@
 
                     <div class="card mb-15">
                         <h3><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings" style="display:inline-block; vertical-align:middle; margin-right: 6px; color: var(--accent);"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>Warum schlägt der Abhängigkeitscheck fehl?</h3>
-                        <p><strong>Desktop-Modus (macOS):</strong> Das Medienwerkzeug benötigt die Kommandozeilenwerkzeuge <code>ffmpeg</code>, <code>rclone</code> und <code>yt-dlp</code> im Systempfad. Du kannst diese am einfachsten per Homebrew installieren: <code>brew install ffmpeg rclone yt-dlp</code>. Wenn du die App über den Finder startest, bindet sie die Standardpfade von Homebrew automatisch ein.<br><br><strong>Docker-Modus (NAS):</strong> Alle benötigten Abhängigkeiten sind bereits vollständig im Container-Image integriert. Ein manueller Abhängigkeiten-Check entfällt.</p>
+                        <p><strong>Desktop-Modus (macOS):</strong> Das Medienwerkzeug benötigt die Kommandozeilenwerkzeuge <code>ffmpeg</code> und <code>rclone</code> im Systempfad. Du kannst diese am einfachsten per Homebrew installieren: <code>brew install ffmpeg rclone</code>. Wenn du die App über den Finder startest, bindet sie die Standardpfade von Homebrew automatisch ein.<br><br><strong>Docker-Modus (NAS):</strong> Alle benötigten Abhängigkeiten sind bereits vollständig im Container-Image integriert. Ein manueller Abhängigkeiten-Check entfällt.</p>
                     </div>
 
                     <div class="card mb-15">
@@ -2729,7 +2351,7 @@ group_add:
     </div>
 </div>
 
-    <script type="module" src="app.js?v=130"></script>
+    <script type="module" src="app.js?v=131"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">

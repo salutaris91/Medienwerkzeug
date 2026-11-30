@@ -278,7 +278,6 @@ const guessEpisodeNumber = () => 1;
 const guessSeasonAndEpisode = () => null;
 const cleanFilenameForManualTitle = (f) => f;
 const fetchStats = () => Promise.resolve();
-const fetchYoutubeSubscriptions = () => Promise.resolve();
 const fetchSmartInboxSuggestions = () => Promise.resolve();
 ` + cleanAppJs + `
 globalThis.openPreviewModal = openPreviewModal;
