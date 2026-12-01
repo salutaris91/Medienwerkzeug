@@ -260,15 +260,14 @@ Unter dem Einstellungs-Tab **"Speicher & Sync"** kannst du beliebig viele Speich
 11. **Doubletten-Erkennung:** Automatischer Scan des NAS-Zielverzeichnisses nach bereits existierenden Episoden (Muster `SxxExx`) inklusive Anzeige von Auflösung und Dateigröße (via `ffprobe`) vor dem Starten.
 12. **Visualisierte Fortschritts-Pipeline:** Vierstufige Fortschrittsanzeige in Echtzeit (`[Metadaten] ➔ [Konvertierung] ➔ [NAS-Kopieren] ➔ [pCloud-Sync]`) mit Statussymbolen und Prozentsätzen pro Job. Bereits erfolgreiche Stufen eines Jobs werden bei einer Wiederholung (Retry) automatisch übersprungen (pragmatischer Step-Retry).
 13. **Multi-Kanal-Benachrichtigungen:** Statusbenachrichtigungen über macOS (AppleScript), Telegram (Bot-API) und WhatsApp (CallMeBot) bei Abschluss von Jobs ab einer konfigurierbaren GB-Größenschwelle.
-14. **Witz des Tages (Flachwitze):** Glassmorphe Modal-Einblendung beim App-Start und Jobabschluss (synchronisiert sich asynchron mit GitHub und bietet lokales Offline-Fallback).
-15. **Premium-Design & Themes:** Umschaltbare Design-Themes (🌌 Deep Space, 🏔️ Nordic Slate, 🍂 Amber Warmth, 🍎 Apple Silver) mit butterweichen View-Transitions, 3D-Card-Parallax (Neigungs-Effekt) und mausfolgenden Lichtkegel-Glows.
-16. **Interaktiver Dubletten-Vergleicher (Upgrade-Löser):** Deep-Compare von Video-Auflösung, Bitrate, Codec und Größe bei bereits auf dem NAS vorhandenen Dateien inklusive direkter "Upgrade"-Aktion.
-17. **Visuelles Statistik-Dashboard (📊):** Speicherplatzersparnis-Metriken, circular SVG-NAS-Speicherbelegungsdiagramm und ein interaktives, rein in SVG & CSS animiertes Balkendiagramm zur Visualisierung der Speicherersparnis der letzten 15 Konvertierungen.
-18. **Media Health Dashboard (🔍):** Vollständiger Bibliotheks-Hintergrund-Scan über alle konfigurierten NAS-Kategorien hinweg zur Erkennung von fehlenden NFOs, fehlendem Artwork, Episodenlücken, Codec-Inkonsistenzen (ffprobe-Stichprobe), leeren Ordnern, verdächtig kleinen Videodateien, doppelt verschachtelten Filmordnern, kryptischen 8.3-Kurznamen, fehlendem Jahr im Ordnernamen, fehlender oder ungültiger FSK-Altersfreigabe und Ordner-/Dateiname-Mismatches. Quick-Fix-Buttons ermöglichen das direkte Auflösen von Verschachtelungen und Umbenennen. Einzelne FSK-Befunde werden gemeinsam mit den übrigen NFO-Metadaten im NFO-Agenten bearbeitet; Staffel- und Serienaktionen bleiben als sichere, feldgenaue Stapeländerung verfügbar.
-19. **NAS-weite Duplikat-Erkennung (🗑️):** Hintergrund-Erkennung und Gruppierung doppelter Serien-Episoden auf dem gesamten NAS mit smarter Bewertung (HEVC > Auflösung > Dateigröße) zur Bestimmung der optimal zu behaltenden Version und Berechnung des rückgewinnbaren Speicherplatzes inklusive sicherem Löschdialog.
-20. **Vollständiger Untertitel-Support (📥):** Nahtlose Erkennung und Verarbeitung der Formate `.srt`, `.vtt`, `.ass`, `.ssa`, `.sub` und `.idx` (VobSub) inklusive Sprach- und Forced-Tag-Parsing. VobSub-Untertitelpärchen (`.sub`/`.idx`) werden intelligent miteinander gekoppelt, um eine konsistente Benennung und das gemeinsame Verschieben zu garantieren (auch innerhalb der Auffangregel).
-21. **Detaillierte Pro-Job-Logs & Sicherheit:** Jeder Job schreibt in eine eigene, persistente Logdatei (`data/logs/job-[task_id].log`) mit einer automatischen Aufbewahrungsfrist von 14 Tagen. Ein Löschschutz verhindert zudem das versehentliche Verschieben oder Löschen wichtiger Sidecar-Dateien (`tvshow.nfo`, `season.nfo`) auf dem NAS.
-22. **Robuste Mediathek-URL-Auflösung (Metadatendienst):** Zuverlässiges Auflösen von Online-Mediathek-Links (z.B. ARD, ZDF) mit automatischer HTTP 308-Redirect-Kompensation und einer intelligenten Pfad-Heuristik zur Ermittlung des passenden Such-Topics für lokale Mediendateien.
+14. **Premium-Design & Themes:** Umschaltbare Design-Themes (🌌 Deep Space, 🏔️ Nordic Slate, 🍂 Amber Warmth, 🍎 Apple Silver) mit butterweichen View-Transitions, 3D-Card-Parallax (Neigungs-Effekt) und mausfolgenden Lichtkegel-Glows.
+15. **Interaktiver Dubletten-Vergleicher (Upgrade-Löser):** Deep-Compare von Video-Auflösung, Bitrate, Codec und Größe bei bereits auf dem NAS vorhandenen Dateien inklusive direkter "Upgrade"-Aktion.
+16. **Visuelles Statistik-Dashboard (📊):** Speicherplatzersparnis-Metriken, circular SVG-NAS-Speicherbelegungsdiagramm und ein interaktives, rein in SVG & CSS animiertes Balkendiagramm zur Visualisierung der Speicherersparnis der letzten 15 Konvertierungen.
+17. **Media Health Dashboard (🔍):** Vollständiger Bibliotheks-Hintergrund-Scan über alle konfigurierten NAS-Kategorien hinweg zur Erkennung von fehlenden NFOs, fehlendem Artwork, Episodenlücken, Codec-Inkonsistenzen (ffprobe-Stichprobe), leeren Ordnern, verdächtig kleinen Videodateien, doppelt verschachtelten Filmordnern, kryptischen 8.3-Kurznamen, fehlendem Jahr im Ordnernamen, fehlender oder ungültiger FSK-Altersfreigabe und Ordner-/Dateiname-Mismatches. Quick-Fix-Buttons ermöglichen das direkte Auflösen von Verschachtelungen und Umbenennen. Einzelne FSK-Befunde werden gemeinsam mit den übrigen NFO-Metadaten im NFO-Agenten bearbeitet; Staffel- und Serienaktionen bleiben als sichere, feldgenaue Stapeländerung verfügbar.
+18. **NAS-weite Duplikat-Erkennung (🗑️):** Hintergrund-Erkennung und Gruppierung doppelter Serien-Episoden auf dem gesamten NAS mit smarter Bewertung (HEVC > Auflösung > Dateigröße) zur Bestimmung der optimal zu behaltenden Version und Berechnung des rückgewinnbaren Speicherplatzes inklusive sicherem Löschdialog.
+19. **Vollständiger Untertitel-Support (📥):** Nahtlose Erkennung und Verarbeitung der Formate `.srt`, `.vtt`, `.ass`, `.ssa`, `.sub` und `.idx` (VobSub) inklusive Sprach- und Forced-Tag-Parsing. VobSub-Untertitelpärchen (`.sub`/`.idx`) werden intelligent miteinander gekoppelt, um eine konsistente Benennung und das gemeinsame Verschieben zu garantieren (auch innerhalb der Auffangregel).
+20. **Detaillierte Pro-Job-Logs & Sicherheit:** Jeder Job schreibt in eine eigene, persistente Logdatei (`data/logs/job-[task_id].log`) mit einer automatischen Aufbewahrungsfrist von 14 Tagen. Ein Löschschutz verhindert zudem das versehentliche Verschieben oder Löschen wichtiger Sidecar-Dateien (`tvshow.nfo`, `season.nfo`) auf dem NAS.
+21. **Robuste Mediathek-URL-Auflösung (Metadatendienst):** Zuverlässiges Auflösen von Online-Mediathek-Links (z.B. ARD, ZDF) mit automatischer HTTP 308-Redirect-Kompensation und einer intelligenten Pfad-Heuristik zur Ermittlung des passenden Such-Topics für lokale Mediendateien.
 
 ---
 
@@ -288,8 +287,6 @@ Medienwerkzeug/
 │   ├── api/                  # Flask-Blueprints nach Domänen aufgeteilt
 │   ├── core/                 # Backend-Logik (helpers, media, transfers, utils, notifications, health, duplicates)
 │   ├── workers/              # Asynchrone Hintergrund-Worker (processor)
-│   ├── resources/            # Statische Release-Assets
-│   │   └── jokes.json        # Witz des Tages (statische Vorlage)
 │   └── static/               # Frontend-Ressourcen (HTML, CSS, JS, keine Stray-Skripte)
 │       ├── index.html        # Modernes Master-Detail Dashboard
 │       ├── style.css         # Modernes Styling (Dark Mode, responsive Layout)
@@ -383,8 +380,7 @@ Wer fremde Software bei sich laufen lässt, sollte wissen, was sie tut. Dieser A
 
 * `api.telegram.org`, `api.callmebot.com` – Benachrichtigungen, **nur** wenn du Telegram bzw. WhatsApp selbst in den Einstellungen einrichtest
 * deine konfigurierte **rclone-Remote** (z. B. pCloud) – nur beim Cloud-Sync, mit deinen eigenen Zugangsdaten
-* `api.github.com`, `raw.githubusercontent.com` – Update- und „Witz des Tages“-Abruf
-* `api.zitat-service.de` – „Zitat des Tages“ beim App-Start
+* `api.github.com` – Versions-/Update-Prüfung
 
 **Was das Tool ausdrücklich NICHT tut:** Es überträgt **keine** Inhalte deiner Mediathek, keine Dateinamen, keine Pfade und keine Zugangsdaten an den Entwickler.
 

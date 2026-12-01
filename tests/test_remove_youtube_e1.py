@@ -81,8 +81,8 @@ class TestRemoveYoutubeE1(unittest.TestCase):
         persistence._MOCK_SETTINGS = None
         self.tmp_dir.cleanup()
 
-    def test_e1_ak1_removed_modules_routes_imports_and_jokes(self):
-        """E1-AK1: youtube_api & youtube_worker deleted, routes 404, star-imports gone, jokes in helpers.py."""
+    def test_e1_ak1_removed_modules_routes_and_imports(self):
+        """E1-AK1: youtube_api & youtube_worker deleted, routes 404, star-imports gone."""
         self.assertFalse(os.path.exists(os.path.join(PROJECT_ROOT, "gui", "api", "youtube_api.py")))
         self.assertFalse(os.path.exists(os.path.join(PROJECT_ROOT, "gui", "workers", "youtube_worker.py")))
 
@@ -127,25 +127,6 @@ class TestRemoveYoutubeE1(unittest.TestCase):
             "handle_api_check_subscriptions",
         ):
             self.assertFalse(hasattr(server.GUIRequestHandler, removed_proxy))
-
-        # Dynamic DATA_DIR resolution + fallback in get_random_joke & fetch_online_jokes_async
-        self.assertTrue(callable(helpers.fetch_online_jokes_async))
-        self.assertTrue(callable(helpers.get_random_joke))
-
-        # 1. Fallback to gui/resources/jokes.json when MW_DATA_DIR has no jokes.json
-        fallback_joke = helpers.get_random_joke()
-        self.assertIsInstance(fallback_joke, str)
-        self.assertTrue(len(fallback_joke) > 0)
-
-        # 2. Dynamic lookup from get_data_dir_path()
-        custom_jokes_path = os.path.join(self.data_dir, "jokes.json")
-        with open(custom_jokes_path, "w", encoding="utf-8") as f:
-            json.dump(["Dynamischer Test-Witz"], f)
-        self.assertEqual(helpers.get_random_joke(), "Dynamischer Test-Witz")
-
-        resp_joke = self.client.get("/api/joke")
-        self.assertEqual(resp_joke.status_code, 200)
-        self.assertEqual(resp_joke.get_json().get("joke"), "Dynamischer Test-Witz")
 
     def test_e1_ak2_removed_job_types_rejected_and_legacy_state_safe(self):
         """E1-AK2: /api/process, retry_job & worker reject removed types; legacy state & settings stay crash-free."""

@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=134';
-import { cleanSeriesName } from './js/utils.js?v=134';
-import { formatBytes } from './js/format.js?v=134';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=134';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=134';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=134';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=134';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=134';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=134';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=134';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=134';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=134';
+import { applyTheme } from './js/theme.js?v=135';
+import { cleanSeriesName } from './js/utils.js?v=135';
+import { formatBytes } from './js/format.js?v=135';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=135';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=135';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=135';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=135';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=135';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=135';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=135';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=135';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=135';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -560,7 +560,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Load settings and status immediately
         loadSettings().then(() => {
-            triggerLaunchQuote();
             if (typeof loadDashboard === "function") {
                 loadDashboard();
             }
@@ -7275,8 +7274,6 @@ async function loadSettings() {
             setCheckbox("set-monitor-notify-telegram", !!currentSettings.folder_monitor_notify_telegram);
             setCheckbox("set-monitor-notify-whatsapp", !!currentSettings.folder_monitor_notify_whatsapp);
 
-            setCheckbox("settings-show-jokes", currentSettings.show_jokes !== false); // default to true
-            setCheckbox("settings-show-quote", currentSettings.show_quote !== false); // default to true
             setCheckbox("settings-smart-conversion-default", currentSettings.smart_conversion_default !== false); // default to true
             setCheckbox("settings-show-console", currentSettings.show_console || false);
             setCheckbox("settings-telemetry-enabled", !!currentSettings.telemetry_enabled);
@@ -8573,8 +8570,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 notify_min_size_whatsapp: parseInt(document.getElementById("settings-notify-min-size-whatsapp")?.value, 10) || 0,
                 notify_only_end: document.getElementById("settings-notify-only-end")?.checked || false,
 
-                show_jokes: document.getElementById("settings-show-jokes")?.checked || false,
-                show_quote: document.getElementById("settings-show-quote")?.checked || false,
                 smart_conversion_default: document.getElementById("settings-smart-conversion-default")?.checked || false,
                 show_console: document.getElementById("settings-show-console")?.checked || false,
                 telemetry_enabled: document.getElementById("settings-telemetry-enabled")?.checked || false,
@@ -9534,9 +9529,6 @@ async function runQueueAction(taskId, action, endpoint, errorPrefix) {
         });
 
         if (res.ok) {
-            if (action === "retry") {
-                knownFinishedJobs.delete(taskId);
-            }
             pendingQueueActions.delete(taskId);
             await pollQueue();
         } else {
@@ -9933,35 +9925,6 @@ function renderQueue(jobs) {
             return runQueueAction(taskId, "retry", "/api/queue/retry", "Fehler beim Wiederholen");
         });
     });
-
-    // Check for newly finished jobs to show joke
-    jobs.forEach(job => {
-        if (job.status === "done" || job.status === "error" || job.status === "cancelled") {
-            if (!knownFinishedJobs.has(job.id)) {
-                if (!isFirstQueuePoll && job.status === "done") {
-                    // Newly finished job! Trigger joke!
-                    if (currentSettings && currentSettings.show_jokes !== false) {
-                        fetch("/api/joke")
-                            .then(res => res.json())
-                            .then(data => {
-                                if (data.joke) {
-                                    showJokeModal(data.joke);
-                                }
-                            }).catch(err => console.error(err));
-                    }
-                }
-                if (knownFinishedJobs.size >= 100) {
-                    const firstVal = knownFinishedJobs.values().next().value;
-                    knownFinishedJobs.delete(firstVal);
-                }
-                knownFinishedJobs.add(job.id);
-            }
-        }
-    });
-
-    if (isFirstQueuePoll) {
-        isFirstQueuePoll = false;
-    }
 }
 
 function setupNasFolderAutocomplete(inputId, dropdownId, loadBtnId, destSelectId) {
@@ -10238,190 +10201,6 @@ async function autoMatchNasFolder(inputId, destSelectId, originalCleanedName) {
     } catch (e) {
         console.error("Error auto matching NAS folder:", e);
     }
-}
-
-let isFirstQueuePoll = true;
-let knownFinishedJobs = new Set();
-
-function showJokeModal(jokeText) {
-    const existing = document.getElementById("joke-modal");
-    if (existing) existing.remove();
-
-    const modal = document.createElement("div");
-    modal.id = "joke-modal";
-    modal.style.cssText = `
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100vw;
-        height: 100vh;
-        background: rgba(0, 0, 0, 0.7);
-        backdrop-filter: blur(8px);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        z-index: 99999;
-        opacity: 0;
-        transition: opacity 0.3s ease;
-    `;
-
-    const content = document.createElement("div");
-    content.style.cssText = `
-        background: rgba(30, 30, 45, 0.95);
-        border: 1px solid var(--border-glass);
-        border-radius: var(--radius-lg);
-        padding: 30px;
-        width: 90%;
-        max-width: 450px;
-        text-align: center;
-        box-shadow: 0 20px 40px rgba(0,0,0,0.5);
-        transform: scale(0.9);
-        transition: transform 0.3s ease;
-    `;
-
-    content.innerHTML = `
-        <div style="font-size: 40px; margin-bottom: 15px;">🎭</div>
-        <h3 style="margin-top: 0; color: var(--text-main); font-size: 18px; font-weight: 600; letter-spacing: 0.5px;">Witz des Tages</h3>
-        <p style="font-size: 14px; color: var(--text-main); line-height: 1.6; margin: 20px 0; font-style: italic;">"${jokeText}"</p>
-        <button id="btn-close-joke" class="btn btn-primary" style="margin-top: 10px; min-width: 120px;">Hahaha! 😂</button>
-    `;
-
-    modal.appendChild(content);
-    document.body.appendChild(modal);
-
-    setTimeout(() => {
-        modal.style.opacity = "1";
-        content.style.transform = "scale(1)";
-    }, 10);
-
-    const closeBtn = content.querySelector("#btn-close-joke");
-    const closeModal = () => {
-        modal.style.opacity = "0";
-        content.style.transform = "scale(0.9)";
-        setTimeout(() => modal.remove(), 300);
-    };
-
-    closeBtn.addEventListener("click", closeModal);
-    modal.addEventListener("click", (e) => {
-        if (e.target === modal) closeModal();
-    });
-}
-
-async function triggerLaunchJoke() {
-    if (currentSettings && currentSettings.show_jokes !== false) {
-        try {
-            const res = await fetch("/api/joke");
-            if (res.ok) {
-                const data = await res.json();
-                if (data.joke) {
-                    showJokeModal(data.joke);
-                }
-            }
-        } catch (e) {
-            console.error("Failed to load joke:", e);
-        }
-    }
-}
-
-async function triggerLaunchQuote() {
-    if (currentSettings && currentSettings.show_quote !== false) {
-        try {
-            const res = await fetch("/api/quote");
-            if (res.ok) {
-                const data = await res.json();
-                if (data.quote) {
-                    showQuoteModal(data);
-                }
-            }
-        } catch (e) {
-            console.error("Failed to load quote:", e);
-        }
-    }
-}
-
-function showQuoteModal(quoteData) {
-    const existing = document.getElementById("quote-modal");
-    if (existing) existing.remove();
-
-    const modal = document.createElement("div");
-    modal.id = "quote-modal";
-    modal.style.cssText = `
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100vw;
-        height: 100vh;
-        background: rgba(0, 0, 0, 0.7);
-        backdrop-filter: blur(8px);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        z-index: 99999;
-        opacity: 0;
-        transition: opacity 0.3s ease;
-    `;
-
-    const content = document.createElement("div");
-    content.style.cssText = `
-        background: rgba(30, 30, 45, 0.95);
-        border: 1px solid var(--border-glass);
-        border-radius: var(--radius-lg);
-        padding: 35px 30px;
-        width: 90%;
-        max-width: 500px;
-        text-align: center;
-        box-shadow: 0 20px 40px rgba(0,0,0,0.5);
-        transform: scale(0.9);
-        transition: transform 0.3s ease;
-        position: relative;
-    `;
-
-    const cleanQuote = quoteData.quote.trim();
-    const cleanAuthor = (quoteData.authorName || "Unbekannt").trim();
-    const authorHtml = quoteData.authorLink
-        ? `<a href="${quoteData.authorLink}" target="_blank" style="color: #c084fc; text-decoration: none; border-bottom: 1px dotted #c084fc; font-weight: 500;">— ${cleanAuthor}</a>`
-        : `<span style="color: #94a3b8; font-weight: 500;">— ${cleanAuthor}</span>`;
-
-    content.innerHTML = `
-        <div style="font-size: 44px; margin-bottom: 15px; filter: drop-shadow(0 2px 5px rgba(0,0,0,0.3));">✍️</div>
-        <h3 style="margin-top: 0; color: #94a3b8; font-size: 13px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 20px;">Zitat des Tages</h3>
-
-        <p style="
-            font-size: 16px;
-            color: #e2e8f0;
-            line-height: 1.7;
-            margin: 0 0 20px 0;
-            font-style: italic;
-            font-weight: 400;
-        ">
-            "${cleanQuote}"
-        </p>
-
-        <div style="font-size: 14px; margin-bottom: 30px;">
-            ${authorHtml}
-        </div>
-
-        <button id="btn-close-quote" class="btn btn-primary" style="min-width: 145px; padding: 10px 24px; font-size: 14px; font-weight: 600;">Inspirierend! 🌟</button>
-    `;
-
-    modal.appendChild(content);
-    document.body.appendChild(modal);
-
-    setTimeout(() => {
-        modal.style.opacity = "1";
-        content.style.transform = "scale(1)";
-    }, 10);
-
-    const closeModal = () => {
-        modal.style.opacity = "0";
-        content.style.transform = "scale(0.9)";
-        setTimeout(() => modal.remove(), 300);
-    };
-
-    content.querySelector("#btn-close-quote").addEventListener("click", closeModal);
-    modal.addEventListener("click", (e) => {
-        if (e.target === modal) closeModal();
-    });
 }
 
 // Duplicate Compare Modal Logic

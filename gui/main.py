@@ -6,7 +6,9 @@ import webbrowser
 import signal
 import subprocess
 import urllib.request
-from flask import Flask, send_from_directory
+from flask import Flask, request, send_from_directory
+from werkzeug.exceptions import NotFound
+from werkzeug.routing import Map
 from gui.api.system_api import system_api
 from gui.api.nas_api import nas_api
 from gui.api.project_api import project_api
@@ -56,6 +58,15 @@ app.register_blueprint(onboarding_api, url_prefix='/api')
 @app.route('/')
 def index():
     return send_from_directory('static', 'index.html')
+
+@app.errorhandler(405)
+def handle_method_not_allowed(error):
+    """Return 404 instead of 405 when an unregistered /api/ path only hits Flask's static catch-all."""
+    if request.path.startswith('/api/'):
+        api_map = Map([rule.empty() for rule in app.url_map.iter_rules() if rule.endpoint != 'static'])
+        if not api_map.bind('').allowed_methods(request.path):
+            return NotFound()
+    return error
 
 def trash_cleanup_worker():
     """Hintergrund-Thread für periodischen Docker-Trash Cleanup und stündliches Statistik-Update."""
@@ -273,15 +284,7 @@ def main():
         track_event_async("app_start")
     except Exception:
         pass
-    
-    # Fetch jokes from online repository asynchronously on startup
-    try:
-        from gui.core.helpers import fetch_online_jokes_async
-        fetch_online_jokes_async()
-        print("Async jokes update started.")
-    except Exception as e:
-        print(f"Failed to start async joke fetch: {e}")
-        
+
     try:
         if os.environ.get("MW_RUNTIME") != "docker":
             def open_browser():
