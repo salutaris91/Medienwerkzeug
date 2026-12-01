@@ -163,20 +163,20 @@ class TestMigration(unittest.TestCase):
             else:
                 sys.modules.pop("gui.core.utils", None)
 
-    def test_jokes_fallback(self):
-        """Prüft, ob get_random_joke auf die Ressource zurückgreift, wenn DATA_DIR leer ist."""
-        # DATA_DIR auf leeres temporäres Verzeichnis setzen
-        temp_data_dir = tempfile.TemporaryDirectory()
-        os.environ["MW_DATA_DIR"] = temp_data_dir.name
-        
-        from gui.core.helpers import get_random_joke
-        
-        # Witz sollte aus der getrackten Resource-Datei geladen werden
-        joke = get_random_joke()
-        self.assertIsNotNone(joke)
-        self.assertTrue(len(joke) > 0)
-        
-        temp_data_dir.cleanup()
+    def test_migrate_legacy_data_skips_legacy_jokes_json(self):
+        """Prüft, ob migrate_legacy_data() eine alte gui/data/jokes.json nicht nach data/jokes.json kopiert."""
+        legacy_data_dir = os.path.join(self.app_root, "gui", "data")
+        os.makedirs(legacy_data_dir, exist_ok=True)
+        with open(os.path.join(legacy_data_dir, "jokes.json"), "w", encoding="utf-8") as f:
+            json.dump(["Alter Witz"], f)
+        with open(os.path.join(legacy_data_dir, "health_scan_cache.json"), "w", encoding="utf-8") as f:
+            json.dump({"cache": "ok"}, f)
+
+        self.persistence.migrate_legacy_data()
+
+        new_data_dir = os.path.join(self.app_root, "data")
+        self.assertFalse(os.path.exists(os.path.join(new_data_dir, "jokes.json")))
+        self.assertTrue(os.path.exists(os.path.join(new_data_dir, "health_scan_cache.json")))
 
     def test_ensure_env_example_relocation(self):
         """Prüft, ob ensure_env_example() die .env.example im Root anlegt."""

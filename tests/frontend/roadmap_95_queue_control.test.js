@@ -254,7 +254,7 @@ test('AK7.1: isQueueJobActive governs activeProjectsProcessing, badges, executeS
     assert.equal(pollIdx, 6);
 });
 
-test('AK7.2: renderQueue labels, progress bars, buttons, escaping, normalize exclusion & retry knownFinishedJobs reset', async () => {
+test('AK7.2: renderQueue labels, progress bars, buttons, escaping, normalize exclusion & retry POST', async () => {
     const env = createQueueTestEnv();
     const jobs = [
         { id: 'j-run', name: 'Film <A>', status: 'running', progress: 40, message: 'Msg & 1', type: 'movie' },
@@ -272,7 +272,7 @@ test('AK7.2: renderQueue labels, progress bars, buttons, escaping, normalize exc
         },
         { id: 'j-norm-canc', name: 'Norm', status: 'cancelled', progress: 10, message: 'Abgebrochen', type: 'normalize' },
     ];
-    env.run(`isFirstQueuePoll = false; renderQueue(${JSON.stringify(jobs)})`);
+    env.run(`renderQueue(${JSON.stringify(jobs)})`);
 
     const cards = env.document.getElementById('queue-list').children;
     assert.equal(cards.length, 6);
@@ -315,10 +315,13 @@ test('AK7.2: renderQueue labels, progress bars, buttons, escaping, normalize exc
         assert.equal(b.type, 'button');
     });
 
-    // Clicking retry removes taskId from knownFinishedJobs
-    assert.equal(env.run('knownFinishedJobs.has("j-cancelled")'), true);
+    // Clicking retry triggers POST /api/queue/retry with task_id
+    const beforeCalls = env.fetchCalls.length;
     await byTaskHtml['j-cancelled'].querySelector('.queue-retry-btn').clickAsync();
-    assert.equal(env.run('knownFinishedJobs.has("j-cancelled")'), false);
+    const retryCall = env.fetchCalls.slice(beforeCalls).find((c) => c.url === '/api/queue/retry');
+    assert.ok(retryCall, 'Expected POST /api/queue/retry');
+    assert.equal((retryCall.options?.method || '').toUpperCase(), 'POST');
+    assert.equal(JSON.parse(retryCall.options.body).task_id, 'j-cancelled');
 });
 
 test('AK7.3: confirm dialog only for started jobs, clear-queue prompt, pendingQueueActions lock across poll & error reporting', async () => {

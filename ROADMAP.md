@@ -2614,3 +2614,9 @@ Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picke
 ## 102. 1-Klick-FSK-Websuche an allen FSK-Auswahlfeldern (`FSK suchen ↗`)
 
 - [x] **Status:** erledigt (2026-12-01, Branch `feat/fsk-suchlink-102` — zentraler URL-Helfer `buildFskLookupUrl()` + `syncFskLookupAnchor()` in `gui/static/js/nfo_editor.js` erzeugt live eine vorgefüllte Google-Suche `<Titel> <Jahr> FSK` auf einem barrierefreien `<a target="_blank" rel="noopener noreferrer">`-Link außerhalb von `<label>` für Film-Assistent Schritt 2, NFO-Agent Film & Serie sowie Einzel-Filme/-Serien im FSK-Dialog `#modal-fsk-batch-preview`; Mehrfachauswahl verschiedener Titel blendet den Link aus; `app.js?v=134` / `style.css?v=134` + `tests/frontend/fsk_lookup_link.test.js`)
+
+---
+
+## 103. Vollständiger Rückbau von „Witz des Tages“ & „Zitat des Tages“ (Ansatz B)
+
+- [x] **Status:** erledigt (2026-12-01, Branch `feat/remove-jokes-and-quotes-103` — vollständige End-to-End-Entfernung der Endpunkte `/api/joke` und `/api/quote` in `gui/api/search_api.py`, der Helfer `fetch_online_jokes_async`/`get_random_joke` in `gui/core/helpers.py`, des Startup-Abrufs in `gui/main.py` und von `gui/resources/jokes.json`; Entfernung der Popups `showJokeModal`/`showQuoteModal`/`triggerLaunchJoke`/`triggerLaunchQuote`, der verwaisten Queue-Variablen `knownFinishedJobs`/`isFirstQueuePoll` und der Settings-Checkboxen `#settings-show-jokes`/`#settings-show-quote` in `gui/static/app.js` und `gui/static/index.html` inkl. Streichung von `show_jokes`/`show_quote` aus `DEFAULT_SETTINGS` bei voller Kompatibilität für Bestands-`settings.json` und Beibehaltung des `jokes.json`-Migrationsfilters in `gui/core/persistence.py`; synchrones Cache-Busting `?v=135`, bereinigte `API.md`/`README.md` sowie Regressionstests `tests/test_remove_jokes_and_quotes.py` und `tests/frontend/remove_jokes_and_quotes.test.js`)

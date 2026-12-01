@@ -270,8 +270,8 @@ Serien-Details, Episodenlisten, Episoden-Zuordnung, Serien-Erkennung, Staffel-Sc
 ### `GET|POST /api/estimate-conversion`
 Schätzt die Konvertierungs-Ersparnis (Payload: `filenames`, `quality`).
 
-### `GET|POST /api/joke` · `GET|POST /api/quote` · `POST /api/toggle-visibility`
-UI-Beiwerk und Sichtbarkeits-Toggles.
+### `POST /api/toggle-visibility`
+Sichtbarkeits-Toggle für erlaubte Medienpfade.
 
 ---
 

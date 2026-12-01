@@ -168,8 +168,6 @@ DEFAULT_SETTINGS = {
     "notify_min_size_telegram": 10,
     "notify_min_size_whatsapp": 10,
     "notify_only_end": True,
-    "show_jokes": True,
-    "show_quote": True,
     "app_theme": "deep-space",
     "smart_conversion_default": True,
     "storage_targets": [
