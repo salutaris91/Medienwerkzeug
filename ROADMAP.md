@@ -2601,6 +2601,10 @@ Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picke
 - Badge-Kontraste (`online` / `warning` / `offline` / `neutral`, Ziel ≥ 4,5:1): `deep-space` 5,54 / 6,31 / 5,49 / 5,70; `nordic-slate` 5,10 / 5,91 / 5,18 / 5,26; `amber-warmth` 5,61 / 6,25 / 5,41 / 6,31; `apple-black` 5,88 / 6,71 / 5,80 / 6,04; `superfood-light` 4,90 / 6,37 / 5,53 / 7,09.
 - Tastaturfokus & Details: Tab-Fokus auf `<summary id="conversion-summary-toggle">` aktiviert `:focus-visible` mit `2px solid` Fokusring in allen 5 Themes; `<details>` initial geschlossen, `thead th` `position: sticky; top: 0px`.
 
-**Zurückgestellte Ausbauideen (bewusst außerhalb #101):**
+**Zurückgestellte Ausbauideen & Rückkanal-Nachrüstkandidaten (`rueckkanal.md` `ABNAHME: JA / VERDICT: APPROVE`, bewusst außerhalb #101):**
 - Bibliotheks-Trend / Sparkline über Zeit (erfordert historische Backend-Zeitreihe).
 - Optionale farbliche Veraltet-Schwelle für die Scan-Frische (Alex entschied am 2026-12-01 für dauerhaft ruhige graue Frische-Anzeige).
+- [ ] **R1 (Sprach-Feinschliff Bestandszeile):** Singular/Plural-Weiche (`1 Film`/`Filme`, `1 Serie`/`Serien`, `1 Episode`/`Episoden`) in `loadHomeLibrarySummary()` + Testmatrix nachziehen.
+- [ ] **R2 (`setNasInfoMessage` DOM-Härtung & Testabdeckung):** Statische Lucide-SVG-Icons in `setNasInfoMessage()` (`gui/static/app.js`) von `iconWrap.innerHTML` auf `createElementNS` umstellen bzw. `innerHtmlWrites.length === 0` auch für `updateHomepageData()` testen.
+- [ ] **R3 (`apple-black` `.btn-primary:hover`-Kontrast):** Transienten Hover-Zustand (`#0077ed`, `4,32:1`; Ruhezustand `#0071e3` `4,70:1 >= 4,5:1`) bei Bedarf abdunkeln statt aufhellen, um auch im Hover formal ≥ 4,5:1 zu halten.
+- [ ] **R4 (Metrik-Worker-Ausfallhinweis):** Optionaler Timeout-Hinweis falls der Hintergrund-Metrik-Thread nie anläuft (statt dauerhaft „Speicherplatz wird berechnet…“).
