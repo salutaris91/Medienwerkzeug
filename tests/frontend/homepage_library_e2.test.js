@@ -510,6 +510,30 @@ test('E2-AK5 (Details-Fußzeile K2): closed by default, clean <summary>, 0 vs >0
     assert.equal(envWithData.document.getElementById('stats-saved-percent').textContent, '-40.0 %');
     assert.equal(envWithData.document.getElementById('stats-total-files').textContent, '4');
     assert.equal(envWithData.document.getElementById('stats-average-ratio').textContent, '0.60×');
+
+    // Legacy history without byte sizes (total_files > 0 && size_in_total === 0) must not display bogus "-100.0 % · Ø 0.00×"
+    const envLegacyHistory = createHomepageE2Env({
+        onFetch: async (url) => (url === '/api/stats'
+            ? jsonRes({
+                nas: { available: false, error: 'Lade Speicherdaten...', path: '/nas' },
+                stats: { total_files: 110, saved_bytes: 0, ratio_percent: 100.0, size_in_total: 0, size_out_total: 0, average_ratio: 0 },
+                history: [],
+            })
+            : jsonRes({})),
+    });
+    await envLegacyHistory.sandbox.loadDashboard();
+    assert.equal(envLegacyHistory.document.getElementById('conversion-summary-empty').classList.contains('hidden'), false);
+    assert.equal(envLegacyHistory.document.getElementById('conversion-summary-empty').textContent, '110 Dateien konvertiert (ohne Größendaten)');
+    assert.equal(envLegacyHistory.document.getElementById('conversion-summary-values').classList.contains('hidden'), true);
+    assert.equal(envLegacyHistory.document.getElementById('nas-usage-detail-text').textContent, 'Speicherplatz wird berechnet…');
+
+    // Cold-start warmup recovery: once metrics_loading becomes false, loadDashboard refreshes exactly once
+    await envLegacyHistory.sandbox.updateHomepageData({ metrics_loading: false, nas_status: 'connected', nas_details: { enabled: true, has_root: true, status: 'connected' } });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(envLegacyHistory.fetchCalls.filter((c) => c.url === '/api/stats').length, 2, 'Cold-start warmup refreshes /api/stats once when metrics_loading finishes');
+    await envLegacyHistory.sandbox.updateHomepageData({ metrics_loading: false, nas_status: 'connected', nas_details: { enabled: true, has_root: true, status: 'connected' } });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(envLegacyHistory.fetchCalls.filter((c) => c.url === '/api/stats').length, 2, 'Subsequent status polls do not re-fetch /api/stats');
 });
 
 test('E2-AK6 (Kachelruhe & Kontrast): no card-in-card, no rgba(255,255,255,0.01), 24-28px gap, hairlines, tabular-nums, focus ring', () => {

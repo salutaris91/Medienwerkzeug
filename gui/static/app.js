@@ -6698,6 +6698,9 @@ function renderDependencyStatus(deps) {
     }
 }
 
+let dashboardNasPendingMetrics = false;
+let dashboardMetricsRefreshInFlight = false;
+
 async function loadDashboard() {
     const tableBody = document.getElementById("dashboard-history-tbody");
     const renderTableMessageRow = (messageText, { className = "text-center", color = "", withSpinner = false } = {}) => {
@@ -6782,12 +6785,14 @@ async function loadDashboard() {
         }
 
         if (nas.available && nas.usage_unreliable) {
+            dashboardNasPendingMetrics = false;
             // SMB-Netzlaufwerk: Belegung nicht zuverlässig messbar -> nur freien Platz zeigen
             resetUsageBar();
             if (detailText) {
                 detailText.textContent = `${formatDashboardBytes(nas.free)} frei (Belegung bei Netzlaufwerk nicht ermittelbar)`;
             }
         } else if (nas.available) {
+            dashboardNasPendingMetrics = false;
             const rawPct = Number(nas.used_percent);
             const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
             if (usageBar) {
@@ -6804,12 +6809,20 @@ async function loadDashboard() {
                 detailText.textContent = `${formatDashboardBytes(nas.used)} von ${formatDashboardBytes(nas.total)} belegt · ${formatDashboardBytes(nas.free)} frei · ${pct.toFixed(1)} %`;
             }
         } else {
+            const rawNasErr = String(nas.error || "NAS nicht erreichbar");
+            const isMetricsWarmup = rawNasErr.startsWith("Lade Speicherdaten");
+            dashboardNasPendingMetrics = isMetricsWarmup;
             resetUsageBar();
             if (detailText) {
                 detailText.textContent = "";
                 const errSpan = document.createElement("span");
-                errSpan.className = "text-danger";
-                errSpan.textContent = String(nas.error || "NAS nicht erreichbar");
+                if (isMetricsWarmup) {
+                    errSpan.style.color = "var(--text-muted)";
+                    errSpan.textContent = "Speicherplatz wird berechnet…";
+                } else {
+                    errSpan.className = "text-danger";
+                    errSpan.textContent = rawNasErr;
+                }
                 detailText.appendChild(errSpan);
             }
         }
@@ -6830,12 +6843,16 @@ async function loadDashboard() {
         const sizeOutTotal = Number(stats.size_out_total) || 0;
         const totalFiles = Number(stats.total_files) || 0;
         const averageRatio = Number.isFinite(Number(stats.average_ratio)) ? Number(stats.average_ratio) : 0;
+        const hasSizedConversions = totalFiles > 0 && sizeInTotal > 0;
 
         if (summaryEmptyEl && summaryValuesEl) {
-            if (totalFiles > 0) {
+            if (hasSizedConversions) {
                 summaryEmptyEl.classList.add("hidden");
                 summaryValuesEl.classList.remove("hidden");
             } else {
+                summaryEmptyEl.textContent = totalFiles > 0
+                    ? `${totalFiles} ${totalFiles === 1 ? "Datei" : "Dateien"} konvertiert (ohne Größendaten)`
+                    : "Noch keine Konvertierungen erfasst";
                 summaryEmptyEl.classList.remove("hidden");
                 summaryValuesEl.classList.add("hidden");
             }
@@ -6843,8 +6860,8 @@ async function loadDashboard() {
 
         if (savedSpaceVal) savedSpaceVal.textContent = formatDashboardBytes(savedBytesTotal);
         if (savedPercentVal) savedPercentVal.textContent = `-${ratioPercent.toFixed(1)} %`;
-        if (sizeInVal) sizeInVal.textContent = totalFiles > 0 ? formatDashboardBytes(sizeInTotal) : "–";
-        if (sizeOutVal) sizeOutVal.textContent = totalFiles > 0 ? formatDashboardBytes(sizeOutTotal) : "–";
+        if (sizeInVal) sizeInVal.textContent = hasSizedConversions ? formatDashboardBytes(sizeInTotal) : "–";
+        if (sizeOutVal) sizeOutVal.textContent = hasSizedConversions ? formatDashboardBytes(sizeOutTotal) : "–";
         if (totalFilesVal) totalFilesVal.textContent = String(totalFiles);
         if (totalFilesLabel) totalFilesLabel.textContent = totalFiles === 1 ? "Datei" : "Dateien";
 
@@ -6853,7 +6870,7 @@ async function loadDashboard() {
         const averageRatioPercentVal = document.getElementById("stats-average-ratio-percent");
 
         if (averageRatioVal) averageRatioVal.textContent = `${averageRatio.toFixed(2)}×`;
-        if (averageRatioPercentVal) averageRatioPercentVal.textContent = totalFiles > 0 ? `${(averageRatio * 100).toFixed(1)} %` : "–";
+        if (averageRatioPercentVal) averageRatioPercentVal.textContent = hasSizedConversions ? `${(averageRatio * 100).toFixed(1)} %` : "–";
 
         // 4. Bar Chart for the last 15 entries
         const barChartContainer = document.getElementById("dashboard-bar-chart");
@@ -10776,6 +10793,17 @@ async function updateHomepageData(statusData) {
         } else {
             nasInfoContainer.style.display = "none";
         }
+    }
+
+    if (!statusData.metrics_loading && dashboardNasPendingMetrics && !dashboardMetricsRefreshInFlight && typeof loadDashboard === "function") {
+        dashboardNasPendingMetrics = false;
+        dashboardMetricsRefreshInFlight = true;
+        Promise.resolve()
+            .then(() => loadDashboard())
+            .catch(() => {})
+            .finally(() => {
+                dashboardMetricsRefreshInFlight = false;
+            });
     }
 
     initSmartInboxRefreshControls();
