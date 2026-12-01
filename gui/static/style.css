@@ -3291,7 +3291,12 @@ body.runtime-docker .docker-only-info {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 220px;
     gap: 12px;
-    align-items: end;
+    align-items: start;
+}
+
+.nfo-agent-metadata-grid > .nfo-agent-field {
+    justify-content: flex-start;
+    min-width: 0;
 }
 
 .nfo-agent-field {
@@ -3303,12 +3308,14 @@ body.runtime-docker .docker-only-info {
     font-size: 0.8rem;
 }
 
-.nfo-agent-field > span {
+.nfo-agent-field > span,
+.nfo-agent-field > label {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     min-height: 22px;
+    color: var(--text-muted);
 }
 
 .nfo-agent-field input,
@@ -4903,4 +4910,103 @@ body.theme-superfood-light .mw-wizard-artwork-grid-logo .mw-wizard-artwork-tile 
     .home-conversion-chevron {
         transition: none;
     }
+}
+
+/* ==========================================================================
+   ROADMAP #102: 1-Klick-FSK-Websuche an FSK-Auswahlfeldern
+   ========================================================================== */
+.nfo-agent-section-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.nfo-agent-section-heading-row > .nfo-agent-section-heading {
+    margin-bottom: 0;
+}
+
+.mw-fsk-lookup-row {
+    display: flex;
+    justify-content: flex-end;
+    min-height: 18px;
+    margin-top: 1px;
+}
+
+.mw-fsk-lookup-row:has(> .mw-fsk-lookup-link.hidden) {
+    display: none;
+}
+
+.mw-fsk-lookup-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1.3;
+    color: #60a5fa;
+    text-decoration: none;
+    border-radius: var(--radius-sm);
+    padding: 1px 4px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mw-fsk-lookup-link.hidden,
+.mw-fsk-batch-lookup-btn.hidden {
+    display: none !important;
+}
+
+.mw-fsk-lookup-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.mw-fsk-lookup-link:focus-visible,
+.mw-fsk-batch-lookup-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+body.theme-nordic-slate .mw-fsk-lookup-link,
+body.theme-amber-warmth .mw-fsk-lookup-link,
+body.theme-superfood-light .mw-fsk-lookup-link {
+    color: var(--primary);
+}
+
+body.theme-apple-black .mw-fsk-lookup-link {
+    color: #4da3ff;
+}
+
+#fsk-batch-scope-select {
+    height: 38px;
+    box-sizing: border-box;
+}
+
+.mw-fsk-batch-control-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.mw-fsk-batch-control-row > select {
+    width: auto;
+    min-width: 112px;
+    height: 38px;
+    box-sizing: border-box;
+}
+
+.mw-fsk-batch-lookup-btn {
+    text-decoration: none;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    height: 38px;
+    padding: 0 11px;
+    font-size: 0.8rem;
+    box-sizing: border-box;
 }
