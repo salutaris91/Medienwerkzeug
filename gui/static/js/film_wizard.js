@@ -1,9 +1,9 @@
-import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=131';
-import { formatBytes } from './format.js?v=131';
+import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=133';
+import { formatBytes } from './format.js?v=133';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=131';
+} from './preview_render.js?v=133';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 

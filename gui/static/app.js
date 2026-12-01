@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=131';
-import { cleanSeriesName } from './js/utils.js?v=131';
-import { formatBytes } from './js/format.js?v=131';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=131';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=131';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=131';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=131';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=131';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=131';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=131';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=131';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=131';
+import { applyTheme } from './js/theme.js?v=133';
+import { cleanSeriesName } from './js/utils.js?v=133';
+import { formatBytes } from './js/format.js?v=133';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=133';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=133';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=133';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=133';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=133';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=133';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=133';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=133';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=133';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -563,6 +563,9 @@ document.addEventListener("DOMContentLoaded", () => {
             triggerLaunchQuote();
             if (typeof loadDashboard === "function") {
                 loadDashboard();
+            }
+            if (typeof loadHomeLibrarySummary === "function") {
+                loadHomeLibrarySummary();
             }
         });
     });
@@ -1834,6 +1837,9 @@ function initViews() {
         if (typeof loadDashboard === "function") {
             loadDashboard();
         }
+        if (typeof loadHomeLibrarySummary === "function") {
+            loadHomeLibrarySummary();
+        }
 
         // Reset scroll position to top
         scrollToDetailTop();
@@ -2005,8 +2011,6 @@ function initViews() {
     }
     window.openLibraryView = openLibraryView;
     if (navLibrary) navLibrary.addEventListener("click", openLibraryView);
-    const cardHeroLibrary = document.getElementById("card-hero-library");
-    if (cardHeroLibrary) cardHeroLibrary.addEventListener("click", openLibraryView);
     const btnHomeOpenLibrary = document.getElementById("btn-home-open-library");
     if (btnHomeOpenLibrary) btnHomeOpenLibrary.addEventListener("click", openLibraryView);
 
@@ -6692,22 +6696,38 @@ function renderDependencyStatus(deps) {
         `;
         listContainer.appendChild(card);
     }
-
-    const sfBadge = document.getElementById("streamfab-badge");
-    if (missingDeps.length > 0 && sfBadge && sfBadge.classList.contains("neutral")) {
-        const heroSfBadge = document.getElementById("hero-streamfab-badge");
-        if (heroSfBadge) {
-            heroSfBadge.textContent = `${missingDeps.length} fehlt`;
-            heroSfBadge.className = "status-badge error";
-        }
-    }
 }
+
+let dashboardNasPendingMetrics = false;
+let dashboardMetricsRefreshInFlight = false;
+let dashboardWarmupRefreshDone = false;
 
 async function loadDashboard() {
     const tableBody = document.getElementById("dashboard-history-tbody");
-    if (tableBody) {
-        tableBody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding: 30px;"><div class="loading-spinner"></div> Letzte Statistiken werden geladen...</td></tr>';
-    }
+    const renderTableMessageRow = (messageText, { className = "text-center", color = "", withSpinner = false } = {}) => {
+        if (!tableBody) return;
+        tableBody.textContent = "";
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.className = className;
+        td.style.padding = "30px";
+        if (color) td.style.color = color;
+        if (withSpinner) {
+            const spinner = document.createElement("div");
+            spinner.className = "loading-spinner";
+            td.appendChild(spinner);
+            const span = document.createElement("span");
+            span.textContent = ` ${messageText}`;
+            td.appendChild(span);
+        } else {
+            td.textContent = messageText;
+        }
+        tr.appendChild(td);
+        tableBody.appendChild(tr);
+    };
+
+    renderTableMessageRow("Letzte Statistiken werden geladen...", { withSpinner: true });
 
     try {
         const response = await fetch("/api/stats");
@@ -6715,125 +6735,235 @@ async function loadDashboard() {
             throw new Error(`Server antwortete mit Code ${response.status}`);
         }
         const data = await response.json();
+        if (!data || typeof data !== "object") {
+            renderTableMessageRow("Keine Verlaufsdaten vorhanden.", { color: "var(--text-muted)" });
+            return;
+        }
 
-        // Helper to format bytes
-        const formatBytes = (bytes, decimals = 2) => {
-            if (bytes === 0) return '0 B';
+        const nas = data.nas && typeof data.nas === "object" ? data.nas : {};
+        const stats = data.stats && typeof data.stats === "object" ? data.stats : {};
+        const history = Array.isArray(data.history) ? data.history : [];
+
+        // Helper to format bytes safely
+        const formatDashboardBytes = (rawBytes, decimals = 2) => {
+            const bytes = Number(rawBytes);
+            if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
             const k = 1024;
             const dm = decimals < 0 ? 0 : decimals;
-            const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-            const i = Math.floor(Math.log(bytes) / Math.log(k));
-            return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+            const sizes = ["B", "KB", "MB", "GB", "TB", "PB"];
+            const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + " " + sizes[i];
         };
 
-        // 1. NAS Storage Info
-        const circle = document.getElementById("nas-usage-circle");
-        const percentText = document.getElementById("nas-usage-percent-text");
+        // 1. NAS Storage Info (flat horizontal progress bar in Kachel 2)
+        const usageBar = document.getElementById("nas-usage-bar");
         const detailText = document.getElementById("nas-usage-detail-text");
         const pathText = document.getElementById("nas-usage-path-text");
 
         // Label aufs aktive Speicherziel umstellen (NAS, Cloud, ... – je nach Fallback)
         const storageLabel = document.getElementById("dashboard-storage-label");
-        if (storageLabel) storageLabel.textContent = (data.nas.name || "Speicher") + " Speicherbelegung";
+        if (storageLabel) storageLabel.textContent = String(nas.name || "NAS");
 
-        if (data.nas.available && data.nas.usage_unreliable) {
-            // SMB-Netzlaufwerk: Belegung nicht zuverlässig messbar -> nur freien Platz zeigen
-            if (circle) {
-                circle.style.strokeDashoffset = 364.4;
-                circle.classList.remove("warning", "danger");
+        const setUsageBarFill = (pctStr) => {
+            if (!usageBar || !usageBar.style) return;
+            if (typeof usageBar.style.setProperty === "function") {
+                usageBar.style.setProperty("--fill-pct", pctStr);
+            } else {
+                usageBar.style["--fill-pct"] = pctStr;
             }
-            if (percentText) percentText.textContent = "–";
-            if (detailText) {
-                detailText.innerHTML = `${formatBytes(data.nas.free)} frei<br><span style="color:var(--text-muted); font-size:11px;">(Belegung bei Netzlaufwerk nicht ermittelbar)</span>`;
-            }
-            if (pathText) pathText.textContent = data.nas.path;
-        } else if (data.nas.available) {
-            const pct = data.nas.used_percent || 0;
-            // stroke dasharray is 364.4 (for radius 58, 2 * Math.PI * 58 = 364.42)
-            const offset = 364.4 - (364.4 * pct / 100);
-            if (circle) {
-                circle.style.strokeDashoffset = offset;
-                circle.classList.remove("warning", "danger");
-                if (pct >= 95) {
-                    circle.classList.add("danger");
-                } else if (pct >= 85) {
-                    circle.classList.add("warning");
-                }
-            }
-            if (percentText) percentText.textContent = pct.toFixed(1) + "%";
-            if (detailText) {
-                detailText.innerHTML = `${formatBytes(data.nas.used)} von ${formatBytes(data.nas.total)} belegt<br><span style="color:var(--text-muted); font-size:11px;">(${formatBytes(data.nas.free)} frei)</span>`;
-            }
-            if (pathText) pathText.textContent = data.nas.path;
-        } else {
-            if (circle) circle.style.strokeDashoffset = 364.4;
-            if (percentText) percentText.textContent = "N/A";
-            if (detailText) detailText.innerHTML = `<span class="text-danger">${data.nas.error || 'NAS nicht erreichbar'}</span>`;
-            if (pathText) pathText.textContent = data.nas.path;
+        };
+
+        const resetUsageBar = () => {
+            if (!usageBar) return;
+            setUsageBarFill("0%");
+            usageBar.setAttribute("aria-valuenow", "0");
+            usageBar.classList.remove("warning", "danger");
+        };
+
+        if (pathText) {
+            pathText.textContent = nas.path || "-";
+            pathText.title = nas.path ? String(nas.path) : "";
         }
 
-        // 2. Savings Info
+        if (nas.available && nas.usage_unreliable) {
+            dashboardNasPendingMetrics = false;
+            dashboardWarmupRefreshDone = false;
+            // SMB-Netzlaufwerk: Belegung nicht zuverlässig messbar -> nur freien Platz zeigen
+            resetUsageBar();
+            if (detailText) {
+                detailText.textContent = `${formatDashboardBytes(nas.free)} frei (Belegung bei Netzlaufwerk nicht ermittelbar)`;
+            }
+        } else if (nas.available) {
+            dashboardNasPendingMetrics = false;
+            dashboardWarmupRefreshDone = false;
+            const rawPct = Number(nas.used_percent);
+            const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+            if (usageBar) {
+                setUsageBarFill(`${pct.toFixed(1)}%`);
+                usageBar.setAttribute("aria-valuenow", String(Math.round(pct)));
+                usageBar.classList.remove("warning", "danger");
+                if (pct >= 90) {
+                    usageBar.classList.add("danger");
+                } else if (pct >= 75) {
+                    usageBar.classList.add("warning");
+                }
+            }
+            if (detailText) {
+                detailText.textContent = `${formatDashboardBytes(nas.used)} von ${formatDashboardBytes(nas.total)} belegt · ${formatDashboardBytes(nas.free)} frei · ${pct.toFixed(1)} %`;
+            }
+        } else {
+            const rawNasErr = String(nas.error || "NAS nicht erreichbar");
+            const isMetricsWarmup = rawNasErr.startsWith("Lade Speicherdaten");
+            dashboardNasPendingMetrics = isMetricsWarmup;
+            resetUsageBar();
+            if (detailText) {
+                detailText.textContent = "";
+                const errSpan = document.createElement("span");
+                if (isMetricsWarmup) {
+                    errSpan.style.color = "var(--text-muted)";
+                    errSpan.textContent = "Speicherplatz wird berechnet…";
+                } else {
+                    errSpan.className = "text-danger";
+                    errSpan.textContent = rawNasErr;
+                }
+                detailText.appendChild(errSpan);
+            }
+        }
+
+        // 2. Savings & Conversion Summary (K2 Details Footer)
         const savedSpaceVal = document.getElementById("stats-saved-space");
         const savedPercentVal = document.getElementById("stats-saved-percent");
         const sizeInVal = document.getElementById("stats-size-in");
         const sizeOutVal = document.getElementById("stats-size-out");
-        const savingsBar = document.getElementById("stats-savings-bar");
         const totalFilesVal = document.getElementById("stats-total-files");
+        const totalFilesLabel = document.getElementById("stats-total-files-label");
+        const summaryEmptyEl = document.getElementById("conversion-summary-empty");
+        const summaryValuesEl = document.getElementById("conversion-summary-values");
 
-        if (savedSpaceVal) savedSpaceVal.textContent = formatBytes(data.stats.saved_bytes);
-        if (savedPercentVal) savedPercentVal.textContent = data.stats.ratio_percent.toFixed(1) + "%";
-        if (sizeInVal) sizeInVal.textContent = formatBytes(data.stats.size_in_total);
-        if (sizeOutVal) sizeOutVal.textContent = formatBytes(data.stats.size_out_total);
-        if (savingsBar) savingsBar.style.width = data.stats.ratio_percent.toFixed(1) + "%";
-        if (totalFilesVal) totalFilesVal.textContent = data.stats.total_files;
+        const savedBytesTotal = Number(stats.saved_bytes) || 0;
+        const ratioPercent = Number.isFinite(Number(stats.ratio_percent)) ? Number(stats.ratio_percent) : 0;
+        const sizeInTotal = Number(stats.size_in_total) || 0;
+        const sizeOutTotal = Number(stats.size_out_total) || 0;
+        const totalFiles = Number(stats.total_files) || 0;
+        const averageRatio = Number.isFinite(Number(stats.average_ratio)) ? Number(stats.average_ratio) : 0;
+        const hasSizedConversions = totalFiles > 0 && sizeInTotal > 0;
+
+        if (summaryEmptyEl && summaryValuesEl) {
+            if (hasSizedConversions) {
+                summaryEmptyEl.classList.add("hidden");
+                summaryValuesEl.classList.remove("hidden");
+            } else {
+                summaryEmptyEl.textContent = totalFiles > 0
+                    ? `${totalFiles} ${totalFiles === 1 ? "Datei" : "Dateien"} konvertiert (ohne Größendaten)`
+                    : "Noch keine Konvertierungen erfasst";
+                summaryEmptyEl.classList.remove("hidden");
+                summaryValuesEl.classList.add("hidden");
+            }
+        }
+
+        if (savedSpaceVal) savedSpaceVal.textContent = formatDashboardBytes(savedBytesTotal);
+        if (savedPercentVal) savedPercentVal.textContent = `-${ratioPercent.toFixed(1)} %`;
+        if (sizeInVal) sizeInVal.textContent = hasSizedConversions ? formatDashboardBytes(sizeInTotal) : "–";
+        if (sizeOutVal) sizeOutVal.textContent = hasSizedConversions ? formatDashboardBytes(sizeOutTotal) : "–";
+        if (totalFilesVal) totalFilesVal.textContent = String(totalFiles);
+        if (totalFilesLabel) totalFilesLabel.textContent = totalFiles === 1 ? "Datei" : "Dateien";
 
         // 3. Ratio Info
         const averageRatioVal = document.getElementById("stats-average-ratio");
         const averageRatioPercentVal = document.getElementById("stats-average-ratio-percent");
 
-        if (averageRatioVal) averageRatioVal.textContent = data.stats.average_ratio.toFixed(2) + "x";
-        if (averageRatioPercentVal) averageRatioPercentVal.textContent = (data.stats.average_ratio * 100).toFixed(1) + "%";
+        if (averageRatioVal) averageRatioVal.textContent = `${averageRatio.toFixed(2)}×`;
+        if (averageRatioPercentVal) averageRatioPercentVal.textContent = hasSizedConversions ? `${(averageRatio * 100).toFixed(1)} %` : "–";
 
         // 4. Bar Chart for the last 15 entries
         const barChartContainer = document.getElementById("dashboard-bar-chart");
         if (barChartContainer) {
-            barChartContainer.innerHTML = "";
-            const historySlice = data.history.slice(0, 15).reverse(); // show chronological order (left to right)
+            barChartContainer.textContent = "";
+            const historySlice = history.slice(0, 15).reverse(); // show chronological order (left to right)
 
             if (historySlice.length === 0) {
-                barChartContainer.innerHTML = '<div style="width: 100%; display:flex; align-items:center; justify-content:center; height:100%; color:var(--text-muted);">Keine Konvertierungsdaten für das Diagramm vorhanden.</div>';
+                const emptyDiv = document.createElement("div");
+                emptyDiv.style.width = "100%";
+                emptyDiv.style.display = "flex";
+                emptyDiv.style.alignItems = "center";
+                emptyDiv.style.justifyContent = "center";
+                emptyDiv.style.height = "100%";
+                emptyDiv.style.color = "var(--text-muted)";
+                emptyDiv.textContent = "Keine Konvertierungsdaten für das Diagramm vorhanden.";
+                barChartContainer.appendChild(emptyDiv);
             } else {
-                const maxVal = Math.max(...historySlice.map(h => h.size_in), 1);
+                const maxVal = Math.max(...historySlice.map(h => Number(h?.size_in) || 0), 1);
 
-                historySlice.forEach((item, index) => {
-                    const dateObj = new Date(item.timestamp * 1000);
-                    const labelStr = dateObj.toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"});
-                    const timeStr = dateObj.toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"});
+                historySlice.forEach((item) => {
+                    const ts = Number(item?.timestamp) || 0;
+                    const dateObj = new Date(ts * 1000);
+                    const labelStr = ts > 0 ? dateObj.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : "-";
+                    const timeStr = ts > 0 ? dateObj.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "";
 
-                    const percentSaved = Math.max(0, ((item.size_in - item.size_out) / item.size_in) * 100);
-                    const formattedSaved = formatBytes(item.size_in - item.size_out);
+                    const sizeIn = Number(item?.size_in) || 0;
+                    const sizeOut = Number(item?.size_out) || 0;
+                    const savedDiff = Math.max(0, sizeIn - sizeOut);
+                    const percentSaved = sizeIn > 0 ? Math.max(0, (savedDiff / sizeIn) * 100) : 0;
+                    const formattedSaved = formatDashboardBytes(savedDiff);
+                    const codecStr = String(item?.codec || "hevc");
+                    const qualityStr = String(item?.quality ?? "Unbekannt");
 
-                    const heightBg = (item.size_in / maxVal) * 100;
-                    const heightFill = (item.size_out / maxVal) * 100;
+                    const heightBg = Math.max(0, Math.min(100, (sizeIn / maxVal) * 100));
+                    const heightFill = Math.max(0, Math.min(100, (sizeOut / maxVal) * 100));
 
                     const col = document.createElement("div");
                     col.className = "bar-column";
 
-                    col.innerHTML = `
-                        <div class="bar-wrapper">
-                            <div class="bar-bg-est" style="height: ${heightBg.toFixed(1)}%;"></div>
-                            <div class="bar-fill-actual" style="height: ${heightFill.toFixed(1)}%;"></div>
-                        </div>
-                        <div class="bar-tooltip">
-                            <strong>${labelStr} ${timeStr}</strong><br>
-                            Codec: ${item.codec} (Q ${item.quality})<br>
-                            Größe vorher: ${formatBytes(item.size_in)}<br>
-                            Größe nachher: ${formatBytes(item.size_out)}<br>
-                            Ersparnis: <span style="color:var(--accent); font-weight:700;">-${formattedSaved} (-${percentSaved.toFixed(1)}%)</span>
-                        </div>
-                        <div class="bar-label" title="${labelStr}">${labelStr}</div>
-                    `;
+                    const wrapper = document.createElement("div");
+                    wrapper.className = "bar-wrapper";
+                    const bgEst = document.createElement("div");
+                    bgEst.className = "bar-bg-est";
+                    bgEst.style.height = `${heightBg.toFixed(1)}%`;
+                    const fillActual = document.createElement("div");
+                    fillActual.className = "bar-fill-actual";
+                    fillActual.style.height = `${heightFill.toFixed(1)}%`;
+                    wrapper.appendChild(bgEst);
+                    wrapper.appendChild(fillActual);
 
+                    const tooltip = document.createElement("div");
+                    tooltip.className = "bar-tooltip";
+
+                    const titleStrong = document.createElement("strong");
+                    titleStrong.textContent = timeStr ? `${labelStr} ${timeStr}` : labelStr;
+                    tooltip.appendChild(titleStrong);
+                    tooltip.appendChild(document.createElement("br"));
+
+                    const codecLine = document.createElement("div");
+                    codecLine.textContent = `Codec: ${codecStr} (Q ${qualityStr})`;
+                    tooltip.appendChild(codecLine);
+
+                    const beforeLine = document.createElement("div");
+                    beforeLine.textContent = `Größe vorher: ${formatDashboardBytes(sizeIn)}`;
+                    tooltip.appendChild(beforeLine);
+
+                    const afterLine = document.createElement("div");
+                    afterLine.textContent = `Größe nachher: ${formatDashboardBytes(sizeOut)}`;
+                    tooltip.appendChild(afterLine);
+
+                    const savedLine = document.createElement("div");
+                    const savedPrefix = document.createElement("span");
+                    savedPrefix.textContent = "Ersparnis: ";
+                    const savedAccent = document.createElement("span");
+                    savedAccent.style.color = "var(--accent)";
+                    savedAccent.style.fontWeight = "700";
+                    savedAccent.textContent = `-${formattedSaved} (-${percentSaved.toFixed(1)}%)`;
+                    savedLine.appendChild(savedPrefix);
+                    savedLine.appendChild(savedAccent);
+                    tooltip.appendChild(savedLine);
+
+                    const labelDiv = document.createElement("div");
+                    labelDiv.className = "bar-label";
+                    labelDiv.title = labelStr;
+                    labelDiv.textContent = labelStr;
+
+                    col.appendChild(wrapper);
+                    col.appendChild(tooltip);
+                    col.appendChild(labelDiv);
                     barChartContainer.appendChild(col);
                 });
             }
@@ -6841,40 +6971,208 @@ async function loadDashboard() {
 
         // 5. History Table
         if (tableBody) {
-            tableBody.innerHTML = "";
-            if (data.history.length === 0) {
-                tableBody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding: 30px; color: var(--text-muted);">Keine Verlaufsdaten vorhanden.</td></tr>';
+            tableBody.textContent = "";
+            if (history.length === 0) {
+                renderTableMessageRow("Keine Verlaufsdaten vorhanden.", { color: "var(--text-muted)" });
             } else {
-                data.history.forEach(item => {
+                history.forEach((item) => {
                     const tr = document.createElement("tr");
 
+                    const ts = Number(item?.timestamp) || 0;
                     let dateStr = "-";
-                    if (item.timestamp > 0) {
-                        const d = new Date(item.timestamp * 1000);
-                        dateStr = `${d.toLocaleDateString("de-DE")} ${d.toLocaleTimeString("de-DE", {hour: '2-digit', minute:'2-digit'})} Uhr`;
+                    if (ts > 0) {
+                        const d = new Date(ts * 1000);
+                        dateStr = `${d.toLocaleDateString("de-DE")} ${d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr`;
                     }
 
-                    const savedBytes = Math.max(0, item.size_in - item.size_out);
-                    const savedPct = item.size_in > 0 ? ((savedBytes / item.size_in) * 100) : 0;
+                    const codecStr = String(item?.codec || "hevc");
+                    const qualityStr = String(item?.quality ?? "Unbekannt");
+                    const sizeIn = Number(item?.size_in) || 0;
+                    const sizeOut = Number(item?.size_out) || 0;
+                    const ratioVal = Number.isFinite(Number(item?.ratio))
+                        ? Number(item.ratio)
+                        : (sizeIn > 0 ? sizeOut / sizeIn : 0);
+                    const savedBytes = Math.max(0, sizeIn - sizeOut);
+                    const savedPct = sizeIn > 0 ? ((savedBytes / sizeIn) * 100) : 0;
 
-                    tr.innerHTML = `
-                        <td>${dateStr}</td>
-                        <td><span class="badge" style="background:rgba(var(--primary-rgb), 0.15); color:var(--primary);">${item.codec.toUpperCase()} (Q:${item.quality})</span></td>
-                        <td>${formatBytes(item.size_in)}</td>
-                        <td>${formatBytes(item.size_out)}</td>
-                        <td style="color: var(--accent); font-weight:600;">-${formatBytes(savedBytes)} (-${savedPct.toFixed(1)}%)</td>
-                        <td>${item.ratio.toFixed(2)}x</td>
-                    `;
+                    const tdDate = document.createElement("td");
+                    tdDate.textContent = dateStr;
+
+                    const tdCodec = document.createElement("td");
+                    const codecBadge = document.createElement("span");
+                    codecBadge.className = "badge";
+                    codecBadge.style.background = "rgba(var(--primary-rgb), 0.15)";
+                    codecBadge.style.color = "var(--primary)";
+                    codecBadge.textContent = `${codecStr.toUpperCase()} (Q:${qualityStr})`;
+                    tdCodec.appendChild(codecBadge);
+
+                    const tdSizeIn = document.createElement("td");
+                    tdSizeIn.textContent = formatDashboardBytes(sizeIn);
+
+                    const tdSizeOut = document.createElement("td");
+                    tdSizeOut.textContent = formatDashboardBytes(sizeOut);
+
+                    const tdSaved = document.createElement("td");
+                    tdSaved.style.color = "var(--accent)";
+                    tdSaved.style.fontWeight = "600";
+                    tdSaved.textContent = `-${formatDashboardBytes(savedBytes)} (-${savedPct.toFixed(1)}%)`;
+
+                    const tdRatio = document.createElement("td");
+                    tdRatio.textContent = `${ratioVal.toFixed(2)}x`;
+
+                    tr.appendChild(tdDate);
+                    tr.appendChild(tdCodec);
+                    tr.appendChild(tdSizeIn);
+                    tr.appendChild(tdSizeOut);
+                    tr.appendChild(tdSaved);
+                    tr.appendChild(tdRatio);
                     tableBody.appendChild(tr);
                 });
             }
         }
-
     } catch (error) {
         console.error("Error loading dashboard data:", error);
-        if (tableBody) {
-            tableBody.innerHTML = `<tr><td colspan="6" class="text-center text-danger" style="padding: 30px;">Fehler beim Laden der Dashboard-Statistiken: ${error.message}</td></tr>`;
+        renderTableMessageRow(
+            `Fehler beim Laden der Dashboard-Statistiken: ${error?.message || "Unbekannter Fehler"}`,
+            { className: "text-center text-danger" }
+        );
+    }
+}
+
+function formatLibraryFreshness(finishedAt, nowSec = Date.now() / 1000) {
+    const rawTs = Number(finishedAt);
+    if (!Number.isFinite(rawTs) || rawTs <= 0) return "";
+    const tsSec = rawTs > 1e11 ? rawTs / 1000 : rawTs;
+    const diffSec = Math.max(0, Math.floor(nowSec - tsSec));
+    if (diffSec < 60) return "Zuletzt geprüft gerade eben";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `Zuletzt geprüft vor ${diffMin} Min.`;
+    const diffHours = Math.floor(diffMin / 60);
+    if (diffHours < 24) return `Zuletzt geprüft vor ${diffHours} Std.`;
+    const diffDays = Math.floor(diffHours / 24);
+    return `Zuletzt geprüft vor ${diffDays} ${diffDays === 1 ? "Tag" : "Tagen"}`;
+}
+
+async function loadHomeLibrarySummary() {
+    const badgeEl = document.getElementById("home-library-health-badge");
+    const freshnessEl = document.getElementById("home-library-freshness");
+    const countsEl = document.getElementById("home-library-counts");
+
+    const setBadge = (variantClass, labelText) => {
+        if (!badgeEl) return;
+        badgeEl.className = `status-badge ${variantClass} home-library-badge`;
+        badgeEl.textContent = labelText;
+    };
+
+    try {
+        const response = await fetch("/api/nas/health-status");
+        if (!response.ok) {
+            throw new Error(`Health-Status antwortete mit Code ${response.status}`);
         }
+        const data = await response.json();
+        if (!data || typeof data !== "object") {
+            setBadge("neutral", "○ Noch nicht geprüft");
+            if (freshnessEl) freshnessEl.textContent = "";
+            return;
+        }
+
+        const status = String(data.status || "idle");
+        const finishedAt = Number(data.finished_at);
+        const hasFinishedAt = Number.isFinite(finishedAt) && finishedAt > 0;
+
+        const mediaStructure = data.media_structure && typeof data.media_structure === "object"
+            ? data.media_structure
+            : {};
+        const moviesList = Array.isArray(mediaStructure.movies) ? mediaStructure.movies : [];
+        const seriesList = Array.isArray(mediaStructure.series) ? mediaStructure.series : [];
+        const moviesCount = moviesList.length;
+        const seriesCount = seriesList.length;
+        const episodesCount = seriesList.reduce((acc, seriesItem) => {
+            const seasons = Array.isArray(seriesItem?.seasons) ? seriesItem.seasons : [];
+            const seriesEpisodes = seasons.reduce((seasonAcc, seasonItem) => {
+                const episodes = Array.isArray(seasonItem?.episodes) ? seasonItem.episodes : [];
+                return seasonAcc + episodes.length;
+            }, 0);
+            return acc + seriesEpisodes;
+        }, 0);
+        const hasMediaCounts = moviesCount > 0 || seriesCount > 0 || episodesCount > 0;
+        const ignoredCount = Math.max(0, Number(data.ignored_count) || 0);
+
+        const summary = data.summary && typeof data.summary === "object" ? data.summary : {};
+        const criticalCount = Number(summary.critical) || 0;
+        const warningCount = Number(summary.warning) || 0;
+        const infoCount = Number(summary.info) || 0;
+        const summaryFindings = criticalCount + warningCount + infoCount;
+        const issuesListCount = Array.isArray(data.issues) ? data.issues.length : 0;
+        const totalFindings = summaryFindings > 0 ? summaryFindings : issuesListCount;
+
+        // 1. Status-Badge (immer Symbol + Text)
+        if (status === "running") {
+            setBadge("warning", "◌ Prüfung läuft…");
+        } else if (status === "idle" && !hasFinishedAt) {
+            setBadge("neutral", "○ Noch nicht geprüft");
+        } else if (status === "error") {
+            setBadge("offline", "! Letzte Prüfung fehlgeschlagen");
+        } else if (status === "cancelled") {
+            setBadge("warning", "! Letzte Prüfung abgebrochen");
+        } else if (totalFindings === 0) {
+            setBadge("online", "✓ Alles in Ordnung");
+        } else {
+            const findingWord = totalFindings === 1 ? "Befund" : "Befunde";
+            setBadge(criticalCount > 0 ? "offline" : "warning", `● ${totalFindings} ${findingWord}`);
+        }
+
+        // 2. Ruhige graue Frische-Angabe (keine Alterungsfärbung)
+        if (freshnessEl) {
+            freshnessEl.textContent = hasFinishedAt ? formatLibraryFreshness(finishedAt) : "";
+        }
+
+        // 3. Bestandszeile (strikt DOM-API / textContent, keine Phantom-Nullen vor erstem Scan)
+        if (countsEl) {
+            const shouldShowCounts = status === "done"
+                || hasFinishedAt
+                || ((status === "running" || status === "error" || status === "cancelled") && hasMediaCounts);
+
+            countsEl.textContent = "";
+            if (shouldShowCounts) {
+                countsEl.classList.remove("home-library-counts--empty");
+                const appendMetric = (value, label, withSeparator) => {
+                    if (withSeparator) {
+                        const sep = document.createElement("span");
+                        sep.textContent = " · ";
+                        countsEl.appendChild(sep);
+                    }
+                    const strong = document.createElement("strong");
+                    strong.textContent = String(value);
+                    countsEl.appendChild(strong);
+                    const suffix = document.createElement("span");
+                    suffix.textContent = ` ${label}`;
+                    countsEl.appendChild(suffix);
+                };
+                appendMetric(moviesCount, "Filme", false);
+                appendMetric(seriesCount, "Serien", true);
+                appendMetric(episodesCount, "Episoden", true);
+                if (ignoredCount > 0) {
+                    const ignoredSpan = document.createElement("span");
+                    ignoredSpan.className = "home-library-ignored";
+                    ignoredSpan.textContent = ` (+${ignoredCount} ignoriert)`;
+                    countsEl.appendChild(ignoredSpan);
+                }
+            } else {
+                countsEl.classList.add("home-library-counts--empty");
+                if (status === "running") {
+                    countsEl.textContent = "Bibliotheks-Prüfung läuft — Bestand wird ermittelt…";
+                } else if (status === "error" || status === "cancelled") {
+                    countsEl.textContent = "Keine vollständigen Bestandsdaten aus der letzten Prüfung.";
+                } else {
+                    countsEl.textContent = "Noch kein Scan durchgeführt — starte eine erste Prüfung über „Bibliothek pflegen öffnen“.";
+                }
+            }
+        }
+    } catch (error) {
+        console.error("Error loading home library summary:", error);
+        setBadge("neutral", "○ Status nicht verfügbar");
+        if (freshnessEl) freshnessEl.textContent = "";
     }
 }
 
@@ -9275,6 +9573,9 @@ async function pollQueue() {
     }
 }
 
+let prevQueueHadActiveJobs = undefined;
+let queueCompletionRefreshInFlight = false;
+
 function renderQueue(jobs) {
     const list = document.getElementById("queue-list");
     const badge = document.getElementById("queue-badge");
@@ -9283,6 +9584,24 @@ function renderQueue(jobs) {
     currentQueueJobs = Array.isArray(jobs) ? jobs : [];
     if (typeof globalThis !== 'undefined') {
         globalThis.currentQueueJobs = currentQueueJobs;
+    }
+
+    const hasActive = currentQueueJobs.some(j => j && isQueueJobActive(j.status));
+    const justFinishedQueue = prevQueueHadActiveJobs === true && hasActive === false;
+    prevQueueHadActiveJobs = hasActive;
+    if (justFinishedQueue && !queueCompletionRefreshInFlight && (typeof loadDashboard === "function" || typeof loadHomeLibrarySummary === "function")) {
+        queueCompletionRefreshInFlight = true;
+        const refreshTasks = [];
+        if (typeof loadDashboard === "function") {
+            refreshTasks.push(Promise.resolve().then(() => loadDashboard()).catch(() => {}));
+        }
+        if (typeof loadHomeLibrarySummary === "function") {
+            refreshTasks.push(Promise.resolve().then(() => loadHomeLibrarySummary()).catch(() => {}));
+        }
+        Promise.all(refreshTasks)
+            .finally(() => {
+                queueCompletionRefreshInFlight = false;
+            });
     }
 
     const activeSet = new Set();
@@ -10252,6 +10571,9 @@ document.addEventListener("DOMContentLoaded", () => {
 async function updateHomepageData(statusData) {
     if (!statusData) return;
 
+    const threshInbox = parseFloat(document.getElementById("set-monitor-inbox-gb")?.value) || 50.0;
+    const threshOutbox = parseFloat(document.getElementById("set-monitor-outbox-gb")?.value) || 50.0;
+
     // 0. Update Workspace Folder Sizes
     const inboxSizeDisplay = document.getElementById("inbox-size-display");
     const outboxSizeDisplay = document.getElementById("outbox-size-display");
@@ -10259,21 +10581,29 @@ async function updateHomepageData(statusData) {
         if (statusData.metrics_loading) {
             inboxSizeDisplay.textContent = "Berechne...";
         } else {
-            const rawInboxBytes = statusData.inbox_bytes || 0;
+            const rawInboxBytes = Number(statusData.inbox_bytes) || 0;
             inboxSizeDisplay.textContent = `Größe: ${formatBytes(rawInboxBytes)}`;
         }
     }
     if (outboxSizeDisplay) {
         if (statusData.metrics_loading) {
+            outboxSizeDisplay.style.color = "var(--text-muted)";
             outboxSizeDisplay.textContent = "Berechne...";
         } else {
-            const rawOutboxBytes = statusData.outbox_bytes || 0;
-            if (rawOutboxBytes > 0) {
-                outboxSizeDisplay.style.color = "var(--danger)";
-                outboxSizeDisplay.textContent = `Größe: ${formatBytes(rawOutboxBytes)} (nicht leer)`;
+            const rawOutboxBytes = Number(statusData.outbox_bytes) || 0;
+            const computedOutboxGb = rawOutboxBytes / (1024 ** 3);
+            const outboxSizeGb = (typeof statusData.outbox_size_gb === "number" && Number.isFinite(statusData.outbox_size_gb) && statusData.outbox_size_gb > 0)
+                ? statusData.outbox_size_gb
+                : computedOutboxGb;
+            if (rawOutboxBytes <= 0) {
+                outboxSizeDisplay.style.color = "var(--text-muted)";
+                outboxSizeDisplay.textContent = `Größe: ${formatBytes(0)} (leer)`;
+            } else if (outboxSizeGb > threshOutbox) {
+                outboxSizeDisplay.style.color = "var(--warning)";
+                outboxSizeDisplay.textContent = `Größe: ${formatBytes(rawOutboxBytes)}`;
             } else {
                 outboxSizeDisplay.style.color = "var(--text-muted)";
-                outboxSizeDisplay.textContent = `Größe: ${formatBytes(rawOutboxBytes)} (leer)`;
+                outboxSizeDisplay.textContent = `Größe: ${formatBytes(rawOutboxBytes)}`;
             }
         }
     }
@@ -10282,16 +10612,18 @@ async function updateHomepageData(statusData) {
     const warningBanner = document.getElementById("folder-size-warning");
     const warningText = document.getElementById("folder-size-warning-text");
     if (warningBanner && warningText) {
-        let warnings = [];
-        const inboxSize = statusData.inbox_size_gb || 0;
-        const outboxSize = statusData.outbox_size_gb || 0;
-        const threshInbox = parseFloat(document.getElementById("set-monitor-inbox-gb")?.value) || 50.0;
-        const threshOutbox = parseFloat(document.getElementById("set-monitor-outbox-gb")?.value) || 50.0;
-
         if (statusData.metrics_loading) {
-            warningText.innerHTML = "Speichergrößen werden im Hintergrund berechnet...";
-            warningBanner.classList.remove("hidden");
+            warningText.textContent = "";
+            warningBanner.classList.add("hidden");
         } else {
+            const warnings = [];
+            const inboxSize = (typeof statusData.inbox_size_gb === "number" && Number.isFinite(statusData.inbox_size_gb))
+                ? statusData.inbox_size_gb
+                : ((Number(statusData.inbox_bytes) || 0) / (1024 ** 3));
+            const outboxSize = (typeof statusData.outbox_size_gb === "number" && Number.isFinite(statusData.outbox_size_gb))
+                ? statusData.outbox_size_gb
+                : ((Number(statusData.outbox_bytes) || 0) / (1024 ** 3));
+
             if (inboxSize > threshInbox) {
                 warnings.push(`Der Inbox-Ordner belegt ${inboxSize.toFixed(1)} GB (Schwelle: ${threshInbox} GB).`);
             }
@@ -10299,8 +10631,13 @@ async function updateHomepageData(statusData) {
                 warnings.push(`Der Outbox-Ordner belegt ${outboxSize.toFixed(1)} GB (Schwelle: ${threshOutbox} GB). Denke daran, verarbeitete Projekte zu löschen.`);
             }
 
+            warningText.textContent = "";
             if (warnings.length > 0) {
-                warningText.innerHTML = warnings.join("<br>");
+                warnings.forEach((msg) => {
+                    const line = document.createElement("div");
+                    line.textContent = msg;
+                    warningText.appendChild(line);
+                });
                 warningBanner.classList.remove("hidden");
             } else {
                 warningBanner.classList.add("hidden");
@@ -10308,31 +10645,7 @@ async function updateHomepageData(statusData) {
         }
     }
 
-    // 1. (Inbox-Status wird jetzt von der Smart Inbox abgedeckt)
-
-    // 2. NAS Badge
-    const nasBadge = document.getElementById("hero-nas-badge");
-    if (nasBadge) {
-        nasBadge.className = "status-badge";
-        if (statusData.nas_details && !statusData.nas_details.has_root) {
-            nasBadge.textContent = "Nicht konfiguriert";
-            nasBadge.classList.add("warning");
-        } else if (statusData.nas_status === "connected_but_no_library_paths") {
-            nasBadge.textContent = "Unvollständig";
-            nasBadge.classList.add("warning");
-        } else if (statusData.nas_status === "connected") {
-            nasBadge.textContent = "Verbunden";
-            nasBadge.classList.add("online");
-        } else if (statusData.nas_status === "available_not_mounted") {
-            nasBadge.textContent = "Bereit (Nicht gemountet)";
-            nasBadge.classList.add("warning");
-        } else {
-            nasBadge.textContent = "Offline";
-            nasBadge.classList.add("offline");
-        }
-    }
-
-    // Detailed NAS connection info & buttons on startpage (Approach A)
+    // 1. Detailed NAS connection info & buttons on startpage (null-safe)
     const nasInfoContainer = document.getElementById("hero-nas-connection-info");
     const nasInfoMsg = document.getElementById("hero-nas-info-message");
     const heroConnectBtn = document.getElementById("btn-hero-connect-nas");
@@ -10340,24 +10653,56 @@ async function updateHomepageData(statusData) {
 
     if (nasInfoContainer && nasInfoMsg) {
         const details = statusData.nas_details;
+        const setNasInfoMessage = (svgMarkup, messageText) => {
+            nasInfoMsg.textContent = "";
+            const rowSpan = document.createElement("span");
+            rowSpan.style.display = "inline-flex";
+            rowSpan.style.alignItems = "center";
+            rowSpan.style.gap = "6px";
+            if (svgMarkup) {
+                const iconWrap = document.createElement("span");
+                iconWrap.style.display = "inline-flex";
+                iconWrap.style.alignItems = "center";
+                iconWrap.innerHTML = svgMarkup;
+                rowSpan.appendChild(iconWrap);
+            }
+            const textSpan = document.createElement("span");
+            textSpan.textContent = messageText;
+            rowSpan.appendChild(textSpan);
+            nasInfoMsg.appendChild(rowSpan);
+        };
+
         if (details) {
-            nasInfoContainer.style.display = "block";
-            heroConnectBtn.style.display = "none";
-            heroRefreshBtn.style.display = "none";
+            if (heroConnectBtn) heroConnectBtn.style.display = "none";
+            if (heroRefreshBtn) heroRefreshBtn.style.display = "none";
 
             const runtimeDocker = window.AppCapabilities && window.AppCapabilities.runtime === "docker";
             const mountAllowed = !runtimeDocker;
 
             if (!details.enabled) {
-                nasInfoMsg.innerHTML = '<span style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="15" x2="9" y1="9" y2="15"/><line x1="9" x2="15" y1="9" y2="15"/></svg>NAS-Verbindung in den Einstellungen deaktiviert.</span>';
+                nasInfoContainer.style.display = "block";
+                setNasInfoMessage(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="15" x2="9" y1="9" y2="15"/><line x1="9" x2="15" y1="9" y2="15"/></svg>',
+                    "NAS-Verbindung in den Einstellungen deaktiviert."
+                );
                 nasInfoMsg.style.color = "var(--text-muted)";
             } else if (!details.has_root) {
-                nasInfoMsg.innerHTML = '<span style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="12" y2="16"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>Nicht konfiguriert (Einhängepfad fehlt).</span>';
+                nasInfoContainer.style.display = "block";
+                setNasInfoMessage(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="12" y2="16"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>',
+                    "Nicht konfiguriert (Einhängepfad fehlt)."
+                );
                 nasInfoMsg.style.color = "var(--text-muted)";
-                heroConnectBtn.textContent = "Einrichten";
-                heroConnectBtn.style.display = "inline-block";
+                if (heroConnectBtn) {
+                    heroConnectBtn.textContent = "Einrichten";
+                    heroConnectBtn.style.display = "inline-block";
+                }
             } else if (details.status === "connected_but_no_library_paths") {
-                nasInfoMsg.innerHTML = '<span style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="12" y2="16"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>NAS verbunden, aber keine Bibliotheksordner gefunden.</span>';
+                nasInfoContainer.style.display = "block";
+                setNasInfoMessage(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="12" y2="16"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>',
+                    "NAS verbunden, aber keine Bibliotheksordner gefunden."
+                );
                 nasInfoMsg.style.color = "var(--warning)";
                 if (details.error_message) {
                     const subSpan = document.createElement("span");
@@ -10365,31 +10710,26 @@ async function updateHomepageData(statusData) {
                     subSpan.style.fontSize = "0.9em";
                     subSpan.style.display = "block";
                     subSpan.style.marginTop = "4px";
-                    subSpan.textContent = details.error_message;
+                    subSpan.textContent = String(details.error_message);
                     nasInfoMsg.appendChild(subSpan);
                 }
             } else if (details.status === "connected") {
-                nasInfoMsg.innerHTML = '<span style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check-circle" style="height:14px; width:14px;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>Netzlaufwerk ist eingehängt.</span>';
-                nasInfoMsg.style.color = "var(--success)";
-                if (details.reachable_ip) {
-                    const subSpan = document.createElement("span");
-                    subSpan.style.opacity = "0.7";
-                    subSpan.style.fontSize = "0.9em";
-                    subSpan.style.display = "block";
-                    subSpan.style.marginTop = "4px";
-                    subSpan.textContent = `Letzte erreichbare IP: ${details.reachable_ip}`;
-                    nasInfoMsg.appendChild(subSpan);
-                }
+                nasInfoContainer.style.display = "none";
+                nasInfoMsg.textContent = "";
             } else if (details.status === "available_not_mounted") {
+                nasInfoContainer.style.display = "block";
                 let ipType = "IP-Adresse";
-                if (details.ip_details) {
+                if (Array.isArray(details.ip_details)) {
                     const reachedInfo = details.ip_details.find(info => info.address === details.reachable_ip);
                     if (reachedInfo && reachedInfo.role === "backup") {
                         ipType = "Backup-/Tailscale-IP";
                     }
                 }
 
-                nasInfoMsg.innerHTML = `<span style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="12" y2="16"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>NAS erreichbar via ${ipType} (${escapeHTML(details.reachable_ip || "unbekannt")}), aber nicht eingehängt.</span>`;
+                setNasInfoMessage(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="height:14px; width:14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="12" y2="16"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>',
+                    `NAS erreichbar via ${ipType} (${details.reachable_ip || "unbekannt"}), aber nicht eingehängt.`
+                );
                 nasInfoMsg.style.color = "var(--warning)";
 
                 const subSpan = document.createElement("span");
@@ -10398,7 +10738,10 @@ async function updateHomepageData(statusData) {
                 subSpan.style.display = "block";
                 subSpan.style.marginTop = "4px";
                 if (mountAllowed) {
-                    heroConnectBtn.style.display = "inline-block";
+                    if (heroConnectBtn) {
+                        heroConnectBtn.textContent = "NAS-Verbindung herstellen";
+                        heroConnectBtn.style.display = "inline-block";
+                    }
                     subSpan.textContent = "Der automatische Mount-Vorgang kann Zugangsdaten erfordern.";
                 } else {
                     subSpan.textContent = "Im Docker-Modus muss das Volume vom Host gemountet sein (Volume-Mapping in docker-compose.yml prüfen).";
@@ -10406,7 +10749,8 @@ async function updateHomepageData(statusData) {
                 nasInfoMsg.appendChild(subSpan);
             } else {
                 // offline
-                const checkedStr = details.checked_ips && details.checked_ips.length > 0 ? details.checked_ips.join(" / ") : "";
+                nasInfoContainer.style.display = "block";
+                const checkedStr = Array.isArray(details.checked_ips) && details.checked_ips.length > 0 ? details.checked_ips.join(" / ") : "";
                 if (runtimeDocker) {
                     nasInfoMsg.textContent = "❌ NAS offline (Volume nicht verfügbar).";
                 } else if (checkedStr) {
@@ -10417,7 +10761,7 @@ async function updateHomepageData(statusData) {
                 nasInfoMsg.style.color = "var(--danger)";
 
                 const errDetail = details.error_message;
-                if (errDetail || runtimeDocker || (details.checked_ips && details.checked_ips.length > 1)) {
+                if (errDetail || runtimeDocker || (Array.isArray(details.checked_ips) && details.checked_ips.length > 1)) {
                     const subSpan = document.createElement("span");
                     subSpan.style.opacity = "0.7";
                     subSpan.style.fontSize = "0.9em";
@@ -10431,110 +10775,43 @@ async function updateHomepageData(statusData) {
                     if (runtimeDocker) {
                         if (tipText) tipText += " • ";
                         tipText += "Tipp: Docker-Volume-Mapping in docker-compose.yml prüfen.";
-                        if (details.checked_ips && details.checked_ips.length > 0) {
+                        if (Array.isArray(details.checked_ips) && details.checked_ips.length > 0) {
                             tipText += " (oder VPN/Tailscale auf dem Host prüfen)";
                         }
-                    } else {
-                        if (details.checked_ips && details.checked_ips.length > 1) {
-                            if (tipText) tipText += " • ";
-                            tipText += "Tipp: VPN-Verbindung oder Tailscale prüfen.";
-                        }
+                    } else if (Array.isArray(details.checked_ips) && details.checked_ips.length > 1) {
+                        if (tipText) tipText += " • ";
+                        tipText += "Tipp: VPN-Verbindung oder Tailscale prüfen.";
                     }
                     subSpan.textContent = tipText;
                     nasInfoMsg.appendChild(subSpan);
                 }
-                heroRefreshBtn.style.display = "inline-block";
+                if (heroRefreshBtn) heroRefreshBtn.style.display = "inline-block";
             }
+        } else if (statusData.nas_status && statusData.nas_status !== "connected") {
+            if (heroConnectBtn) heroConnectBtn.style.display = "none";
+            if (heroRefreshBtn) heroRefreshBtn.style.display = "inline-block";
+            nasInfoContainer.style.display = "block";
+            nasInfoMsg.textContent = "NAS nicht verbunden.";
+            nasInfoMsg.style.color = "var(--warning)";
         } else {
             nasInfoContainer.style.display = "none";
         }
     }
 
-    // 3. StreamFab Badge
-    const sfBadge = document.getElementById("hero-streamfab-badge");
-    if (sfBadge) {
-        if (statusData.streamfab_downloads && statusData.streamfab_downloads.length > 0) {
-            sfBadge.textContent = `${statusData.streamfab_downloads.length} Datei(en)`;
-            sfBadge.className = "status-badge warning";
-        } else {
-            sfBadge.textContent = "Leer";
-            sfBadge.className = "status-badge neutral";
-        }
+    if (!statusData.metrics_loading && dashboardNasPendingMetrics && !dashboardWarmupRefreshDone && !dashboardMetricsRefreshInFlight && typeof loadDashboard === "function") {
+        dashboardNasPendingMetrics = false;
+        dashboardWarmupRefreshDone = true;
+        dashboardMetricsRefreshInFlight = true;
+        Promise.resolve()
+            .then(() => loadDashboard())
+            .catch(() => {})
+            .finally(() => {
+                dashboardMetricsRefreshInFlight = false;
+            });
     }
-
-
 
     initSmartInboxRefreshControls();
-    const inboxRefreshPromise = refreshSmartInbox({ force: false });
-    const statsFetchPromise = Promise.resolve(
-        typeof fetchStats === "function"
-            ? fetchStats()
-            : fetch("/api/stats").then((r) => (r && r.ok ? r.json() : null))
-    ).then((data) => ({ ok: true, data }), (error) => ({ ok: false, error }));
-
-    // 4. Fetch Stats for NAS capacity and space savings
-    try {
-        const statsOutcome = await statsFetchPromise;
-        if (!statsOutcome.ok) throw statsOutcome.error;
-        const statsData = statsOutcome.data;
-        if (statsData) {
-            // NAS storage
-            const nasInfo = statsData.nas;
-            const progress = document.getElementById("hero-nas-progress");
-            const usageText = document.getElementById("hero-nas-usage-text");
-            const heroStorageLabel = document.getElementById("hero-storage-label");
-            if (heroStorageLabel && nasInfo) heroStorageLabel.textContent = (nasInfo.name || "Speicher") + " Speicherbelegung:";
-            if (statsData.metrics_loading) {
-                if (progress) progress.style.width = "0%";
-                if (usageText) {
-                    usageText.textContent = "Speicherdaten werden im Hintergrund berechnet...";
-                }
-            } else if (nasInfo && nasInfo.available && nasInfo.usage_unreliable) {
-                if (progress) progress.style.width = "0%";
-                if (usageText) {
-                    usageText.textContent = `${formatBytes(nasInfo.free)} frei (Belegung bei Netzlaufwerk nicht ermittelbar)`;
-                }
-            } else if (nasInfo && nasInfo.available) {
-                const pct = nasInfo.used_percent || 0;
-                if (progress) {
-                    progress.style.width = `${pct}%`;
-                    progress.className = "progress-bar";
-                    if (pct >= 90) {
-                        progress.style.background = "var(--danger, #ef4444)";
-                    } else if (pct >= 75) {
-                        progress.style.background = "var(--warning, #f59e0b)";
-                    } else {
-                        progress.style.background = "var(--accent, #3b82f6)";
-                    }
-                }
-                if (usageText) {
-                    usageText.textContent = `${formatBytes(nasInfo.used)} von ${formatBytes(nasInfo.total)} belegt (${formatBytes(nasInfo.free)} frei)`;
-                }
-            } else {
-                if (progress) progress.style.width = "0%";
-                if (usageText) {
-                    usageText.textContent = nasInfo && nasInfo.error ? nasInfo.error : "NAS nicht verfügbar";
-                }
-            }
-
-            // Savings
-            const savedSpace = document.getElementById("hero-saved-space");
-            const convertedText = document.getElementById("hero-converted-files-text");
-            if (statsData.stats) {
-                if (savedSpace) {
-                    savedSpace.textContent = formatBytes(statsData.stats.saved_bytes);
-                }
-                if (convertedText) {
-                    convertedText.textContent = `${statsData.stats.total_files} Konvertierung(en) abgeschlossen`;
-                }
-            }
-        }
-    } catch (e) {
-        console.error("Error fetching stats for homepage:", e);
-    }
-
-    // 5. Wait for parallel Smart Inbox Suggestions fetch
-    await inboxRefreshPromise;
+    await refreshSmartInbox({ force: false });
 }
 
 let smartInboxFetchSeq = 0;
@@ -12605,6 +12882,10 @@ if (typeof globalThis !== 'undefined') {
     globalThis.renderProjectList = renderProjectList;
     globalThis.updateProjectProcessingStatus = updateProjectProcessingStatus;
     globalThis.updateHomepageData = updateHomepageData;
+    globalThis.loadDashboard = loadDashboard;
+    globalThis.loadHomeLibrarySummary = loadHomeLibrarySummary;
+    globalThis.formatLibraryFreshness = formatLibraryFreshness;
+    globalThis.loadStatus = loadStatus;
     globalThis.refreshSmartInbox = refreshSmartInbox;
     globalThis.renderSmartInboxList = renderSmartInboxList;
     globalThis.renderSmartInboxError = renderSmartInboxError;
