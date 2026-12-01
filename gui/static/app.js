@@ -6700,6 +6700,7 @@ function renderDependencyStatus(deps) {
 
 let dashboardNasPendingMetrics = false;
 let dashboardMetricsRefreshInFlight = false;
+let dashboardWarmupRefreshDone = false;
 
 async function loadDashboard() {
     const tableBody = document.getElementById("dashboard-history-tbody");
@@ -6786,6 +6787,7 @@ async function loadDashboard() {
 
         if (nas.available && nas.usage_unreliable) {
             dashboardNasPendingMetrics = false;
+            dashboardWarmupRefreshDone = false;
             // SMB-Netzlaufwerk: Belegung nicht zuverlässig messbar -> nur freien Platz zeigen
             resetUsageBar();
             if (detailText) {
@@ -6793,6 +6795,7 @@ async function loadDashboard() {
             }
         } else if (nas.available) {
             dashboardNasPendingMetrics = false;
+            dashboardWarmupRefreshDone = false;
             const rawPct = Number(nas.used_percent);
             const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
             if (usageBar) {
@@ -10795,8 +10798,9 @@ async function updateHomepageData(statusData) {
         }
     }
 
-    if (!statusData.metrics_loading && dashboardNasPendingMetrics && !dashboardMetricsRefreshInFlight && typeof loadDashboard === "function") {
+    if (!statusData.metrics_loading && dashboardNasPendingMetrics && !dashboardWarmupRefreshDone && !dashboardMetricsRefreshInFlight && typeof loadDashboard === "function") {
         dashboardNasPendingMetrics = false;
+        dashboardWarmupRefreshDone = true;
         dashboardMetricsRefreshInFlight = true;
         Promise.resolve()
             .then(() => loadDashboard())
