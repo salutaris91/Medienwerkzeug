@@ -141,7 +141,7 @@ body.theme-apple-black {
     --accent: #0071e3;
     --accent-rgb: 0, 113, 227;
     --accent-glow: rgba(0, 113, 227, 0.25);
-    --accent-gradient: linear-gradient(135deg, #ffffff 0%, #0071e3 100%);
+    --accent-gradient: linear-gradient(135deg, #0071e3 0%, #005bb5 100%);
     --text-main: #f5f5f7;
     --text-muted: #86868b;
     --text-dark: #ffffff;
@@ -171,7 +171,7 @@ body.theme-superfood-light {
     --bg-input: #ffffff;
     --bg-input-focus: #ffffff;
     --bg-hover: #f4e6da;
-    --logo-gradient: linear-gradient(135deg, #ffffff 30%, #f08aa0 100%);
+    --logo-gradient: linear-gradient(135deg, #1b3456 30%, #d45d79 100%);
     --bg-sticky: #ffffff;
     --bg-card: #ffffff;
     --bg-main: #ffffff;
@@ -240,7 +240,8 @@ textarea:focus-visible {
    HEADER & APP STRUCTURE
    ========================================================================== */
 .app-header {
-    background: rgba(15, 23, 42, 0.8);
+    background: var(--bg-surface);
+    background: color-mix(in oklab, var(--bg-surface) 88%, transparent);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border-glass);
@@ -310,7 +311,7 @@ textarea:focus-visible {
     display: flex;
     align-items: center;
     gap: 8px;
-    background: rgba(0, 0, 0, 0.2);
+    background: var(--bg-card);
     padding: 6px 12px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-glass);
@@ -350,6 +351,15 @@ textarea:focus-visible {
 .status-badge.neutral {
     background: rgba(148, 163, 184, 0.12);
     color: var(--text-muted);
+}
+
+body.theme-apple-black .status-badge.neutral {
+    color: #a1a1a6;
+}
+
+body.theme-superfood-light .status-badge.neutral {
+    background: rgba(27, 52, 86, 0.08);
+    color: #365268;
 }
 
 .status-badge.error {
@@ -450,11 +460,11 @@ textarea:focus-visible {
     border-radius: var(--radius-lg);
     padding: 25px;
     box-shadow: var(--shadow-glass);
-    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s ease, border-color 0.3s ease;
+    transition: box-shadow 0.3s ease, border-color 0.3s ease;
     position: relative;
 }
 
-.card::before {
+.interactive-card::before {
     content: "";
     position: absolute;
     top: 0;
@@ -472,7 +482,7 @@ textarea:focus-visible {
     transition: opacity 0.5s ease;
 }
 
-body.theme-apple-black .card::before {
+body.theme-apple-black .interactive-card::before {
     background: radial-gradient(
         800px circle at var(--mouse-x, 0px) var(--mouse-y, 0px),
         rgba(0, 113, 227, 0.1),
@@ -480,23 +490,23 @@ body.theme-apple-black .card::before {
     );
 }
 
-.card:hover::before {
+.interactive-card:hover::before {
     opacity: 1;
 }
 
-.card:hover {
+.interactive-card:hover {
     transform: translateY(-2px);
     box-shadow: 0 15px 35px rgba(0,0,0,0.4), 0 0 30px rgba(var(--primary-rgb), 0.08);
     border-color: rgba(255, 255, 255, 0.15);
 }
 
-body.theme-apple-black .card:hover {
+body.theme-apple-black .interactive-card:hover {
     transform: translateY(-2px);
     box-shadow: 0 15px 35px rgba(0,0,0,0.7), 0 0 20px rgba(var(--accent-rgb), 0.15);
     border-color: rgba(255, 255, 255, 0.2);
 }
 
-body.theme-superfood-light .card::before {
+body.theme-superfood-light .interactive-card::before {
     background: radial-gradient(
         800px circle at var(--mouse-x, 0px) var(--mouse-y, 0px),
         rgba(240, 138, 160, 0.12),
@@ -504,20 +514,15 @@ body.theme-superfood-light .card::before {
     );
 }
 
-body.theme-superfood-light .card:hover {
+body.theme-superfood-light .interactive-card:hover {
     transform: translateY(-2px);
     box-shadow: 0 15px 35px rgba(27, 52, 86, 0.1), 0 0 20px rgba(var(--accent-rgb), 0.1);
     border-color: rgba(27, 52, 86, 0.2);
 }
 
 /* Neutralize glows/shadows and light-cones for Default Deep Space Theme */
-body.theme-deep-space .card::before {
+body.theme-deep-space .interactive-card::before {
     display: none !important;
-}
-body.theme-deep-space .card:hover {
-    transform: none !important;
-    box-shadow: var(--shadow-glass) !important;
-    border-color: var(--border-glass) !important;
 }
 body.theme-deep-space .interactive-card:hover {
     transform: none !important;
@@ -607,8 +612,19 @@ body.theme-deep-space .console-body {
 }
 
 .btn-primary:hover {
-    background: linear-gradient(135deg, #f472b6, #a78bfa);
-    box-shadow: 0 4px 20px rgba(236, 72, 153, 0.4);
+    background: var(--accent-hover, var(--accent));
+    background: color-mix(in oklab, var(--accent) 88%, black);
+    box-shadow: 0 4px 16px var(--accent-glow);
+}
+
+body.theme-apple-black .btn-primary {
+    background: var(--accent);
+    color: #ffffff;
+}
+
+body.theme-apple-black .btn-primary:hover {
+    background: #0077ed;
+    background: color-mix(in oklab, var(--accent) 90%, white);
 }
 
 .btn-accent {
@@ -2871,7 +2887,6 @@ button.tooltip-trigger {
 
 body.runtime-docker .project-item-delete,
 body.runtime-docker .dup-delete,
-body.runtime-docker #nas-status-container,
 body.runtime-docker #btn-connect-nas,
 body.runtime-docker #btn-settings-browse-inbox,
 body.runtime-docker #btn-settings-browse-outbox,
@@ -2917,7 +2932,9 @@ body.runtime-docker .docker-only-info {
 @media (prefers-reduced-motion: reduce) {
     .help-icon,
     .tooltip-trigger,
-    .project-item {
+    .project-item,
+    .interactive-card,
+    .btn {
         transition: none;
     }
 
@@ -2925,8 +2942,10 @@ body.runtime-docker .docker-only-info {
     .help-icon:focus-visible,
     .tooltip-trigger:hover,
     .tooltip-trigger:focus-visible,
-    .project-item:hover {
-        transform: none;
+    .project-item:hover,
+    .interactive-card:hover,
+    .btn:hover {
+        transform: none !important;
     }
 }
 

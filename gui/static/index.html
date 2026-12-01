@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=131">
+    <link rel="stylesheet" href="style.css?v=132">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -289,6 +289,7 @@
             </div>
         </div>
 
+        <div class="status-indicators">
             <button class="btn btn-accent-outline inline-style-1" id="header-queue-btn" >
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clipboard-list" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg> Warteschlange
                 <span id="header-queue-badge" aria-live="polite" class="badge hidden inline-style-2" >0</span>
@@ -451,15 +452,6 @@
                             <div class="smart-inbox-skeleton" aria-hidden="true"><div class="skeleton-checkbox"></div><div class="skeleton-body"><div class="skeleton-line skeleton-line--title"></div><div class="skeleton-line skeleton-line--meta"></div></div><div class="skeleton-actions"><div class="skeleton-btn"></div><div class="skeleton-btn skeleton-btn--primary"></div></div></div>
                         </div>
                     </div>
-
-                    <!-- Warteschlangen-Kompakt-Status -->
-                    <div id="dashboard-queue-compact" style="margin-top: 16px; padding: 12px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); border-radius: 6px; display: none; align-items: center; justify-content: space-between; gap: 12px;">
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                            <span class="loading-spinner" id="queue-compact-spinner" style="width: 14px; height: 14px; border-width: 2px; margin: 0;"></span>
-                            <span id="queue-compact-status-text" style="font-size: 0.85em; color: var(--text-main);">Verarbeitung läuft...</span>
-                        </div>
-                        <button class="btn btn-secondary btn-xs" id="btn-queue-compact-open">Warteschlange anzeigen</button>
-                    </div>
                 </div>
 
                 <!-- BEREICH 2: Medienbestand -->
@@ -513,41 +505,16 @@
                             <div class="stat-path" id="nas-usage-path-text" style="font-size: 0.75em; color: var(--text-muted); opacity: 0.6; margin-top: 4px; font-family: monospace;">-</div>
                         </div>
 
-                        <!-- Cloud/pCloud Storage / Importquellen -->
+                        <!-- Verbindungsstatus -->
                         <div style="display: flex; flex-direction: column; gap: 12px;">
-                            <!-- Connection Status / Importquellen Zusammenfassung -->
                             <div class="card" style="margin-top: 0; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px;">
-                                <h4 style="margin: 0 0 10px 0; font-size: 0.9em; color: var(--text-main);">Verbindungen &amp; Quellen</h4>
-                                <div class="connection-status-row" style="display: flex; flex-direction: column; gap: 8px;">
-                                    <div class="connection-item" style="display: flex; justify-content: space-between; align-items: center;">
-                                        <span class="connection-label" style="font-size: 0.85em; color: var(--text-muted);">NAS-Verbindung:</span>
-                                        <span class="status-badge offline" id="hero-nas-badge" aria-live="polite">Lade...</span>
-                                    </div>
-                                    <div class="connection-item" style="display: flex; justify-content: space-between; align-items: center;">
-                                        <span class="connection-label" style="font-size: 0.85em; color: var(--text-muted);">Importquellen:</span>
-                                        <span class="status-badge" id="hero-streamfab-badge" aria-live="polite">Prüfe...</span>
-                                    </div>
-                                </div>
+                                <h4 style="margin: 0 0 10px 0; font-size: 0.9em; color: var(--text-main);">NAS-Verbindung</h4>
                                 <div id="hero-nas-connection-info" style="margin-top: 10px; font-size: 0.8em; color: var(--text-muted); border-top: 1px solid rgba(255,255,255,0.05); padding-top: 8px; display: none;">
                                     <p id="hero-nas-info-message" style="margin: 0; line-height: 1.4;"></p>
                                     <div id="hero-nas-action-container" style="margin-top: 8px; display: flex; gap: 6px;">
                                         <button class="btn btn-xs btn-accent" id="btn-hero-connect-nas" style="display: none;" type="button">NAS-Verbindung herstellen</button>
                                         <button class="btn btn-xs btn-secondary" id="btn-hero-refresh-nas" style="display: none;" type="button">Verbindung prüfen</button>
                                     </div>
-                                </div>
-                            </div>
-
-                            <!-- pCloud / Backup-Belegung -->
-                            <div class="card" style="margin-top: 0; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px; display: flex; flex-direction: column; justify-content: space-between; flex-grow: 1;">
-                                <h4 style="margin: 0 0 8px 0; font-size: 0.9em; color: var(--text-main);" id="backup-target-title">Backup Speicherziel (Cloud)</h4>
-                                <div id="backup-target-status" style="font-size: 0.85em; color: var(--text-muted);">
-                                    <span id="backup-target-desc">Keine Belegungsdaten erfasst / Backup-Sync inaktiv</span>
-                                </div>
-                                <div id="backup-target-capacity-row" style="margin-top: 10px; display: none;">
-                                    <div class="progress-bar-container" style="height: 6px; background: rgba(255,255,255,0.05); border-radius: 3px; overflow: hidden; margin-bottom: 6px;">
-                                        <div class="progress-bar" id="backup-target-progress" style="width: 0%; height: 100%; background: var(--accent);"></div>
-                                    </div>
-                                    <span id="backup-target-usage-text" style="font-size: 0.8em; color: var(--text-muted);">-</span>
                                 </div>
                             </div>
                         </div>
@@ -2351,7 +2318,7 @@ group_add:
     </div>
 </div>
 
-    <script type="module" src="app.js?v=131"></script>
+    <script type="module" src="app.js?v=132"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
