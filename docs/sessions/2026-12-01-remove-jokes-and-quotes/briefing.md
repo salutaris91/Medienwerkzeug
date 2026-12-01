@@ -1,3 +1,16 @@
+---
+kind: plan
+status: approved
+roadmap_item: "103"
+session: 2026-12-01-remove-jokes-and-quotes
+fp1_approved_by: alex
+fp1_approved_on: 2026-12-01
+fp1_approval_quote: "ja Ansatz B, Mach gerne den Plan und lass den internen Reviewer drüber schauenb, insbeosndere im Hinblick auf Querverweise"
+approved_by: alex
+approved_on: 2026-12-01
+approval_quote: "j GO"
+---
+
 # Briefing & Approved ADR-Plan (`ROADMAP #103`): Vollständiger Rückbau von „Witz des Tages“ & „Zitat des Tages“ (Ansatz B)
 
 ## Freigaben (Alex-Zitate)
