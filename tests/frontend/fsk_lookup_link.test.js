@@ -152,9 +152,10 @@ test('#102 AK3: Series NFO-Agent and FSK-Batch modal sync lookup link for single
     // HTML semantics check: #nfo-agent-show-fsk-lookup is outside <label for="nfo-agent-show-fsk">
     assert.match(indexHtml, /<label for="nfo-agent-show-fsk">Altersfreigabe[\s\S]*?<\/label>\s*<select id="nfo-agent-show-fsk">/);
     assert.match(indexHtml, /<a id="nfo-agent-show-fsk-lookup"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/);
+    assert.match(indexHtml, /<a id="nfo-agent-episodes-fsk-lookup"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/);
     assert.match(indexHtml, /<a id="fsk-batch-lookup-link"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/);
 
-    // VM test of app.js helpers
+    // VM test of app.js helpers (also tests applyFskLookupAnchorSafe fallback without injected syncFskLookupAnchor)
     const byId = new Map();
     const makeNode = (id) => {
         const classes = new Set(['hidden']);
@@ -166,6 +167,10 @@ test('#102 AK3: Series NFO-Agent and FSK-Batch modal sync lookup link for single
             target: '',
             rel: '',
             title: '',
+            textContent: '',
+            innerHTML: '',
+            checked: false,
+            disabled: false,
             style: {},
             dataset: {},
             classList: {
@@ -176,6 +181,7 @@ test('#102 AK3: Series NFO-Agent and FSK-Batch modal sync lookup link for single
             setAttribute(k, v) { attrs.set(k, String(v)); },
             getAttribute(k) { return attrs.get(k) || null; },
             removeAttribute(k) { attrs.delete(k); },
+            appendChild(ch) { return ch; },
             querySelectorAll: () => [],
             addEventListener() {},
         };
@@ -183,10 +189,54 @@ test('#102 AK3: Series NFO-Agent and FSK-Batch modal sync lookup link for single
         return node;
     };
 
-    ['nfo-agent-show-title', 'nfo-agent-search-title', 'nfo-agent-show-year', 'nfo-agent-show-fsk-lookup', 'fsk-batch-lookup-link'].forEach(makeNode);
+    [
+        'modal-nfo-agent',
+        'modal-fsk-batch-preview',
+        'nfo-agent-current-path',
+        'nfo-agent-media-type',
+        'nfo-agent-provider',
+        'nfo-agent-season',
+        'nfo-agent-season-container',
+        'nfo-agent-episodes-section',
+        'nfo-agent-modal-title',
+        'nfo-agent-search-label',
+        'nfo-agent-title-label',
+        'nfo-agent-title-label-text',
+        'nfo-agent-files-heading',
+        'nfo-agent-details-heading',
+        'nfo-agent-details-container',
+        'nfo-agent-series-fields',
+        'nfo-agent-movie-editor',
+        'nfo-agent-show-title',
+        'nfo-agent-search-title',
+        'nfo-agent-metadata-id',
+        'nfo-agent-show-year',
+        'nfo-agent-show-plot',
+        'nfo-agent-show-genres',
+        'nfo-agent-show-fsk',
+        'nfo-agent-show-fsk-lookup',
+        'nfo-agent-episodes-fsk-lookup',
+        'nfo-agent-overwrite-nfo',
+        'nfo-agent-main-nfo-status',
+        'nfo-agent-main-nfo-section',
+        'nfo-agent-edit-mode-bar',
+        'nfo-agent-edit-mode-title',
+        'btn-nfo-agent-edit-whole-series',
+        'btn-nfo-agent-edit-back',
+        'nfo-agent-episodes-list',
+        'nfo-agent-log-container',
+        'btn-nfo-agent-submit',
+        'btn-nfo-agent-done',
+        'btn-nfo-agent-search',
+        'nfo-agent-search-results',
+        'nfo-agent-advanced-details',
+        'fsk-batch-lookup-link',
+    ].forEach(makeNode);
+    byId.get('nfo-agent-media-type').value = 'tvshow';
 
+    let pendingFetch = () => new Promise(() => {});
     const sandbox = {
-        window: { fetch: async () => ({ ok: true, json: async () => ({}) }), location: { reload() {} }, addEventListener() {} },
+        window: { fetch: (...a) => pendingFetch(...a), location: { reload() {} }, addEventListener() {} },
         document: {
             cookie: 'mw_csrf_token=t',
             body: makeNode('body'),
@@ -197,10 +247,11 @@ test('#102 AK3: Series NFO-Agent and FSK-Batch modal sync lookup link for single
             querySelector: () => null,
             addEventListener() {},
         },
-        fetch: async () => ({ ok: true, json: async () => ({}) }),
+        fetch: (...a) => pendingFetch(...a),
         Headers: class Headers {},
         URLSearchParams,
-        syncFskLookupAnchor,
+        renderNfoEditor,
+        alert() {},
         console: { log() {}, warn() {}, error() {} },
         sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
         localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
@@ -214,32 +265,70 @@ test('#102 AK3: Series NFO-Agent and FSK-Batch modal sync lookup link for single
     vm.createContext(sandbox);
     vm.runInContext(stripped, sandbox);
 
-    // 1. Series NFO-Agent link sync
+    // 1. Series NFO-Agent link sync in full mode vs episode/season focus mode + full attribute reset on empty
     byId.get('nfo-agent-show-title').value = 'Dark';
     byId.get('nfo-agent-show-year').value = '2017';
     sandbox.syncSeriesNfoAgentFskLookupLink();
     assert.equal(byId.get('nfo-agent-show-fsk-lookup').classList.contains('hidden'), false);
     assert.equal(byId.get('nfo-agent-show-fsk-lookup').getAttribute('href'), 'https://www.google.com/search?q=Dark+2017+FSK');
+    assert.equal(byId.get('nfo-agent-episodes-fsk-lookup').classList.contains('hidden'), true);
+
+    // Episode focus mode exposes #nfo-agent-episodes-fsk-lookup when main editor is hidden
+    sandbox.openNfoAgentModal('/media/Serien/Dark (2017)/Staffel 1', { mode: 'episode', episodeFile: 'S01E01.mkv' });
+    // Immediately after openNfoAgentModal (while /api/scan-project is still pending), previous session's link MUST be cleared!
+    assert.equal(byId.get('nfo-agent-show-fsk-lookup').classList.contains('hidden'), true);
+    assert.equal(byId.get('nfo-agent-show-fsk-lookup').getAttribute('href'), '#');
+    assert.equal(byId.get('nfo-agent-show-fsk-lookup').getAttribute('aria-label'), null);
+    assert.equal(byId.get('nfo-agent-show-fsk-lookup').title, '');
+
+    byId.get('nfo-agent-search-title').value = 'Dark (2017)';
+    sandbox.syncSeriesNfoAgentFskLookupLink();
+    assert.equal(byId.get('nfo-agent-episodes-fsk-lookup').classList.contains('hidden'), false);
+    assert.equal(byId.get('nfo-agent-episodes-fsk-lookup').getAttribute('href'), 'https://www.google.com/search?q=Dark+2017+FSK');
+
+    // Movie mode with missing_nfo falls back to #nfo-agent-search-title
+    const movieHost = createEditorDom();
+    byId.set('nfo-agent-movie-editor', movieHost);
+    byId.get('nfo-agent-media-type').value = 'movie';
+    sandbox.triggerNfoAgentMediaTypeChange();
+    byId.get('nfo-agent-search-title').value = 'A Great Awakening (2026)';
+    sandbox.syncSeriesNfoAgentFskLookupLink();
+    const movieLink = movieHost.children[0].children[1].children[1].children[2].children[0];
+    assert.equal(movieLink.classList.contains('hidden'), false);
+    assert.equal(movieLink.getAttribute('href'), 'https://www.google.com/search?q=A+Great+Awakening+2026+FSK');
 
     // 2. Single movie with generic movie.nfo uses parent folder name
     sandbox.syncFskBatchLookupLink([{ path: '/media/Filme/A Great Awakening (2026)/movie.nfo', media_kind: 'movie' }], 'movie');
     assert.equal(byId.get('fsk-batch-lookup-link').classList.contains('hidden'), false);
     assert.equal(byId.get('fsk-batch-lookup-link').getAttribute('href'), 'https://www.google.com/search?q=A+Great+Awakening+2026+FSK');
 
-    // 3. Multiple episodes of the SAME series keep lookup visible for that series
+    // 3. Episode checkboxes (media_kind: 'episode') with & without series_path, plus season.nfo & S01 folders
     sandbox.syncFskBatchLookupLink([
-        { path: '/media/Serien/Breaking Bad (2008)/Staffel 1/S01E01.nfo', series_path: '/media/Serien/Breaking Bad (2008)', media_kind: 'series' },
-        { path: '/media/Serien/Breaking Bad (2008)/Staffel 1/S01E02.nfo', series_path: '/media/Serien/Breaking Bad (2008)', media_kind: 'series' },
-    ], 'series');
+        { path: '/media/Serien/Breaking Bad (2008)/Staffel 1/S01E01.nfo', series_path: '/media/Serien/Breaking Bad (2008)', media_kind: 'episode' },
+        { path: '/media/Serien/Breaking Bad (2008)/Staffel 1/S01E02.nfo', series_path: '/media/Serien/Breaking Bad (2008)', media_kind: 'episode' },
+    ], 'episode');
     assert.equal(byId.get('fsk-batch-lookup-link').classList.contains('hidden'), false);
     assert.equal(byId.get('fsk-batch-lookup-link').getAttribute('href'), 'https://www.google.com/search?q=Breaking+Bad+2008+FSK');
 
-    // 4. Multi-movie batch across DIFFERENT titles hides the single-title lookup link
+    sandbox.syncFskBatchLookupLink([
+        { path: '/media/Serien/Dark (2017)/Staffel 1/season.nfo', media_kind: 'series' },
+    ], 'series');
+    assert.equal(byId.get('fsk-batch-lookup-link').getAttribute('href'), 'https://www.google.com/search?q=Dark+2017+FSK');
+
+    sandbox.syncFskBatchLookupLink([
+        { path: '/media/Serien/Dark (2017)/S01/S01E01.nfo', media_kind: 'episode' },
+        { path: '/media/Serien/Dark (2017)/S01/S01E02.nfo', media_kind: 'episode' },
+    ], 'episode');
+    assert.equal(byId.get('fsk-batch-lookup-link').classList.contains('hidden'), false);
+    assert.equal(byId.get('fsk-batch-lookup-link').getAttribute('href'), 'https://www.google.com/search?q=Dark+2017+FSK');
+
+    // 4. Multi-movie / multi-series batch across DIFFERENT titles hides the single-title lookup link
     sandbox.syncFskBatchLookupLink([
         { path: '/media/Filme/Film A (2020)/movie.nfo', media_kind: 'movie' },
         { path: '/media/Filme/Film B (2021)/movie.nfo', media_kind: 'movie' },
     ], 'movie');
     assert.equal(byId.get('fsk-batch-lookup-link').classList.contains('hidden'), true);
+    assert.equal(byId.get('fsk-batch-lookup-link').getAttribute('aria-label'), null);
 });
 
 test('#102 AK4: Cache-Busting synchronized at ?v>=134 across index.html, app.js (12 imports), and film_wizard.js (3 imports)', () => {
