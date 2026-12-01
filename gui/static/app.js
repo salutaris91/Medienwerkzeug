@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=132';
-import { cleanSeriesName } from './js/utils.js?v=132';
-import { formatBytes } from './js/format.js?v=132';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=132';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=132';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=132';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=132';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=132';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=132';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=132';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=132';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=132';
+import { applyTheme } from './js/theme.js?v=133';
+import { cleanSeriesName } from './js/utils.js?v=133';
+import { formatBytes } from './js/format.js?v=133';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=133';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=133';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=133';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=133';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=133';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=133';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=133';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=133';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=133';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -563,6 +563,9 @@ document.addEventListener("DOMContentLoaded", () => {
             triggerLaunchQuote();
             if (typeof loadDashboard === "function") {
                 loadDashboard();
+            }
+            if (typeof loadHomeLibrarySummary === "function") {
+                loadHomeLibrarySummary();
             }
         });
     });
@@ -1834,6 +1837,9 @@ function initViews() {
         if (typeof loadDashboard === "function") {
             loadDashboard();
         }
+        if (typeof loadHomeLibrarySummary === "function") {
+            loadHomeLibrarySummary();
+        }
 
         // Reset scroll position to top
         scrollToDetailTop();
@@ -2005,8 +2011,6 @@ function initViews() {
     }
     window.openLibraryView = openLibraryView;
     if (navLibrary) navLibrary.addEventListener("click", openLibraryView);
-    const cardHeroLibrary = document.getElementById("card-hero-library");
-    if (cardHeroLibrary) cardHeroLibrary.addEventListener("click", openLibraryView);
     const btnHomeOpenLibrary = document.getElementById("btn-home-open-library");
     if (btnHomeOpenLibrary) btnHomeOpenLibrary.addEventListener("click", openLibraryView);
 
@@ -6747,68 +6751,60 @@ async function loadDashboard() {
             return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + " " + sizes[i];
         };
 
-        // 1. NAS Storage Info
-        const circle = document.getElementById("nas-usage-circle");
-        const percentText = document.getElementById("nas-usage-percent-text");
+        // 1. NAS Storage Info (flat horizontal progress bar in Kachel 2)
+        const usageBar = document.getElementById("nas-usage-bar");
         const detailText = document.getElementById("nas-usage-detail-text");
         const pathText = document.getElementById("nas-usage-path-text");
 
         // Label aufs aktive Speicherziel umstellen (NAS, Cloud, ... – je nach Fallback)
         const storageLabel = document.getElementById("dashboard-storage-label");
-        if (storageLabel) storageLabel.textContent = `${nas.name || "Speicher"} Speicherbelegung`;
+        if (storageLabel) storageLabel.textContent = String(nas.name || "NAS");
+
+        const setUsageBarFill = (pctStr) => {
+            if (!usageBar || !usageBar.style) return;
+            if (typeof usageBar.style.setProperty === "function") {
+                usageBar.style.setProperty("--fill-pct", pctStr);
+            } else {
+                usageBar.style["--fill-pct"] = pctStr;
+            }
+        };
+
+        const resetUsageBar = () => {
+            if (!usageBar) return;
+            setUsageBarFill("0%");
+            usageBar.setAttribute("aria-valuenow", "0");
+            usageBar.classList.remove("warning", "danger");
+        };
+
+        if (pathText) {
+            pathText.textContent = nas.path || "-";
+            pathText.title = nas.path ? String(nas.path) : "";
+        }
 
         if (nas.available && nas.usage_unreliable) {
             // SMB-Netzlaufwerk: Belegung nicht zuverlässig messbar -> nur freien Platz zeigen
-            if (circle) {
-                circle.style.strokeDashoffset = 364.4;
-                circle.classList.remove("warning", "danger");
-            }
-            if (percentText) percentText.textContent = "–";
+            resetUsageBar();
             if (detailText) {
-                detailText.textContent = "";
-                const freeLine = document.createElement("span");
-                freeLine.textContent = `${formatDashboardBytes(nas.free)} frei`;
-                const br = document.createElement("br");
-                const noteSpan = document.createElement("span");
-                noteSpan.style.color = "var(--text-muted)";
-                noteSpan.style.fontSize = "11px";
-                noteSpan.textContent = "(Belegung bei Netzlaufwerk nicht ermittelbar)";
-                detailText.appendChild(freeLine);
-                detailText.appendChild(br);
-                detailText.appendChild(noteSpan);
+                detailText.textContent = `${formatDashboardBytes(nas.free)} frei (Belegung bei Netzlaufwerk nicht ermittelbar)`;
             }
-            if (pathText) pathText.textContent = nas.path || "-";
         } else if (nas.available) {
-            const pct = Number.isFinite(Number(nas.used_percent)) ? Number(nas.used_percent) : 0;
-            // stroke dasharray is 364.4 (for radius 58, 2 * Math.PI * 58 = 364.42)
-            const offset = 364.4 - (364.4 * pct / 100);
-            if (circle) {
-                circle.style.strokeDashoffset = offset;
-                circle.classList.remove("warning", "danger");
-                if (pct >= 95) {
-                    circle.classList.add("danger");
-                } else if (pct >= 85) {
-                    circle.classList.add("warning");
+            const rawPct = Number(nas.used_percent);
+            const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+            if (usageBar) {
+                setUsageBarFill(`${pct.toFixed(1)}%`);
+                usageBar.setAttribute("aria-valuenow", String(Math.round(pct)));
+                usageBar.classList.remove("warning", "danger");
+                if (pct >= 90) {
+                    usageBar.classList.add("danger");
+                } else if (pct >= 75) {
+                    usageBar.classList.add("warning");
                 }
             }
-            if (percentText) percentText.textContent = `${pct.toFixed(1)}%`;
             if (detailText) {
-                detailText.textContent = "";
-                const usedLine = document.createElement("span");
-                usedLine.textContent = `${formatDashboardBytes(nas.used)} von ${formatDashboardBytes(nas.total)} belegt`;
-                const br = document.createElement("br");
-                const freeSpan = document.createElement("span");
-                freeSpan.style.color = "var(--text-muted)";
-                freeSpan.style.fontSize = "11px";
-                freeSpan.textContent = `(${formatDashboardBytes(nas.free)} frei)`;
-                detailText.appendChild(usedLine);
-                detailText.appendChild(br);
-                detailText.appendChild(freeSpan);
+                detailText.textContent = `${formatDashboardBytes(nas.used)} von ${formatDashboardBytes(nas.total)} belegt · ${formatDashboardBytes(nas.free)} frei · ${pct.toFixed(1)} %`;
             }
-            if (pathText) pathText.textContent = nas.path || "-";
         } else {
-            if (circle) circle.style.strokeDashoffset = 364.4;
-            if (percentText) percentText.textContent = "N/A";
+            resetUsageBar();
             if (detailText) {
                 detailText.textContent = "";
                 const errSpan = document.createElement("span");
@@ -6816,16 +6812,17 @@ async function loadDashboard() {
                 errSpan.textContent = String(nas.error || "NAS nicht erreichbar");
                 detailText.appendChild(errSpan);
             }
-            if (pathText) pathText.textContent = nas.path || "-";
         }
 
-        // 2. Savings Info
+        // 2. Savings & Conversion Summary (K2 Details Footer)
         const savedSpaceVal = document.getElementById("stats-saved-space");
         const savedPercentVal = document.getElementById("stats-saved-percent");
         const sizeInVal = document.getElementById("stats-size-in");
         const sizeOutVal = document.getElementById("stats-size-out");
-        const savingsBar = document.getElementById("stats-savings-bar");
         const totalFilesVal = document.getElementById("stats-total-files");
+        const totalFilesLabel = document.getElementById("stats-total-files-label");
+        const summaryEmptyEl = document.getElementById("conversion-summary-empty");
+        const summaryValuesEl = document.getElementById("conversion-summary-values");
 
         const savedBytesTotal = Number(stats.saved_bytes) || 0;
         const ratioPercent = Number.isFinite(Number(stats.ratio_percent)) ? Number(stats.ratio_percent) : 0;
@@ -6834,19 +6831,29 @@ async function loadDashboard() {
         const totalFiles = Number(stats.total_files) || 0;
         const averageRatio = Number.isFinite(Number(stats.average_ratio)) ? Number(stats.average_ratio) : 0;
 
+        if (summaryEmptyEl && summaryValuesEl) {
+            if (totalFiles > 0) {
+                summaryEmptyEl.classList.add("hidden");
+                summaryValuesEl.classList.remove("hidden");
+            } else {
+                summaryEmptyEl.classList.remove("hidden");
+                summaryValuesEl.classList.add("hidden");
+            }
+        }
+
         if (savedSpaceVal) savedSpaceVal.textContent = formatDashboardBytes(savedBytesTotal);
-        if (savedPercentVal) savedPercentVal.textContent = `${ratioPercent.toFixed(1)}%`;
-        if (sizeInVal) sizeInVal.textContent = formatDashboardBytes(sizeInTotal);
-        if (sizeOutVal) sizeOutVal.textContent = formatDashboardBytes(sizeOutTotal);
-        if (savingsBar) savingsBar.style.width = `${ratioPercent.toFixed(1)}%`;
+        if (savedPercentVal) savedPercentVal.textContent = `-${ratioPercent.toFixed(1)} %`;
+        if (sizeInVal) sizeInVal.textContent = totalFiles > 0 ? formatDashboardBytes(sizeInTotal) : "–";
+        if (sizeOutVal) sizeOutVal.textContent = totalFiles > 0 ? formatDashboardBytes(sizeOutTotal) : "–";
         if (totalFilesVal) totalFilesVal.textContent = String(totalFiles);
+        if (totalFilesLabel) totalFilesLabel.textContent = totalFiles === 1 ? "Datei" : "Dateien";
 
         // 3. Ratio Info
         const averageRatioVal = document.getElementById("stats-average-ratio");
         const averageRatioPercentVal = document.getElementById("stats-average-ratio-percent");
 
-        if (averageRatioVal) averageRatioVal.textContent = `${averageRatio.toFixed(2)}x`;
-        if (averageRatioPercentVal) averageRatioPercentVal.textContent = `${(averageRatio * 100).toFixed(1)}%`;
+        if (averageRatioVal) averageRatioVal.textContent = `${averageRatio.toFixed(2)}×`;
+        if (averageRatioPercentVal) averageRatioPercentVal.textContent = totalFiles > 0 ? `${(averageRatio * 100).toFixed(1)} %` : "–";
 
         // 4. Bar Chart for the last 15 entries
         const barChartContainer = document.getElementById("dashboard-bar-chart");
@@ -7009,6 +7016,143 @@ async function loadDashboard() {
             `Fehler beim Laden der Dashboard-Statistiken: ${error?.message || "Unbekannter Fehler"}`,
             { className: "text-center text-danger" }
         );
+    }
+}
+
+function formatLibraryFreshness(finishedAt, nowSec = Date.now() / 1000) {
+    const rawTs = Number(finishedAt);
+    if (!Number.isFinite(rawTs) || rawTs <= 0) return "";
+    const tsSec = rawTs > 1e11 ? rawTs / 1000 : rawTs;
+    const diffSec = Math.max(0, Math.floor(nowSec - tsSec));
+    if (diffSec < 60) return "Zuletzt geprüft gerade eben";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `Zuletzt geprüft vor ${diffMin} Min.`;
+    const diffHours = Math.floor(diffMin / 60);
+    if (diffHours < 24) return `Zuletzt geprüft vor ${diffHours} Std.`;
+    const diffDays = Math.floor(diffHours / 24);
+    return `Zuletzt geprüft vor ${diffDays} ${diffDays === 1 ? "Tag" : "Tagen"}`;
+}
+
+async function loadHomeLibrarySummary() {
+    const badgeEl = document.getElementById("home-library-health-badge");
+    const freshnessEl = document.getElementById("home-library-freshness");
+    const countsEl = document.getElementById("home-library-counts");
+
+    const setBadge = (variantClass, labelText) => {
+        if (!badgeEl) return;
+        badgeEl.className = `status-badge ${variantClass} home-library-badge`;
+        badgeEl.textContent = labelText;
+    };
+
+    try {
+        const response = await fetch("/api/nas/health-status");
+        if (!response.ok) {
+            throw new Error(`Health-Status antwortete mit Code ${response.status}`);
+        }
+        const data = await response.json();
+        if (!data || typeof data !== "object") {
+            setBadge("neutral", "○ Noch nicht geprüft");
+            if (freshnessEl) freshnessEl.textContent = "";
+            return;
+        }
+
+        const status = String(data.status || "idle");
+        const finishedAt = Number(data.finished_at);
+        const hasFinishedAt = Number.isFinite(finishedAt) && finishedAt > 0;
+
+        const mediaStructure = data.media_structure && typeof data.media_structure === "object"
+            ? data.media_structure
+            : {};
+        const moviesList = Array.isArray(mediaStructure.movies) ? mediaStructure.movies : [];
+        const seriesList = Array.isArray(mediaStructure.series) ? mediaStructure.series : [];
+        const moviesCount = moviesList.length;
+        const seriesCount = seriesList.length;
+        const episodesCount = seriesList.reduce((acc, seriesItem) => {
+            const seasons = Array.isArray(seriesItem?.seasons) ? seriesItem.seasons : [];
+            const seriesEpisodes = seasons.reduce((seasonAcc, seasonItem) => {
+                const episodes = Array.isArray(seasonItem?.episodes) ? seasonItem.episodes : [];
+                return seasonAcc + episodes.length;
+            }, 0);
+            return acc + seriesEpisodes;
+        }, 0);
+        const hasMediaCounts = moviesCount > 0 || seriesCount > 0 || episodesCount > 0;
+        const ignoredCount = Math.max(0, Number(data.ignored_count) || 0);
+
+        const summary = data.summary && typeof data.summary === "object" ? data.summary : {};
+        const criticalCount = Number(summary.critical) || 0;
+        const warningCount = Number(summary.warning) || 0;
+        const infoCount = Number(summary.info) || 0;
+        const summaryFindings = criticalCount + warningCount + infoCount;
+        const issuesListCount = Array.isArray(data.issues) ? data.issues.length : 0;
+        const totalFindings = summaryFindings > 0 ? summaryFindings : issuesListCount;
+
+        // 1. Status-Badge (immer Symbol + Text)
+        if (status === "running") {
+            setBadge("warning", "◌ Prüfung läuft…");
+        } else if (status === "idle" && !hasFinishedAt) {
+            setBadge("neutral", "○ Noch nicht geprüft");
+        } else if (status === "error") {
+            setBadge("offline", "! Letzte Prüfung fehlgeschlagen");
+        } else if (status === "cancelled") {
+            setBadge("warning", "! Letzte Prüfung abgebrochen");
+        } else if (totalFindings === 0) {
+            setBadge("online", "✓ Alles in Ordnung");
+        } else {
+            const findingWord = totalFindings === 1 ? "Befund" : "Befunde";
+            setBadge(criticalCount > 0 ? "offline" : "warning", `● ${totalFindings} ${findingWord}`);
+        }
+
+        // 2. Ruhige graue Frische-Angabe (keine Alterungsfärbung)
+        if (freshnessEl) {
+            freshnessEl.textContent = hasFinishedAt ? formatLibraryFreshness(finishedAt) : "";
+        }
+
+        // 3. Bestandszeile (strikt DOM-API / textContent, keine Phantom-Nullen vor erstem Scan)
+        if (countsEl) {
+            const shouldShowCounts = status === "done"
+                || hasFinishedAt
+                || ((status === "running" || status === "error" || status === "cancelled") && hasMediaCounts);
+
+            countsEl.textContent = "";
+            if (shouldShowCounts) {
+                countsEl.classList.remove("home-library-counts--empty");
+                const appendMetric = (value, label, withSeparator) => {
+                    if (withSeparator) {
+                        const sep = document.createElement("span");
+                        sep.textContent = " · ";
+                        countsEl.appendChild(sep);
+                    }
+                    const strong = document.createElement("strong");
+                    strong.textContent = String(value);
+                    countsEl.appendChild(strong);
+                    const suffix = document.createElement("span");
+                    suffix.textContent = ` ${label}`;
+                    countsEl.appendChild(suffix);
+                };
+                appendMetric(moviesCount, "Filme", false);
+                appendMetric(seriesCount, "Serien", true);
+                appendMetric(episodesCount, "Episoden", true);
+                if (ignoredCount > 0) {
+                    const ignoredSpan = document.createElement("span");
+                    ignoredSpan.className = "home-library-ignored";
+                    ignoredSpan.textContent = ` (+${ignoredCount} ignoriert)`;
+                    countsEl.appendChild(ignoredSpan);
+                }
+            } else {
+                countsEl.classList.add("home-library-counts--empty");
+                if (status === "running") {
+                    countsEl.textContent = "Bibliotheks-Prüfung läuft — Bestand wird ermittelt…";
+                } else if (status === "error" || status === "cancelled") {
+                    countsEl.textContent = "Keine vollständigen Bestandsdaten aus der letzten Prüfung.";
+                } else {
+                    countsEl.textContent = "Noch kein Scan durchgeführt — starte eine erste Prüfung über „Bibliothek pflegen öffnen“.";
+                }
+            }
+        }
+    } catch (error) {
+        console.error("Error loading home library summary:", error);
+        setBadge("neutral", "○ Status nicht verfügbar");
+        if (freshnessEl) freshnessEl.textContent = "";
     }
 }
 
@@ -9425,11 +9569,16 @@ function renderQueue(jobs) {
     const hasActive = currentQueueJobs.some(j => j && isQueueJobActive(j.status));
     const justFinishedQueue = prevQueueHadActiveJobs === true && hasActive === false;
     prevQueueHadActiveJobs = hasActive;
-    if (justFinishedQueue && !queueCompletionRefreshInFlight && typeof loadDashboard === "function") {
+    if (justFinishedQueue && !queueCompletionRefreshInFlight && (typeof loadDashboard === "function" || typeof loadHomeLibrarySummary === "function")) {
         queueCompletionRefreshInFlight = true;
-        Promise.resolve()
-            .then(() => loadDashboard())
-            .catch(() => {})
+        const refreshTasks = [];
+        if (typeof loadDashboard === "function") {
+            refreshTasks.push(Promise.resolve().then(() => loadDashboard()).catch(() => {}));
+        }
+        if (typeof loadHomeLibrarySummary === "function") {
+            refreshTasks.push(Promise.resolve().then(() => loadHomeLibrarySummary()).catch(() => {}));
+        }
+        Promise.all(refreshTasks)
             .finally(() => {
                 queueCompletionRefreshInFlight = false;
             });
@@ -10618,6 +10767,12 @@ async function updateHomepageData(statusData) {
                 }
                 if (heroRefreshBtn) heroRefreshBtn.style.display = "inline-block";
             }
+        } else if (statusData.nas_status && statusData.nas_status !== "connected") {
+            if (heroConnectBtn) heroConnectBtn.style.display = "none";
+            if (heroRefreshBtn) heroRefreshBtn.style.display = "inline-block";
+            nasInfoContainer.style.display = "block";
+            nasInfoMsg.textContent = "NAS nicht verbunden.";
+            nasInfoMsg.style.color = "var(--warning)";
         } else {
             nasInfoContainer.style.display = "none";
         }
@@ -12696,6 +12851,8 @@ if (typeof globalThis !== 'undefined') {
     globalThis.updateProjectProcessingStatus = updateProjectProcessingStatus;
     globalThis.updateHomepageData = updateHomepageData;
     globalThis.loadDashboard = loadDashboard;
+    globalThis.loadHomeLibrarySummary = loadHomeLibrarySummary;
+    globalThis.formatLibraryFreshness = formatLibraryFreshness;
     globalThis.loadStatus = loadStatus;
     globalThis.refreshSmartInbox = refreshSmartInbox;
     globalThis.renderSmartInboxList = renderSmartInboxList;

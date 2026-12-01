@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=132">
+    <link rel="stylesheet" href="style.css?v=133">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -377,6 +377,11 @@
 
             <!-- STATE: MEDIENWERKZEUG STARTSEITE -->
             <div id="view-empty" class="view-panel active inline-style-9">
+                <header class="home-page-header">
+                    <h2>Dein Medienwerkzeug</h2>
+                    <p class="home-page-subtitle">Neue Medien in der Inbox aufbereiten und den Zustand deiner Medienbibliothek im Blick behalten.</p>
+                </header>
+
                 <!-- Speicherplatz-Warnung Banner -->
                 <div class="card inline-style-10 hidden" id="folder-size-warning">
                     <div style="display: flex; align-items: flex-start; gap: 10px;">
@@ -454,182 +459,106 @@
                     </div>
                 </div>
 
-                <!-- BEREICH 2: Medienbestand -->
-                <div class="card" id="card-media-library-stats" style="margin-bottom: 24px;">
-                    <div class="card-hero-header">
-                        <span class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-film"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 7h4"/><path d="M3 17h4"/><path d="M17 17h3"/><path d="M17 7h3"/><path d="M3 12h18"/></svg></span>
-                        <h3 style="margin:0;">Deine Medienbibliothek</h3>
-                    </div>
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-top: 16px;" id="media-stats-grid">
-                        <div class="media-stat-item" style="padding: 12px; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); border-radius: 6px;">
-                            <span style="font-size: 0.8em; color: var(--text-muted); display: block;">Filme</span>
-                            <strong style="font-size: 1.4em; color: var(--text-main); display: block; margin-top: 4px;" id="media-stat-movies">–</strong>
+                <!-- BEREICH 2: Medienbibliothek (Variante K2) -->
+                <section class="card home-library-card" id="card-media-library" aria-labelledby="home-library-heading">
+                    <div class="home-library-header">
+                        <div class="home-library-header-title">
+                            <h3 id="home-library-heading">Medienbibliothek</h3>
+                            <span class="status-badge neutral home-library-badge" id="home-library-health-badge" aria-live="polite">○ Noch nicht geprüft</span>
+                            <span class="home-library-freshness" id="home-library-freshness"></span>
                         </div>
-                        <div class="media-stat-item" style="padding: 12px; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); border-radius: 6px;">
-                            <span style="font-size: 0.8em; color: var(--text-muted); display: block;">Serien</span>
-                            <strong style="font-size: 1.4em; color: var(--text-main); display: block; margin-top: 4px;" id="media-stat-series">–</strong>
-                        </div>
-                        <div class="media-stat-item" style="padding: 12px; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); border-radius: 6px;">
-                            <span style="font-size: 0.8em; color: var(--text-muted); display: block;">Episoden</span>
-                            <strong style="font-size: 1.4em; color: var(--text-main); display: block; margin-top: 4px;" id="media-stat-episodes">–</strong>
-                        </div>
-                        <div class="media-stat-item" style="padding: 12px; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); border-radius: 6px;">
-                            <span style="font-size: 0.8em; color: var(--text-muted); display: block;">Gesamtgröße</span>
-                            <strong style="font-size: 1.4em; color: var(--text-main); display: block; margin-top: 4px;" id="media-stat-size">–</strong>
-                        </div>
-                    </div>
-                    <div id="media-stats-footer" style="font-size: 0.8em; color: var(--text-muted); margin-top: 12px; border-top: 1px solid var(--border-light); padding-top: 8px;">
-                        Letzte Aktualisierung: <span id="media-stats-updated">Noch nicht erfasst</span> (Details über Bibliotheks-Prüfung)
-                    </div>
-                </div>
-
-                <!-- BEREICH 3: Speicher & Importquellen -->
-                <div class="card" id="card-storage-import-sources" style="margin-bottom: 24px;">
-                    <div class="card-hero-header">
-                        <span class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-hard-drive"><rect width="20" height="8" x="2" y="3" rx="2"/><rect width="20" height="8" x="2" y="13" rx="2"/><line x1="6" x2="6.01" y1="7" y2="7"/><line x1="6" x2="6.01" y1="17" y2="17"/><line x1="10" x2="10.01" y1="7" y2="7"/><line x1="10" x2="10.01" y1="17" y2="17"/></svg></span>
-                        <h3 style="margin:0;">Speicher &amp; Importquellen</h3>
+                        <button class="btn btn-secondary btn-sm" id="btn-home-open-library" type="button">Bibliothek pflegen öffnen →</button>
                     </div>
 
-                    <div style="margin-top: 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px;">
-                        <!-- NAS Storage Circular Progress -->
-                        <div class="card" id="widget-storage" style="margin-top: 0; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px; display: flex; flex-direction: column; align-items: center; text-align: center;">
-                            <span class="stat-label" id="dashboard-storage-label" style="font-size: 0.85em; font-weight: 500; color: var(--text-muted); margin-bottom: 12px;">NAS Speicherbelegung</span>
-                            <div style="position: relative; width: 140px; height: 140px;">
-                                <svg width="140" height="140" class="nas-circle-svg">
-                                    <circle cx="70" cy="70" r="58" class="nas-circle-bg" style="fill: none; stroke: rgba(255,255,255,0.04); stroke-width: 8;"></circle>
-                                    <circle cx="70" cy="70" r="58" class="nas-circle-progress" id="nas-usage-circle" stroke-dasharray="364.4" stroke-dashoffset="364.4" style="fill: none; stroke: var(--accent); stroke-width: 8; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dashoffset 0.5s ease;"></circle>
-                                </svg>
-                                <div class="nas-circle-text" style="position: absolute; top: 0; left: 0; width: 140px; height: 140px; display: flex; align-items: center; justify-content: center; font-size: 1.5em; font-weight: bold; color: var(--text-main);" id="nas-usage-percent-text">Lade...</div>
+                    <!-- Zeile 1: Erfasster Bestand (aus gecachtem Health-Status) -->
+                    <div class="home-library-row home-library-row--counts">
+                        <span class="home-library-row-label">Erfasster Bestand</span>
+                        <div class="home-library-counts home-library-counts--empty" id="home-library-counts">
+                            Noch kein Scan durchgeführt — starte eine erste Prüfung über „Bibliothek pflegen öffnen“.
+                        </div>
+                    </div>
+
+                    <!-- Zeile 2: Bibliotheksspeicher / NAS -->
+                    <div class="home-library-row home-library-row--storage">
+                        <div class="home-storage-meta">
+                            <div class="home-storage-id">
+                                <span class="home-library-row-label" id="dashboard-storage-label">NAS</span>
+                                <span class="home-storage-path" id="nas-usage-path-text">-</span>
                             </div>
-                            <div class="stat-desc mt-10" id="nas-usage-detail-text" style="font-size: 0.8em; color: var(--text-muted); margin-top: 8px;">Speicherplatz wird berechnet...</div>
-                            <div class="stat-path" id="nas-usage-path-text" style="font-size: 0.75em; color: var(--text-muted); opacity: 0.6; margin-top: 4px; font-family: monospace;">-</div>
+                            <span class="home-storage-detail" id="nas-usage-detail-text">Speicherplatz wird berechnet…</span>
                         </div>
-
-                        <!-- Verbindungsstatus -->
-                        <div style="display: flex; flex-direction: column; gap: 12px;">
-                            <div class="card" style="margin-top: 0; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px;">
-                                <h4 style="margin: 0 0 10px 0; font-size: 0.9em; color: var(--text-main);">NAS-Verbindung</h4>
-                                <div id="hero-nas-connection-info" style="margin-top: 10px; font-size: 0.8em; color: var(--text-muted); border-top: 1px solid rgba(255,255,255,0.05); padding-top: 8px; display: none;">
-                                    <p id="hero-nas-info-message" style="margin: 0; line-height: 1.4;"></p>
-                                    <div id="hero-nas-action-container" style="margin-top: 8px; display: flex; gap: 6px;">
-                                        <button class="btn btn-xs btn-accent" id="btn-hero-connect-nas" style="display: none;" type="button">NAS-Verbindung herstellen</button>
-                                        <button class="btn btn-xs btn-secondary" id="btn-hero-refresh-nas" style="display: none;" type="button">Verbindung prüfen</button>
-                                    </div>
-                                </div>
-                            </div>
+                        <div class="home-storage-bar-track">
+                            <div id="nas-usage-bar" class="home-storage-bar-fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="dashboard-storage-label"></div>
                         </div>
-                    </div>
-                </div>
-
-                <!-- BEREICH 4: Konvertierung & Optimierung -->
-                <div class="card" id="card-conversion-stats" style="margin-bottom: 24px;">
-                    <div class="card-hero-header">
-                        <span class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bar-chart-3"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg></span>
-                        <h3 style="margin:0;">Konvertierung &amp; Optimierung</h3>
-                    </div>
-
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 16px;">
-                        <!-- Ersparnis & Intelligence -->
-                        <div style="display: flex; flex-direction: column; gap: 12px;">
-                            <!-- Savings Widget -->
-                            <div class="card" id="widget-savings" style="margin-top: 0; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px;">
-                                <span class="stat-label" style="font-size: 0.85em; font-weight: 500; color: var(--text-muted); display: block; margin-bottom: 6px;">Transkodierungs-Ersparnis</span>
-                                <div style="display: flex; align-items: baseline; gap: 8px;">
-                                    <strong style="font-size: 2em; color: var(--accent);" id="stats-saved-space">-</strong>
-                                    <span style="font-size: 1.1em; color: var(--text-main);" id="stats-saved-percent">(-%)</span>
-                                </div>
-                                <div class="progress-bar-container" style="height: 6px; background: rgba(255,255,255,0.05); border-radius: 3px; overflow: hidden; margin-top: 8px; margin-bottom: 8px;">
-                                    <div class="progress-bar" id="stats-savings-bar" style="width: 0%; height: 100%; background: var(--accent);"></div>
-                                </div>
-                                <span style="font-size: 0.8em; color: var(--text-muted);">
-                                    Eingangsdaten: <span id="stats-size-in">-</span> ➔ Ausgangsdaten: <span id="stats-size-out">-</span> (<span id="stats-total-files">-</span> Dateien verarbeitet)
-                                </span>
-                            </div>
-
-                            <!-- Conversion Ratio -->
-                            <div class="card" id="widget-ratio" style="margin-top: 0; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px;">
-                                <span class="stat-label" style="font-size: 0.85em; font-weight: 500; color: var(--text-muted); display: block; margin-bottom: 6px;">Durchschnittliches Kompressionsverhältnis</span>
-                                <strong style="font-size: 1.8em; color: var(--text-main);" id="stats-average-ratio">-</strong>
-                                <span style="font-size: 0.8em; color: var(--text-muted); display: block; margin-top: 4px;">
-                                    Entspricht einer Reduktion auf <span id="stats-average-ratio-percent">-</span> der Originalgröße.
-                                </span>
-                            </div>
-                        </div>
-
-                        <!-- Letzte Konvertierungen Chart -->
-                        <div class="card" id="widget-chart" style="margin-top: 0; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px; display: flex; flex-direction: column; justify-content: space-between;">
-                            <h4 style="margin: 0 0 10px 0; font-size: 0.9em; color: var(--text-main);">Letzte Konvertierungen &amp; Speicherplatzreduktion</h4>
-                            <div id="dashboard-bar-chart" class="bar-chart-container" style="height: 120px; min-height: 120px; margin-top: 10px; margin-bottom: 10px;">
-                                <!-- Dynamically filled by JS -->
-                            </div>
-                            <div style="display: flex; gap: 15px; justify-content: center; font-size: 0.75em; color: var(--text-muted);">
-                                <div style="display: flex; align-items: center; gap: 4px;">
-                                    <div style="width: 8px; height: 8px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border-light); border-radius: 2px;"></div>
-                                    Originalgröße
-                                </div>
-                                <div style="display: flex; align-items: center; gap: 4px;">
-                                    <div style="width: 8px; height: 8px; background: var(--accent); border-radius: 2px;"></div>
-                                    Zielgröße (Nachher)
-                                </div>
+                        <div id="hero-nas-connection-info" class="home-nas-connection-info" style="display: none;">
+                            <p id="hero-nas-info-message" class="home-nas-info-message"></p>
+                            <div id="hero-nas-action-container" class="home-nas-action-container">
+                                <button class="btn btn-xs btn-accent" id="btn-hero-connect-nas" style="display: none;" type="button">NAS-Verbindung herstellen</button>
+                                <button class="btn btn-xs btn-secondary" id="btn-hero-refresh-nas" style="display: none;" type="button">Verbindung prüfen</button>
                             </div>
                         </div>
                     </div>
 
+                    <!-- Zeile 3: Konvertierung & Optimierung (K2-Details, standardmäßig geschlossen) -->
+                    <details class="home-conversion-details" id="conversion-details">
+                        <summary id="conversion-summary-toggle" class="home-conversion-summary">
+                            <span class="home-conversion-summary-title">
+                                <span class="home-conversion-chevron" aria-hidden="true">▸</span>
+                                <span>Konvertierung &amp; Optimierung</span>
+                            </span>
+                            <span class="home-conversion-summary-metrics" id="conversion-summary-metrics">
+                                <span id="conversion-summary-empty">Noch keine Konvertierungen erfasst</span>
+                                <span id="conversion-summary-values" class="hidden">Ersparnis: <strong id="stats-saved-space">–</strong> (<span id="stats-saved-percent">–</span>) · <strong id="stats-total-files">0</strong> <span id="stats-total-files-label">Dateien</span> · Ø <strong id="stats-average-ratio">–</strong></span>
+                            </span>
+                        </summary>
+                        <div class="home-conversion-body">
+                            <div class="home-conversion-io-row">
+                                Eingang: <span id="stats-size-in">–</span> → Ausgang: <span id="stats-size-out">–</span> (Reduktion auf <span id="stats-average-ratio-percent">–</span>)
+                            </div>
 
-
-                    <!-- Detailliertes Konvertierungsprotokoll -->
-                    <div class="card" id="widget-history" style="margin-top: 16px; background: rgba(255,255,255,0.01); border: 1px solid var(--border-light); padding: 15px; margin-bottom: 0;">
-                        <h3 style="margin-top: 0; font-size: 1.05em;">Detailliertes Konvertierungsprotokoll</h3>
-                        <p class="section-desc mb-15" style="font-size: 0.85em;">Chronologische Liste aller durchgeführten Videokomprimierungen.</p>
-
-                        <div class="inline-style-110" style="overflow-x: auto; max-height: 250px; overflow-y: auto;">
-                            <table class="files-table inline-style-111" style="width: 100%;">
-                                <thead>
-                                    <tr>
-                                        <th scope="col" class="inline-style-112" style="font-size: 0.8em; padding: 8px;">Datum</th>
-                                        <th scope="col" class="inline-style-112" style="font-size: 0.8em; padding: 8px;">Codec/Qualität</th>
-                                        <th scope="col" class="inline-style-112" style="font-size: 0.8em; padding: 8px;">Größe Vorher</th>
-                                        <th scope="col" class="inline-style-112" style="font-size: 0.8em; padding: 8px;">Größe Nachher</th>
-                                        <th scope="col" class="inline-style-112" style="font-size: 0.8em; padding: 8px;">Ersparnis</th>
-                                        <th scope="col" class="inline-style-112" style="font-size: 0.8em; padding: 8px;">Verhältnis</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="dashboard-history-tbody">
-                                    <tr>
-                                        <td colspan="6" class="text-center inline-style-113" style="padding: 15px;">
-                                            Keine Verlaufsdaten vorhanden.
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- BEREICH 5: Bibliothekszustand -->
-                <div class="card" id="card-library-health-state" style="margin-bottom: 24px;">
-                    <div class="card-hero-header">
-                        <span class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check-circle"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>
-                        <h3 style="margin:0;">Bibliothekszustand</h3>
-                    </div>
-
-                    <div id="home-library-health-container" style="margin-top: 16px; padding: 16px; border-radius: 6px; border: 1px solid var(--border-light); background: rgba(255,255,255,0.01);">
-                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;">
-                            <div style="display: flex; align-items: center; gap: 12px;">
-                                <div id="home-library-health-icon" style="flex-shrink: 0; display: inline-flex; align-items: center;">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-help-circle" style="color: var(--text-muted);"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>
+                            <div class="home-conversion-chart-section">
+                                <h4 class="home-conversion-subheading">Letzte Konvertierungen &amp; Speicherplatzreduktion</h4>
+                                <div id="dashboard-bar-chart" class="bar-chart-container home-bar-chart">
+                                    <!-- Dynamically filled by JS -->
                                 </div>
-                                <div>
-                                    <strong id="home-library-health-title" style="display: block; color: var(--text-main); font-size: 0.95em;">Noch kein Zustand erfasst</strong>
-                                    <span id="home-library-health-desc" style="display: block; color: var(--text-muted); font-size: 0.85em; margin-top: 2px;">Starte eine Bibliotheks-Prüfung im Bereich „Bibliothek pflegen“.</span>
+                                <div class="home-bar-legend">
+                                    <span class="home-bar-legend-item">
+                                        <span class="home-bar-swatch home-bar-swatch--orig" aria-hidden="true"></span>
+                                        Originalgröße
+                                    </span>
+                                    <span class="home-bar-legend-item">
+                                        <span class="home-bar-swatch home-bar-swatch--target" aria-hidden="true"></span>
+                                        Zielgröße (Nachher)
+                                    </span>
                                 </div>
                             </div>
-                            <button class="btn btn-primary" id="btn-home-open-library" type="button">
-                                Bibliothek pflegen öffnen →
-                            </button>
+
+                            <div class="home-conversion-history-section">
+                                <h4 class="home-conversion-subheading">Detailliertes Konvertierungsprotokoll</h4>
+                                <div class="home-history-table-wrap" tabindex="0" role="region" aria-labelledby="conversion-history-caption">
+                                    <table class="files-table home-history-table">
+                                        <caption id="conversion-history-caption" class="sr-only">Detailliertes Konvertierungsprotokoll</caption>
+                                        <thead>
+                                            <tr>
+                                                <th scope="col">Datum</th>
+                                                <th scope="col">Codec/Qualität</th>
+                                                <th scope="col">Größe Vorher</th>
+                                                <th scope="col">Größe Nachher</th>
+                                                <th scope="col">Ersparnis</th>
+                                                <th scope="col">Verhältnis</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="dashboard-history-tbody">
+                                            <tr>
+                                                <td colspan="6" class="text-center home-history-empty">Keine Verlaufsdaten vorhanden.</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
                         </div>
-                    </div>
-                </div>
+                    </details>
+                </section>
             </div>
 
             <!-- STATE: FOLDER WORKFLOW -->
@@ -2318,7 +2247,7 @@ group_add:
     </div>
 </div>
 
-    <script type="module" src="app.js?v=132"></script>
+    <script type="module" src="app.js?v=133"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
