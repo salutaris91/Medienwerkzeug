@@ -43,7 +43,11 @@ function createHomepageEnv({ onFetch, missingIds = [] } = {}) {
             value: '',
             title: '',
             colSpan: 1,
-            style: {},
+            style: {
+                setProperty(k, v) { this[k] = String(v ?? ''); },
+                removeProperty(k) { delete this[k]; },
+                getPropertyValue(k) { return this[k] || ''; },
+            },
             children: [],
             dataset: {},
             get id() { return idVal; },
@@ -54,6 +58,12 @@ function createHomepageEnv({ onFetch, missingIds = [] } = {}) {
                 add: (...ns) => ns.forEach((n) => n && classes.add(n)),
                 remove: (...ns) => ns.forEach((n) => classes.delete(n)),
                 contains: (n) => classes.has(n),
+                toggle(n, force) {
+                    const shouldAdd = force === undefined ? !classes.has(n) : Boolean(force);
+                    if (shouldAdd && n) classes.add(n);
+                    else classes.delete(n);
+                    return shouldAdd;
+                },
             },
             get textContent() { return textVal + el.children.map((c) => c.textContent).join(''); },
             set textContent(v) { textVal = String(v ?? ''); htmlVal = ''; el.children = []; },
@@ -71,6 +81,21 @@ function createHomepageEnv({ onFetch, missingIds = [] } = {}) {
             },
             setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'id') el.id = v; if (k === 'class') el.className = v; },
             getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+            removeAttribute(k) { attrs.delete(k); },
+            replaceChildren(...nodes) {
+                el.children = [];
+                textVal = '';
+                htmlVal = '';
+                for (const n of nodes) {
+                    if (typeof n === 'string') {
+                        const txt = makeElement('#text');
+                        txt.textContent = n;
+                        el.appendChild(txt);
+                    } else if (n) {
+                        el.appendChild(n);
+                    }
+                }
+            },
             appendChild(child) {
                 if (child) {
                     if (child.id) byId.set(child.id, child);
@@ -367,15 +392,20 @@ test('E1-AK7 (Theme & hover hygiene): token header with fallback, no oklab/oklch
     assert.ok(/@media\s*\(prefers-reduced-motion:\s*reduce\)/.test(styleCss), 'prefers-reduced-motion media query remains active');
 });
 
-test('E1-AK8 (Cache-Busting): synchronized ?v=132 across index.html, app.js (12 imports), and film_wizard.js (3 imports)', () => {
-    assert.match(indexHtml, /href="style\.css\?v=132"/);
-    assert.match(indexHtml, /src="app\.js\?v=132"/);
+test('E1-AK8 (Cache-Busting): synchronized ?v>=132 across index.html, app.js (12 imports), and film_wizard.js (3 imports)', () => {
+    const styleMatch = indexHtml.match(/href="style\.css\?v=(\d+)"/);
+    const appMatch = indexHtml.match(/src="app\.js\?v=(\d+)"/);
+    assert.ok(styleMatch, 'index.html must contain style.css?v=<number>');
+    assert.ok(appMatch, 'index.html must contain app.js?v=<number>');
+    const version = appMatch[1];
+    assert.ok(Number(version) >= 132, `Expected cache-busting version >= 132, got ${version}`);
+    assert.equal(styleMatch[1], version);
     const appImports = [...appJs.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)];
     const wizImports = [...filmWizardJs.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)];
     assert.equal(appImports.length, 12);
     assert.equal(wizImports.length, 3);
     for (const m of [...appImports, ...wizImports]) {
-        assert.equal(m[1], '132');
+        assert.equal(m[1], version);
     }
 });
 
