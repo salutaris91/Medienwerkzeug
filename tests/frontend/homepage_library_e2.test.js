@@ -590,15 +590,20 @@ test('E2-AK7 (Bibliotheks-Summary-Abruf): called at init, goHome, and queue comp
     assert.equal(env.fetchCalls.filter((c) => c.url === '/api/nas/health-status').length, 2, 'Queue active->idle edge must refresh home library summary once');
 });
 
-test('E2-AK9 (Cache-Busting ?v=133 & ROADMAP): synchronized ?v=133 and #101/#99 documented as done', () => {
-    assert.match(indexHtml, /href="style\.css\?v=133"/);
-    assert.match(indexHtml, /src="app\.js\?v=133"/);
+test('E2-AK9 (Cache-Busting ?v>=133 & ROADMAP): synchronized ?v>=133 and #101/#99 documented as done', () => {
+    const styleMatch = indexHtml.match(/href="style\.css\?v=(\d+)"/);
+    const appMatch = indexHtml.match(/src="app\.js\?v=(\d+)"/);
+    assert.ok(styleMatch, 'index.html must contain style.css?v=<number>');
+    assert.ok(appMatch, 'index.html must contain app.js?v=<number>');
+    const version = appMatch[1];
+    assert.ok(Number(version) >= 133, `Expected cache-busting version >= 133, got ${version}`);
+    assert.equal(styleMatch[1], version);
     const appImports = [...appJs.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)];
     const wizImports = [...filmWizardJs.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)];
     assert.equal(appImports.length, 12);
     assert.equal(wizImports.length, 3);
     for (const m of [...appImports, ...wizImports]) {
-        assert.equal(m[1], '133', `Expected ?v=133, got ?v=${m[1]}`);
+        assert.equal(m[1], version, `Expected ?v=${version}, got ?v=${m[1]}`);
     }
 
     assert.match(roadmapMd, /## 101\.[\s\S]*?- \[x\] \*\*Status:\*\* erledigt/);

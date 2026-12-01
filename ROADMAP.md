@@ -2608,3 +2608,9 @@ Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picke
 - [ ] **R2 (`setNasInfoMessage` DOM-Härtung & Testabdeckung):** Statische Lucide-SVG-Icons in `setNasInfoMessage()` (`gui/static/app.js`) von `iconWrap.innerHTML` auf `createElementNS` umstellen bzw. `innerHtmlWrites.length === 0` auch für `updateHomepageData()` testen.
 - [ ] **R3 (`apple-black` `.btn-primary:hover`-Kontrast):** Transienten Hover-Zustand (`#0077ed`, `4,32:1`; Ruhezustand `#0071e3` `4,70:1 >= 4,5:1`) bei Bedarf abdunkeln statt aufhellen, um auch im Hover formal ≥ 4,5:1 zu halten.
 - [ ] **R4 (Metrik-Worker-Ausfallhinweis):** Optionaler Timeout-Hinweis falls der Hintergrund-Metrik-Thread nie anläuft (statt dauerhaft „Speicherplatz wird berechnet…“).
+
+---
+
+## 102. 1-Klick-FSK-Websuche an allen FSK-Auswahlfeldern (`FSK suchen ↗`)
+
+- [x] **Status:** erledigt (2026-12-01, Branch `feat/fsk-suchlink-102` — zentraler URL-Helfer `buildFskLookupUrl()` + `syncFskLookupAnchor()` in `gui/static/js/nfo_editor.js` erzeugt live eine vorgefüllte Google-Suche `<Titel> <Jahr> FSK` auf einem barrierefreien `<a target="_blank" rel="noopener noreferrer">`-Link außerhalb von `<label>` für Film-Assistent Schritt 2, NFO-Agent Film & Serie sowie Einzel-Filme/-Serien im FSK-Dialog `#modal-fsk-batch-preview`; Mehrfachauswahl verschiedener Titel blendet den Link aus; `app.js?v=134` / `style.css?v=134` + `tests/frontend/fsk_lookup_link.test.js`)

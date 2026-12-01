@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=133';
-import { cleanSeriesName } from './js/utils.js?v=133';
-import { formatBytes } from './js/format.js?v=133';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=133';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=133';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=133';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=133';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=133';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=133';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=133';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres } from './js/nfo_editor.js?v=133';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=133';
+import { applyTheme } from './js/theme.js?v=134';
+import { cleanSeriesName } from './js/utils.js?v=134';
+import { formatBytes } from './js/format.js?v=134';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=134';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=134';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=134';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=134';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=134';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=134';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=134';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=134';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=134';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -16148,7 +16148,50 @@ function getNfoAgentMainFieldValues(mediaType) {
     };
 }
 
+function applyFskLookupAnchorSafe(anchorEl, rawTitle, rawYear = "") {
+    if (!anchorEl) return "";
+    if (typeof syncFskLookupAnchor === "function") {
+        return syncFskLookupAnchor(anchorEl, rawTitle, rawYear);
+    }
+    let titleText = String(rawTitle ?? "").replace(/\s+/g, " ").trim();
+    let yearText = String(rawYear ?? "").trim();
+    const trailingYear = titleText.match(/^(.*?)\s*\((\d{4})\)\s*$/);
+    if (trailingYear && trailingYear[1].trim()) {
+        titleText = trailingYear[1].trim();
+        if (!/^\d{4}$/.test(yearText)) yearText = trailingYear[2];
+    }
+    const validYear = /^\d{4}$/.test(yearText) ? yearText : "";
+    if (!titleText) {
+        anchorEl.href = "#";
+        anchorEl.classList?.add?.("hidden");
+        return "";
+    }
+    const query = validYear ? `${titleText} ${validYear} FSK` : `${titleText} FSK`;
+    const url = `https://www.google.com/search?${new URLSearchParams({ q: query }).toString()}`;
+    anchorEl.href = url;
+    anchorEl.target = "_blank";
+    anchorEl.rel = "noopener noreferrer";
+    anchorEl.setAttribute?.("href", url);
+    anchorEl.setAttribute?.("target", "_blank");
+    anchorEl.setAttribute?.("rel", "noopener noreferrer");
+    const subjectLabel = validYear ? `${titleText} (${validYear})` : titleText;
+    anchorEl.setAttribute?.("aria-label", `FSK suchen für „${subjectLabel}“ (öffnet neuen Tab)`);
+    anchorEl.title = `Google-Suche öffnen: ${query}`;
+    anchorEl.classList?.remove?.("hidden");
+    return url;
+}
+
+function syncSeriesNfoAgentFskLookupLink() {
+    const linkEl = document.getElementById("nfo-agent-show-fsk-lookup");
+    if (!linkEl) return "";
+    const showTitle = (document.getElementById("nfo-agent-show-title")?.value || "").trim();
+    const searchTitle = (document.getElementById("nfo-agent-search-title")?.value || "").trim();
+    const showYear = (document.getElementById("nfo-agent-show-year")?.value || "").trim();
+    return applyFskLookupAnchorSafe(linkEl, showTitle || searchTitle, showYear);
+}
+
 function updateNfoAgentCompletenessWarning() {
+    syncSeriesNfoAgentFskLookupLink();
     const mediaType = document.getElementById("nfo-agent-media-type")?.value;
     const mode = nfoAgentEditContext.mode;
     // Only fields the current mode actually shows and submits count as missing.
@@ -17481,7 +17524,10 @@ window.bindNfoAgentEvents = function() {
         });
     });
 
-    // Bind Enter key inside search box
+    // Bind Enter key inside search box & keep series FSK lookup synced
+    document.getElementById("nfo-agent-search-title")?.addEventListener("input", () => {
+        syncSeriesNfoAgentFskLookupLink();
+    });
     document.getElementById("nfo-agent-search-title")?.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
             e.preventDefault();
@@ -17664,7 +17710,55 @@ function openFskBatchModal(items, fskVal, scope = "single", mediaKind = "unknown
         errorEl.textContent = "";
     }
 
+    syncFskBatchLookupLink(items, mediaKind);
+
     loadFskBatchPreview();
+}
+
+function extractFskBatchLookupSubject(items, mediaKind = "unknown") {
+    if (!Array.isArray(items) || items.length === 0) return "";
+    const genericNfoRe = /^(?:movie|tvshow|season)\.nfo$/i;
+    const seasonFolderRe = /^(?:staffel|season|specials)\s*\d*$/i;
+    const extStripRe = /\.(?:nfo|mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|flv)$/i;
+    const subjectsByKey = new Map();
+
+    for (const it of items) {
+        if (!it) continue;
+        const rawCandidate = (mediaKind === "series" || it.series_path)
+            ? (it.series_path || it.path || "")
+            : (it.path || "");
+        const segments = String(rawCandidate).split(/[\\/]+/).filter(Boolean);
+        if (segments.length === 0) continue;
+
+        let chosen = segments[segments.length - 1];
+        if (genericNfoRe.test(chosen) && segments.length >= 2) {
+            chosen = segments[segments.length - 2];
+        } else {
+            chosen = chosen.replace(extStripRe, "");
+        }
+        if (seasonFolderRe.test(chosen) && segments.length >= 2) {
+            const parentSeg = segments[segments.length - 2];
+            if (parentSeg && !seasonFolderRe.test(parentSeg)) {
+                chosen = parentSeg;
+            }
+        }
+        const cleaned = chosen.replace(/_/g, " ").replace(/\s+/g, " ").trim();
+        if (!cleaned) continue;
+        const normKey = cleaned.toLowerCase();
+        if (!subjectsByKey.has(normKey)) {
+            subjectsByKey.set(normKey, cleaned);
+        }
+    }
+
+    if (subjectsByKey.size !== 1) return "";
+    return Array.from(subjectsByKey.values())[0];
+}
+
+function syncFskBatchLookupLink(items, mediaKind = "unknown") {
+    const linkEl = document.getElementById("fsk-batch-lookup-link");
+    if (!linkEl) return "";
+    const subject = extractFskBatchLookupSubject(items, mediaKind);
+    return applyFskLookupAnchorSafe(linkEl, subject, "");
 }
 
 function resolveSendPaths(items, scope) {
@@ -17686,6 +17780,10 @@ function resolveSendPaths(items, scope) {
 // Export für Node.js Tests
 if (typeof globalThis !== 'undefined') {
     globalThis.resolveSendPaths = resolveSendPaths;
+    globalThis.extractFskBatchLookupSubject = extractFskBatchLookupSubject;
+    globalThis.syncFskBatchLookupLink = syncFskBatchLookupLink;
+    globalThis.syncSeriesNfoAgentFskLookupLink = syncSeriesNfoAgentFskLookupLink;
+    globalThis.openFskBatchModal = openFskBatchModal;
 }
 
 async function loadFskBatchPreview(keepError = false) {

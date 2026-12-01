@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=133">
+    <link rel="stylesheet" href="style.css?v=134">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -2247,7 +2247,7 @@ group_add:
     </div>
 </div>
 
-    <script type="module" src="app.js?v=133"></script>
+    <script type="module" src="app.js?v=134"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -2431,7 +2431,7 @@ group_add:
 
             <div style="display: flex; flex-direction: column; gap: 14px; text-align: left; overflow-y: auto; max-height: 65vh;">
                 <!-- Target Settings Row -->
-                <div style="display: flex; gap: 16px; flex-wrap: wrap; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); padding: 12px; border-radius: 6px; align-items: center;">
+                <div style="display: flex; gap: 16px; flex-wrap: wrap; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); padding: 12px; border-radius: 6px; align-items: flex-end;">
                     <div id="fsk-batch-scope-field" style="flex: 1; min-width: 200px;">
                         <span class="text-muted" style="font-size: 0.8em; font-weight: 500; display: block; margin-bottom: 4px;">Geltungsbereich (Bedienebene):</span>
                         <select id="fsk-batch-scope-select" class="form-select form-select-sm" style="background: var(--bg-surface-3); color: var(--text-main); border-color: var(--border-light);">
@@ -2442,13 +2442,16 @@ group_add:
                     </div>
                     <div style="min-width: 150px;">
                         <span class="text-muted" style="font-size: 0.8em; font-weight: 500; display: block; margin-bottom: 4px;">FSK-Zielwert:</span>
-                        <select id="fsk-batch-target-select" class="form-select form-select-sm" style="background: var(--bg-surface-3); color: var(--text-main); border-color: var(--border-light);">
-                            <option value="0">FSK 0</option>
-                            <option value="6">FSK 6</option>
-                            <option value="12">FSK 12</option>
-                            <option value="16">FSK 16</option>
-                            <option value="18">FSK 18</option>
-                        </select>
+                        <div class="mw-fsk-batch-control-row">
+                            <select id="fsk-batch-target-select" class="form-select form-select-sm" style="background: var(--bg-surface-3); color: var(--text-main); border-color: var(--border-light);">
+                                <option value="0">FSK 0</option>
+                                <option value="6">FSK 6</option>
+                                <option value="12">FSK 12</option>
+                                <option value="16">FSK 16</option>
+                                <option value="18">FSK 18</option>
+                            </select>
+                            <a id="fsk-batch-lookup-link" class="btn btn-secondary btn-xs mw-fsk-batch-lookup-btn hidden" href="#" target="_blank" rel="noopener noreferrer">FSK suchen ↗</a>
+                        </div>
                     </div>
                 </div>
 
@@ -2759,8 +2762,8 @@ group_add:
                                 <span>Genre <small id="nfo-agent-genre-source" class="nfo-agent-field-source">Noch keine Angabe</small></span>
                                 <input type="text" id="nfo-agent-show-genres" placeholder="z. B. Drama, Komödie">
                             </label>
-                            <label class="nfo-agent-field">
-                                <span>Altersfreigabe <small id="nfo-agent-fsk-source" class="nfo-agent-field-source">Noch keine Angabe</small></span>
+                            <div class="nfo-agent-field">
+                                <label for="nfo-agent-show-fsk">Altersfreigabe <small id="nfo-agent-fsk-source" class="nfo-agent-field-source">Noch keine Angabe</small></label>
                                 <select id="nfo-agent-show-fsk">
                                     <option value="">Keine Angabe</option>
                                     <option value="0">FSK 0</option>
@@ -2769,7 +2772,10 @@ group_add:
                                     <option value="16">FSK 16</option>
                                     <option value="18">FSK 18</option>
                                 </select>
-                            </label>
+                                <div class="mw-fsk-lookup-row">
+                                    <a id="nfo-agent-show-fsk-lookup" class="mw-fsk-lookup-link hidden" href="#" target="_blank" rel="noopener noreferrer">FSK suchen ↗</a>
+                                </div>
+                            </div>
                         </div>
                     </div>
                     <div id="nfo-agent-movie-editor" class="hidden"></div>

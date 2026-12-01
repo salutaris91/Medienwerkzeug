@@ -27,6 +27,9 @@ function setElementClass(el, className, active) {
     const isOn = Boolean(active);
     if (el.classList && typeof el.classList.toggle === "function") {
         el.classList.toggle(className, isOn);
+    } else if (el.classList) {
+        if (isOn && typeof el.classList.add === "function") el.classList.add(className);
+        else if (!isOn && typeof el.classList.remove === "function") el.classList.remove(className);
     }
     const parts = String(el.className || "").split(/\s+/).filter(Boolean);
     const has = parts.includes(className);
@@ -51,6 +54,56 @@ export function normalizeFskValue(rawValue) {
 }
 
 export const normalizeFsk = normalizeFskValue;
+
+export function parseFskLookupSubject(rawTitle, rawYear = "") {
+    let titleText = String(rawTitle ?? "").replace(/\s+/g, " ").trim();
+    let yearText = String(rawYear ?? "").trim();
+    const trailingYearMatch = titleText.match(/^(.*?)\s*\((\d{4})\)\s*$/);
+    if (trailingYearMatch && trailingYearMatch[1].trim()) {
+        titleText = trailingYearMatch[1].trim();
+        if (!/^\d{4}$/.test(yearText)) {
+            yearText = trailingYearMatch[2];
+        }
+    }
+    const validYear = /^\d{4}$/.test(yearText) ? yearText : "";
+    return { title: titleText, year: validYear };
+}
+
+export function buildFskLookupUrl(rawTitle, rawYear = "") {
+    const { title, year } = parseFskLookupSubject(rawTitle, rawYear);
+    if (!title) return "";
+    const query = year ? `${title} ${year} FSK` : `${title} FSK`;
+    const params = new URLSearchParams({ q: query });
+    return `https://www.google.com/search?${params.toString()}`;
+}
+
+export function syncFskLookupAnchor(anchorEl, rawTitle, rawYear = "") {
+    if (!anchorEl) return "";
+    const { title, year } = parseFskLookupSubject(rawTitle, rawYear);
+    const url = buildFskLookupUrl(title, year);
+    if (url) {
+        const subjectLabel = year ? `${title} (${year})` : title;
+        anchorEl.href = url;
+        safeSetAttribute(anchorEl, "href", url);
+        anchorEl.target = "_blank";
+        safeSetAttribute(anchorEl, "target", "_blank");
+        anchorEl.rel = "noopener noreferrer";
+        safeSetAttribute(anchorEl, "rel", "noopener noreferrer");
+        const ariaLabel = `FSK suchen für „${subjectLabel}“ (öffnet neuen Tab)`;
+        safeSetAttribute(anchorEl, "aria-label", ariaLabel);
+        anchorEl.title = `Google-Suche öffnen: ${year ? `${title} ${year} FSK` : `${title} FSK`}`;
+        setElementClass(anchorEl, "hidden", false);
+    } else {
+        anchorEl.href = "#";
+        safeSetAttribute(anchorEl, "href", "#");
+        anchorEl.title = "";
+        if (typeof anchorEl.removeAttribute === "function") {
+            anchorEl.removeAttribute("aria-label");
+        }
+        setElementClass(anchorEl, "hidden", true);
+    }
+    return url;
+}
 
 export function parseGenresInput(rawValue) {
     if (Array.isArray(rawValue)) {
@@ -286,12 +339,35 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
     genresInput.placeholder = "z. B. Drama, Sci-Fi";
     safeSetAttribute(genresInput, "data-field", "genres");
 
+    const fskBadgesContainer = createFieldBadgesContainer("fsk");
+    const fskFieldWrapper = createFieldWrapper(
+        doc,
+        "FSK",
+        "fsk",
+        fskSelect,
+        createSourceBadge("fsk"),
+        null
+    );
+    const fskLookupRow = doc.createElement("div");
+    syncElementClasses(fskLookupRow, "mw-fsk-lookup-row");
+    const fskLookupLink = doc.createElement("a");
+    fskLookupLink.id = `${prefix}-fsk-lookup`;
+    fskLookupLink.href = "#";
+    fskLookupLink.target = "_blank";
+    fskLookupLink.rel = "noopener noreferrer";
+    fskLookupLink.textContent = "FSK suchen ↗";
+    syncElementClasses(fskLookupLink, "mw-fsk-lookup-link", "hidden");
+    safeSetAttribute(fskLookupLink, "href", "#");
+    safeSetAttribute(fskLookupLink, "target", "_blank");
+    safeSetAttribute(fskLookupLink, "rel", "noopener noreferrer");
+    fskLookupRow.appendChild(fskLookupLink);
+    fskFieldWrapper.appendChild(fskLookupRow);
+    fskFieldWrapper.appendChild(fskBadgesContainer);
+
     metaRow.appendChild(
         createFieldWrapper(doc, "Genre", "genres", genresInput, createSourceBadge("genre"), createFieldBadgesContainer("genres"))
     );
-    metaRow.appendChild(
-        createFieldWrapper(doc, "FSK", "fsk", fskSelect, createSourceBadge("fsk"), createFieldBadgesContainer("fsk"))
-    );
+    metaRow.appendChild(fskFieldWrapper);
 
     const plotTextarea = doc.createElement("textarea");
     plotTextarea.id = `${prefix}-plot`;
@@ -358,6 +434,9 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
                             selectedProvidersByField[fieldKey].clear();
                             updateFieldBadgeSelectionDom(fieldKey);
                         }
+                        if (fieldKey === "title" || fieldKey === "year") {
+                            refreshFskLookupLink();
+                        }
                     }
                 },
             });
@@ -377,10 +456,17 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
                             selectedProvidersByField[fieldKey].clear();
                             updateFieldBadgeSelectionDom(fieldKey);
                         }
+                        if (fieldKey === "title" || fieldKey === "year") {
+                            refreshFskLookupLink();
+                        }
                     }
                 },
             });
         }
+    }
+
+    function refreshFskLookupLink() {
+        syncFskLookupAnchor(fskLookupLink, titleInput.value, yearInput.value);
     }
 
     instrumentElementValue(titleInput, "title");
@@ -400,6 +486,7 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
         } finally {
             isInternalDomWrite = false;
         }
+        refreshFskLookupLink();
     }
 
     for (const key of ALL_FIELDS) {
@@ -556,6 +643,9 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
             } finally {
                 isInternalDomWrite = false;
             }
+            if (fieldKey === "title" || fieldKey === "year") {
+                refreshFskLookupLink();
+            }
         } else {
             selectedProvidersByField[fieldKey] = new Set([prov]);
             const newVal = entry.fields[fieldKey];
@@ -567,6 +657,9 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
                 else if (fieldKey === "fsk") fskSelect.value = newVal;
             } finally {
                 isInternalDomWrite = false;
+            }
+            if (fieldKey === "title" || fieldKey === "year") {
+                refreshFskLookupLink();
             }
         }
 
@@ -875,6 +968,9 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
             if (showSourceBadges || directOnChange) {
                 setFieldSource(sourceKey, "manuell");
             }
+            if (fieldKey === "title" || fieldKey === "year") {
+                refreshFskLookupLink();
+            }
             const currentValues = getValues();
             const dirty = isDirty();
             if (directOnChange) {
@@ -908,6 +1004,7 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
             fskSelect,
             genreInput: genresInput,
             titleLabel,
+            fskLookupLink,
             sourceBadges,
             fieldBadges: fieldBadgeContainers,
             providerBadges: providerBadgesByField,
@@ -978,6 +1075,9 @@ export default {
     buildWizardMovieOverrides,
     normalizeFskValue,
     normalizeFsk,
+    parseFskLookupSubject,
+    buildFskLookupUrl,
+    syncFskLookupAnchor,
     parseGenresInput,
     parseGenres,
     formatGenresValue,
