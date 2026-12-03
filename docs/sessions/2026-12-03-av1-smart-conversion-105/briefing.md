@@ -1,4 +1,17 @@
-# Briefing (`ROADMAP #105`, Revision R2): AV1-/HEVC-/VP9-Vorauswahl für H.265-Konvertierung über alle Eingangswege reparieren (Option 1)
+---
+kind: plan
+status: approved
+roadmap_item: "105"
+session: 2026-12-03-av1-smart-conversion-105
+fp1_approved_by: alex
+fp1_approved_on: 2026-12-03
+fp1_approval_quote: "ja go"
+approved_by: alex
+approved_on: 2026-12-03
+approval_quote: "gerne dne internen Reviewer drüber sehen lassen und dann go"
+---
+
+# Briefing (`ROADMAP #105`, Revision R3): AV1-/HEVC-/VP9-Vorauswahl für H.265-Konvertierung über alle Eingangswege reparieren (Option 1)
 
 ## Freigabe-Zitate (Alex)
 
