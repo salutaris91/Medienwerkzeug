@@ -255,8 +255,15 @@ def add_conversion_to_history(quality, codec, ratio, size_in=None, size_out=None
 
 def get_video_codec(filepath):
     try:
-        cmd = ["ffprobe", "-v", "quiet", "-show_entries", "stream=codec_name", "-select_streams", "v:0", "-of", "csv=p=0", filepath]
-        return subprocess.check_output(cmd, text=True, timeout=5).strip().lower()
+        cmd = [
+            "ffprobe", "-v", "quiet",
+            "-show_entries", "stream=codec_name",
+            "-select_streams", "V:0",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            filepath,
+        ]
+        out = subprocess.check_output(cmd, text=True, timeout=5)
+        return next((ln.strip().rstrip(",").lower() for ln in out.splitlines() if ln.strip()), None)
     except Exception as e:
         print(f"Error getting video codec for {filepath}: {e}")
         return None
@@ -280,9 +287,12 @@ def get_media_info(filepath):
         data = json.loads(out)
         for stream in data.get("streams", []):
             if stream.get("codec_type") == "video":
-                info["codec"] = (stream.get("codec_name") or "").lower() or None
-                info["width"] = stream.get("width")
-                info["height"] = stream.get("height")
+                if (stream.get("disposition") or {}).get("attached_pic") == 1:
+                    continue
+                if info["codec"] is None:
+                    info["codec"] = (stream.get("codec_name") or "").lower() or None
+                    info["width"] = stream.get("width")
+                    info["height"] = stream.get("height")
             elif stream.get("codec_type") == "audio" and info["audio_codec"] is None:
                 info["audio_codec"] = (stream.get("codec_name") or "").lower() or None
         dur = data.get("format", {}).get("duration")
