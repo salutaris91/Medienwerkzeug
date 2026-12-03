@@ -1,9 +1,9 @@
-import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=136';
-import { formatBytes } from './format.js?v=136';
+import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=137';
+import { formatBytes } from './format.js?v=137';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=136';
+} from './preview_render.js?v=137';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 
@@ -560,6 +560,8 @@ export function createFilmWizard(options = {}) {
     let currentPreviewPayload = null;
     let hasValidPreview = false;
     let isExecutingProcess = false;
+    let userTouchedConvert = false;
+    let smartConversionDefault = true;
     let sizeEstimateSeq = 0;
     let lastSizeEstimateText = "";
     let lastPreviewVideoFiles = [];
@@ -640,6 +642,25 @@ export function createFilmWizard(options = {}) {
         }
     }
 
+    function applySmartConversionResult(hasInefficientVideo, { smartDefault } = {}) {
+        if (!modalOverlay || modalOverlay.classList.contains("hidden") || userTouchedConvert) {
+            return false;
+        }
+        const effSmart = smartDefault !== undefined ? Boolean(smartDefault) : smartConversionDefault;
+        const nextChecked = Boolean(effSmart && hasInefficientVideo);
+        if (optConvert) {
+            optConvert.checked = nextChecked;
+            syncOptionBackToContext(optConvert, "movie-option-convert", "checked", { dispatchChange: false });
+        }
+        updateOptionSubcontainers();
+        if (!nextChecked) {
+            resetSizeEstimate();
+        } else if (currentStep === 4 && hasValidPreview) {
+            refreshSizeEstimate();
+        }
+        return true;
+    }
+
     function setProjectContext(ctx = {}) {
         const targetProj = String((ctx && ctx.projectName) || "").trim();
         if (!currentProjectName || !targetProj || targetProj !== currentProjectName) return false;
@@ -656,8 +677,15 @@ export function createFilmWizard(options = {}) {
             if (Array.isArray(ctx.videoFilenames)) {
                 queueItems[queueIndex].videoFilenames = currentProjectVideoFilenames.slice();
             }
+            if (ctx.codecChecked === true && typeof ctx.hasInefficientVideo === "boolean") {
+                queueItems[queueIndex].hasInefficientCodec = ctx.hasInefficientVideo;
+                queueItems[queueIndex].codecChecked = true;
+            }
         }
         renderProjectSubtitle();
+        if (ctx.codecChecked === true && typeof ctx.hasInefficientVideo === "boolean") {
+            applySmartConversionResult(ctx.hasInefficientVideo, { smartDefault: ctx.smartConversionDefault });
+        }
         return true;
     }
 
@@ -715,11 +743,19 @@ export function createFilmWizard(options = {}) {
             const videoFilenames = typeof entry === "object" && Array.isArray(entry.videoFilenames)
                 ? entry.videoFilenames.map(String).filter(Boolean)
                 : [];
+            const hasInefficientCodec = (typeof entry === "object" && typeof entry.hasInefficientCodec === "boolean")
+                ? entry.hasInefficientCodec
+                : undefined;
+            const codecChecked = (typeof entry === "object" && typeof entry.codecChecked === "boolean")
+                ? entry.codecChecked
+                : ((typeof entry === "object" && typeof entry.hasInefficientCodec === "boolean") ? true : undefined);
             out.push({
                 projectName,
                 query,
                 isDir,
                 videoFilenames,
+                hasInefficientCodec,
+                codecChecked,
                 status: "pending",
                 hadError: false,
             });
@@ -1059,10 +1095,21 @@ export function createFilmWizard(options = {}) {
             }
         } catch (_) {}
 
+        const hasExplicitConvertOption = Boolean(
+            openOptions && openOptions.options && typeof openOptions.options === "object" && openOptions.options.convert !== undefined
+        );
         if (optConvert) {
-            optConvert.checked = (ctxConvert && ctxConvert.tagName === "INPUT")
-                ? Boolean(ctxConvert.checked)
-                : (storedSettings && storedSettings.movieOptionConvert !== undefined ? Boolean(storedSettings.movieOptionConvert) : true);
+            if (hasExplicitConvertOption) {
+                optConvert.checked = Boolean(openOptions.options.convert);
+                userTouchedConvert = true;
+            } else if (openOptions && openOptions.codecChecked === true && typeof openOptions.hasInefficientCodec === "boolean") {
+                optConvert.checked = Boolean(smartConversionDefault && openOptions.hasInefficientCodec);
+                syncOptionBackToContext(optConvert, "movie-option-convert", "checked", { dispatchChange: false });
+            } else {
+                optConvert.checked = (ctxConvert && ctxConvert.tagName === "INPUT")
+                    ? Boolean(ctxConvert.checked)
+                    : (storedSettings && storedSettings.movieOptionConvert !== undefined ? Boolean(storedSettings.movieOptionConvert) : true);
+            }
         }
         if (optDelete) {
             optDelete.checked = (ctxDelete && ctxDelete.tagName === "INPUT")
@@ -1105,7 +1152,10 @@ export function createFilmWizard(options = {}) {
 
         if (openOptions && openOptions.options && typeof openOptions.options === "object") {
             const o = openOptions.options;
-            if (optConvert && o.convert !== undefined) optConvert.checked = Boolean(o.convert);
+            if (optConvert && o.convert !== undefined) {
+                optConvert.checked = Boolean(o.convert);
+                userTouchedConvert = true;
+            }
             if (optDelete && o.delete_original !== undefined) optDelete.checked = Boolean(o.delete_original);
             if (optCopyNas && o.copy_to_nas !== undefined) optCopyNas.checked = Boolean(o.copy_to_nas);
             if (optCopyPcloud && o.copy_to_pcloud !== undefined) optCopyPcloud.checked = Boolean(o.copy_to_pcloud);
@@ -2807,12 +2857,60 @@ export function createFilmWizard(options = {}) {
         if (!queueActive || idx < 0 || idx >= queueItems.length) return false;
         queueIndex = idx;
         queueCurrentError = "";
+        userTouchedConvert = false;
         const item = queueItems[queueIndex];
         currentProjectName = item.projectName;
         currentProjectIsDir = item.isDir;
         currentProjectVideoFilenames = Array.isArray(item.videoFilenames) ? item.videoFilenames.slice() : [];
         resetCurrentMovieState();
         renderProjectSubtitle();
+        if (item.codecChecked === true && typeof item.hasInefficientCodec === "boolean") {
+            if (optConvert) {
+                optConvert.checked = Boolean(smartConversionDefault && item.hasInefficientCodec);
+                syncOptionBackToContext(optConvert, "movie-option-convert", "checked", { dispatchChange: false });
+            }
+            updateOptionSubcontainers();
+        } else if (item.codecChecked === false && fetchFn && item.projectName) {
+            const expectedSession = sessionSeq;
+            const targetProject = item.projectName;
+            (async () => {
+                try {
+                    const res = await fetchFn(`/api/scan-project?project=${encodeURIComponent(targetProject)}`);
+                    if (!res || !res.ok) {
+                        const statusLabel = res && res.status !== undefined ? `HTTP ${res.status}` : "keine gültige Antwort";
+                        throw new Error(statusLabel);
+                    }
+                    const data = await res.json();
+                    if (
+                        expectedSession !== sessionSeq ||
+                        !queueActive ||
+                        queueIndex !== idx ||
+                        currentProjectName !== targetProject
+                    ) {
+                        return;
+                    }
+                    if (
+                        data &&
+                        (data.codec_checked !== false || data.has_inefficient_video === true) &&
+                        typeof data.has_inefficient_video === "boolean"
+                    ) {
+                        item.hasInefficientCodec = data.has_inefficient_video;
+                        item.codecChecked = true;
+                        applySmartConversionResult(data.has_inefficient_video);
+                    }
+                } catch (err) {
+                    const errMsg = err && err.message ? err.message : String(err);
+                    const logMsg = `[System]: Codec-Nachprüfung für "${targetProject}" fehlgeschlagen: ${errMsg}`;
+                    if (logFn) {
+                        try {
+                            logFn(logMsg);
+                        } catch (_) {}
+                    } else if (typeof console !== "undefined" && typeof console.warn === "function") {
+                        console.warn(logMsg);
+                    }
+                }
+            })();
+        }
         const initialQuery = String(item.query || item.projectName || "").trim();
         if (searchInput) searchInput.value = initialQuery;
         nfoEditor.setValues(
@@ -2858,6 +2956,8 @@ export function createFilmWizard(options = {}) {
         if (openOptions.onClosed) onClosedCallback = openOptions.onClosed;
         if (openOptions.onPersistOptions) persistOptionsCallback = openOptions.onPersistOptions;
         if (openOptions.onLog) logFn = openOptions.onLog;
+        smartConversionDefault = openOptions.smartConversionDefault !== false;
+        userTouchedConvert = false;
         syncWizardOptionsFromContext(openOptions);
 
         const normalizedQueue = normalizeQueueInput(openOptions.queue);
@@ -3126,6 +3226,7 @@ export function createFilmWizard(options = {}) {
 
     if (optConvert && typeof optConvert.addEventListener === "function") {
         optConvert.addEventListener("change", () => {
+            userTouchedConvert = true;
             updateOptionSubcontainers();
             syncOptionBackToContext(optConvert, "movie-option-convert", "checked", { dispatchChange: false });
             persistOptions();
@@ -3214,6 +3315,7 @@ export function createFilmWizard(options = {}) {
         selectMovieInWizard,
         performSearch,
         setProjectContext,
+        applySmartConversionResult,
         switchArtworkTab,
         loadArtworkCandidates,
         selectArtworkCandidate,

@@ -331,6 +331,7 @@ def handle_api_scan_project():
     video_extensions = set(GROUP_VIDEO_EXTENSIONS)
     video_files = [os.path.join(target_parent, f) for f in all_files if os.path.splitext(f)[1].lower() in video_extensions]
 
+    non_sample_video_files = []
     if is_single_file:
         scan_video_filenames = [os.path.basename(target_dir)]
     else:
@@ -360,24 +361,29 @@ def handle_api_scan_project():
             [rel_to_local_map[rel_f] for rel_f, _ in group_candidates if rel_f not in sample_relpaths],
             key=lambda p: p.lower(),
         )
+        non_sample_video_files = [os.path.join(target_parent, f) for f in sorted_non_sample_relpaths]
         scan_video_filenames = [os.path.basename(f) for f in sorted_non_sample_relpaths]
-    
+
     has_inefficient_video = False
-    if video_files:
-        # Check up to 10 video files to avoid huge scans
-        files_to_check = video_files[:10]
+    candidate_videos = non_sample_video_files if (not is_single_file and non_sample_video_files) else video_files
+    files_to_check = candidate_videos[:10]
+    scan_codec_checked = True
+    if files_to_check:
+        # Check up to 10 non-sample video files to avoid huge scans
         from concurrent.futures import ThreadPoolExecutor
-        
+
         try:
             with ThreadPoolExecutor(max_workers=min(len(files_to_check), 5)) as executor:
                 codecs = list(executor.map(media.get_video_codec, files_to_check))
-            
+
             for codec in codecs:
                 if codec and not is_efficient_video_codec(codec):
                     has_inefficient_video = True
                     break
+            scan_codec_checked = bool(has_inefficient_video or all(bool(c and str(c).strip()) for c in codecs))
         except Exception as e:
             log_message(f"Fehler bei der Codec-Erkennung: {e}")
+            scan_codec_checked = False
     
     # Determine suggested search query
     folder_base = project if not is_single_file else os.path.splitext(project)[0]
@@ -671,6 +677,7 @@ def handle_api_scan_project():
         "ext_counts": ext_counts,
         "is_doku": is_doku,
         "has_inefficient_video": has_inefficient_video,
+        "codec_checked": scan_codec_checked,
         "suggested_query": suggested_query,
         "is_single_file": is_single_file,
         "metadata_provider": metadata_provider,
@@ -1821,10 +1828,28 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
 
         modified_at = int(max(mtimes)) if mtimes else None
 
-        # Check codecs for all video files using persistent (relpath, mtime_ns, size) cache
+        non_sample_group_videos = []
+        sample_relpaths = set()
+        if is_dir and group_video_files:
+            group_videos_with_sizes = []
+            for gvf in group_video_files:
+                try:
+                    gvf_size = os.path.getsize(gvf)
+                except OSError as e:
+                    log_message(f"⚠️ Datei konnte für Einzelvideo-Erkennung nicht gelesen werden ({gvf}): {e}")
+                    gvf_size = 0
+                rel_gvf = os.path.relpath(gvf, inbox_dir).replace('\\', '/')
+                group_videos_with_sizes.append((rel_gvf, gvf_size))
+            sample_relpaths = find_sample_video_files(group_videos_with_sizes)
+            non_sample_group_videos = [
+                gvf for gvf, (rel_gvf, _) in zip(group_video_files, group_videos_with_sizes)
+                if rel_gvf not in sample_relpaths
+            ]
+
+        # Check codecs for non-sample video files using persistent (relpath, mtime_ns, size) cache
         has_inefficient = False
         codec_checked = True
-        files_to_check = video_files
+        files_to_check = non_sample_group_videos if (is_dir and non_sample_group_videos) else video_files
         cached_codecs = []
         files_needing_probe = []
 
@@ -2012,24 +2037,6 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
             "total_size": total_size,
             "is_dir": is_dir
         }
-
-        non_sample_group_videos = []
-        sample_relpaths = set()
-        if is_dir and group_video_files:
-            group_videos_with_sizes = []
-            for gvf in group_video_files:
-                try:
-                    gvf_size = os.path.getsize(gvf)
-                except OSError as e:
-                    log_message(f"⚠️ Datei konnte für Einzelvideo-Erkennung nicht gelesen werden ({gvf}): {e}")
-                    gvf_size = 0
-                rel_gvf = os.path.relpath(gvf, inbox_dir).replace('\\', '/')
-                group_videos_with_sizes.append((rel_gvf, gvf_size))
-            sample_relpaths = find_sample_video_files(group_videos_with_sizes)
-            non_sample_group_videos = [
-                gvf for gvf, (rel_gvf, _) in zip(group_video_files, group_videos_with_sizes)
-                if rel_gvf not in sample_relpaths
-            ]
 
         sorted_sample_rel_to_proj = sorted(
             (

@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=136';
-import { cleanSeriesName } from './js/utils.js?v=136';
-import { formatBytes } from './js/format.js?v=136';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=136';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=136';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=136';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=136';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=136';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=136';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=136';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=136';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=136';
+import { applyTheme } from './js/theme.js?v=137';
+import { cleanSeriesName } from './js/utils.js?v=137';
+import { formatBytes } from './js/format.js?v=137';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=137';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=137';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=137';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=137';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=137';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=137';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=137';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=137';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=137';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -229,6 +229,12 @@ let scanProjectSeq = 0;
 let currentScannedProject = "";
 let currentScannedIsSingleFile = false;
 let currentScannedVideoFilenames = [];
+let currentScannedHasInefficientVideo = false;
+let currentScannedCodecKnown = false;
+let currentProjectHasInefficientVideo = false;
+let currentProjectCodecKnown = false;
+let currentShowProfileAutoH265 = null;
+let isApplyingSmartConversion = false;
 const INBOX_VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 let selectedShow = null;
 let selectedMovie = null;
@@ -1830,6 +1836,9 @@ function initViews() {
 
         // Clear active project
         currentProject = "";
+        currentProjectHasInefficientVideo = false;
+        currentProjectCodecKnown = false;
+        currentShowProfileAutoH265 = null;
 
         // Refresh homepage data immediately
         loadStatus();
@@ -1921,6 +1930,9 @@ function initViews() {
                                     projectName: currentProject,
                                     isDir: projCtx.isDir,
                                     videoFilenames: projCtx.videoFilenames,
+                                    hasInefficientCodec: projCtx.hasInefficientCodec,
+                                    codecChecked: projCtx.codecChecked,
+                                    smartConversionDefault: isSmartConversionEnabled(),
                                     onProcessSuccess: () => connectLogStream(),
                                     onPersistOptions: saveConversionSettings,
                                     onClosed: () => { if (typeof window.goHome === "function") window.goHome(); },
@@ -2747,6 +2759,12 @@ async function updateSizeEstimation(mediaType) {
 
     if (sliderContainer) sliderContainer.classList.remove("hidden");
 
+    const ctxPanel = document.getElementById(mediaType === "movie" ? "context-movie" : "context-series");
+    if (ctxPanel && ctxPanel.classList.contains("hidden")) {
+        panel.classList.add("hidden");
+        return;
+    }
+
     // Check if we have video files
     const videoFiles = projectFiles.filter(f => {
         const isDir = f.endsWith("/");
@@ -2824,6 +2842,10 @@ async function updateSizeEstimation(mediaType) {
 // ==========================================================================
 function selectProject(projectName, isDir = true) {
     currentProject = projectName;
+    projectFiles = [];
+    currentProjectCodecKnown = false;
+    currentProjectHasInefficientVideo = false;
+    currentShowProfileAutoH265 = null;
     window.isNfoAgentMode = false;
 
     window.nasFolderSelected = null;
@@ -2916,24 +2938,90 @@ function selectProject(projectName, isDir = true) {
     const seriesDetails = document.getElementById("series-nfo-details");
     if (seriesDetails) seriesDetails.removeAttribute("open");
 
+    applySmartConversionDefault(false, { codecKnown: false });
     triggerQualityHintUpdates();
     scanProject(projectName);
 }
 
-function applySmartConversionDefault(hasInefficientVideo) {
-    const isSmartDefault = currentSettings.smart_conversion_default !== false; // default to true
-    const shouldConvert = isSmartDefault && hasInefficientVideo;
+function isSmartConversionEnabled() {
+    try {
+        return currentSettings ? (currentSettings.smart_conversion_default !== false) : true;
+    } catch (_) {
+        return true;
+    }
+}
+
+function getStoredConvertFallback(kind) {
+    try {
+        if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
+            const raw = localStorage.getItem("conversionSettings");
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                const val = kind === "movie" ? parsed?.movieOptionConvert : parsed?.seriesOptionConvert;
+                if (val !== undefined) return Boolean(val);
+            }
+        }
+    } catch (_) {}
+    return isSmartConversionEnabled();
+}
+
+function dispatchSafeChangeEvent(el) {
+    if (!el || typeof el.dispatchEvent !== "function") return;
+    const evt = typeof Event === "function" ? new Event("change") : { type: "change" };
+    const res = el.dispatchEvent(evt);
+    if (res && typeof res.catch === "function") res.catch(() => {});
+}
+
+function resolveMovieConvertDefault({
+    hasInefficientVideo = currentProjectHasInefficientVideo,
+    codecKnown = currentProjectCodecKnown,
+    smartDefault = isSmartConversionEnabled(),
+} = {}) {
+    if (codecKnown) {
+        return Boolean(smartDefault && hasInefficientVideo);
+    }
+    return getStoredConvertFallback("movie");
+}
+
+function resolveSeriesConvertDefault({
+    hasInefficientVideo = currentProjectHasInefficientVideo,
+    codecKnown = currentProjectCodecKnown,
+    profileAutoH265 = currentShowProfileAutoH265,
+    smartDefault = isSmartConversionEnabled(),
+} = {}) {
+    if (codecKnown && !hasInefficientVideo) {
+        return false;
+    }
+    if (profileAutoH265 === "j" || profileAutoH265 === "n") {
+        return profileAutoH265 === "j";
+    }
+    if (codecKnown) {
+        return Boolean(smartDefault && hasInefficientVideo);
+    }
+    return getStoredConvertFallback("series");
+}
+
+function applySmartConversionDefault(hasInefficientVideo, { codecKnown = true } = {}) {
+    currentProjectHasInefficientVideo = Boolean(hasInefficientVideo);
+    currentProjectCodecKnown = Boolean(codecKnown);
+    const movieShouldConvert = resolveMovieConvertDefault();
+    const seriesShouldConvert = resolveSeriesConvertDefault();
 
     const movieConvertCb = document.getElementById("movie-option-convert");
     const seriesConvertCb = document.getElementById("series-option-convert");
 
-    if (movieConvertCb) {
-        movieConvertCb.checked = shouldConvert;
-        movieConvertCb.dispatchEvent(new Event('change'));
-    }
-    if (seriesConvertCb) {
-        seriesConvertCb.checked = shouldConvert;
-        seriesConvertCb.dispatchEvent(new Event('change'));
+    isApplyingSmartConversion = true;
+    try {
+        if (movieConvertCb) {
+            movieConvertCb.checked = movieShouldConvert;
+            dispatchSafeChangeEvent(movieConvertCb);
+        }
+        if (seriesConvertCb) {
+            seriesConvertCb.checked = seriesShouldConvert;
+            dispatchSafeChangeEvent(seriesConvertCb);
+        }
+    } finally {
+        isApplyingSmartConversion = false;
     }
 }
 
@@ -2944,6 +3032,8 @@ async function scanProject(project) {
         currentScannedProject = "";
         currentScannedIsSingleFile = false;
         currentScannedVideoFilenames = [];
+        currentScannedHasInefficientVideo = false;
+        currentScannedCodecKnown = false;
     }
     updateProjectProcessingStatus(activeProjectsProcessing);
     const title = document.getElementById("current-project-title");
@@ -3026,6 +3116,15 @@ async function scanProject(project) {
                 .map((f) => String(f).replace(/\\/g, "/").split("/").pop())
                 .filter(Boolean);
         }
+        const hasExplicitScanCodec = typeof data.has_inefficient_video === "boolean";
+        const scanCodecKnown = hasExplicitScanCodec && data.codec_checked !== false;
+        currentScannedCodecKnown = scanCodecKnown;
+        currentScannedHasInefficientVideo = Boolean(data.has_inefficient_video);
+        if (scanCodecKnown) {
+            applySmartConversionDefault(currentScannedHasInefficientVideo, { codecKnown: true });
+        } else if (hasExplicitScanCodec && data.has_inefficient_video === true) {
+            applySmartConversionDefault(true, { codecKnown: true });
+        }
         const wizOverlay = document.getElementById("modal-film-wizard");
         if (wizOverlay && !wizOverlay.classList.contains("hidden") && typeof initFilmWizard === "function") {
             const wiz = initFilmWizard();
@@ -3034,6 +3133,9 @@ async function scanProject(project) {
                     projectName: project,
                     isDir: !currentScannedIsSingleFile,
                     videoFilenames: currentScannedVideoFilenames,
+                    hasInefficientVideo: currentScannedHasInefficientVideo,
+                    codecChecked: scanCodecKnown,
+                    smartConversionDefault: isSmartConversionEnabled(),
                 });
             }
         }
@@ -3086,8 +3188,6 @@ async function scanProject(project) {
                 }
             }, 100);
         }
-
-        applySmartConversionDefault(data.has_inefficient_video || false);
 
         if (projectFiles.length === 0) {
             const emptyMsg = project === "" ? "Keine unsortierten Einzeldateien in der Hauptinbox gefunden." : (project === "__inbox_recursive__" ? "Keine Dateien in der gesamten Inbox (inkl. Unterordnern) gefunden." : "Dieser Ordner ist leer.");
@@ -3487,6 +3587,7 @@ async function selectShow(show) {
     const currentRequestId = selectShowRequestId;
     selectedShow = show;
     window.currentShowHasCustomProfile = false;
+    currentShowProfileAutoH265 = null;
 
     // Update local profile dropdown selection to match this show if possible
     const localProfileSelect = document.getElementById("series-local-profile-select");
@@ -3634,11 +3735,13 @@ async function selectShow(show) {
             if (currentRequestId !== selectShowRequestId) return;
             if (profile) {
                 window.currentShowHasCustomProfile = !!profile.is_custom;
+                const hasProfilePref = Boolean(profile.is_custom || profile.auto_h265 === "j");
+                currentShowProfileAutoH265 = hasProfilePref ? (profile.auto_h265 === "j" ? "j" : "n") : null;
 
-                // Apply auto_h265
+                // Apply auto_h265 (respecting known efficient codecs like AV1/HEVC/VP9)
                 const convertCb = document.getElementById("series-option-convert");
                 if (convertCb) {
-                    convertCb.checked = (profile.auto_h265 === "j");
+                    convertCb.checked = resolveSeriesConvertDefault();
                 }
 
                 // Apply copy_to_nas
@@ -6184,6 +6287,7 @@ function initEventListeners() {
         btnManualSeries.addEventListener("click", () => {
             isManualSeriesMode = !isManualSeriesMode;
             if (isManualSeriesMode) {
+                currentShowProfileAutoH265 = null;
                 btnManualSeries.classList.add("active");
                 btnManualSeries.textContent = "Suche nutzen";
                 manualSeriesContainer.classList.remove("hidden");
@@ -9139,6 +9243,7 @@ function closePreviewModal() {
 }
 
 function saveConversionSettings() {
+    if (isApplyingSmartConversion) return;
     const settings = {
         movieOptionConvert: document.getElementById("movie-option-convert")?.checked,
         movieOptionDelete: document.getElementById("movie-option-delete")?.checked,
@@ -9336,7 +9441,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (finalPayload.media_type === "tv" && !skipProfileSave) {
             try {
-                const auto_h265 = document.getElementById("series-option-convert").checked ? "j" : "n";
+                const rawConvertChecked = Boolean(document.getElementById("series-option-convert")?.checked);
+                let auto_h265 = rawConvertChecked ? "j" : "n";
+                if (!rawConvertChecked && currentProjectCodecKnown && !currentProjectHasInefficientVideo) {
+                    if (currentShowProfileAutoH265 === "j") {
+                        auto_h265 = "j";
+                    } else if (currentShowProfileAutoH265 === "n") {
+                        auto_h265 = "n";
+                    } else {
+                        auto_h265 = isSmartConversionEnabled() ? "j" : "n";
+                    }
+                }
                 const pcloud_sonstiges = document.getElementById("series-option-copy-pcloud").checked ? "j" : "n";
                 const copy_to_nas = document.getElementById("series-option-copy-nas").checked;
                 const copy_to_pcloud = document.getElementById("series-option-copy-pcloud").checked;
@@ -11088,20 +11203,35 @@ function resolveWizardProjectContext(projectName) {
     const suggestions = Array.isArray(currentSmartInboxRawSuggestions) ? currentSmartInboxRawSuggestions : [];
     const match = suggestions.find((it) => it && !it.is_group && it.project === projectName);
     if (match) {
+        let hasInefficientCodec;
+        let codecChecked = false;
+        if (match.codec_checked !== false && typeof match.has_inefficient_codec === "boolean") {
+            hasInefficientCodec = match.has_inefficient_codec;
+            codecChecked = true;
+        } else if (projectName && currentScannedProject === projectName && currentScannedCodecKnown) {
+            hasInefficientCodec = currentScannedHasInefficientVideo;
+            codecChecked = true;
+        }
         return {
             isDir: Boolean(match.is_dir),
             videoFilenames: getInboxItemVideoFilenames(match),
+            hasInefficientCodec,
+            codecChecked,
         };
     }
     if (projectName && currentScannedProject === projectName) {
         return {
             isDir: !currentScannedIsSingleFile,
             videoFilenames: currentScannedVideoFilenames.slice(),
+            hasInefficientCodec: currentScannedCodecKnown ? currentScannedHasInefficientVideo : undefined,
+            codecChecked: Boolean(currentScannedCodecKnown),
         };
     }
     return {
         isDir: undefined,
         videoFilenames: [],
+        hasInefficientCodec: undefined,
+        codecChecked: false,
     };
 }
 
@@ -11734,6 +11864,10 @@ function updateBulkActionsBarUI() {
                     query: buildMovieQueryFromInboxItem(item),
                     isDir: Boolean(item.is_dir),
                     videoFilenames: getInboxItemVideoFilenames(item),
+                    hasInefficientCodec: typeof item.has_inefficient_codec === "boolean" ? item.has_inefficient_codec : undefined,
+                    codecChecked: typeof item.codec_checked === "boolean"
+                        ? item.codec_checked
+                        : (typeof item.has_inefficient_codec === "boolean" ? true : undefined),
                 }));
 
                 if (typeof getCatIdBySub === "function") {
@@ -11749,6 +11883,7 @@ function updateBulkActionsBarUI() {
 
                 openFilmWizard({
                     queue: queueItems,
+                    smartConversionDefault: isSmartConversionEnabled(),
                     onProcessSuccess: () => {
                         if (typeof connectLogStream === "function") connectLogStream();
                     },
@@ -11880,6 +12015,9 @@ function startSeriesGroupWorkflow(groupName, files) {
     }
     currentProject = "";
     projectFiles = [...files];
+    currentShowProfileAutoH265 = null;
+    currentProjectCodecKnown = false;
+    currentProjectHasInefficientVideo = false;
 
     if (typeof window !== "undefined") {
         window.isNfoAgentMode = false;
@@ -11969,6 +12107,29 @@ function startSeriesGroupWorkflow(groupName, files) {
 
     if (typeof triggerQualityHintUpdates === "function") {
         triggerQualityHintUpdates();
+    }
+
+    applySmartConversionDefault(false, { codecKnown: false });
+    const rawGroupSuggestions = Array.isArray(currentSmartInboxRawSuggestions) ? currentSmartInboxRawSuggestions : [];
+    const nonGroupSuggestions = rawGroupSuggestions.filter((s) => s && !s.is_group);
+    let anyInefficientGroupFile = false;
+    let allGroupFilesChecked = files.length > 0;
+    for (const f of files) {
+        const matched = nonGroupSuggestions.find(
+            (s) => inboxFilesEntryForItem(s) === f || s.project === f || s.single_video_relpath === f
+        );
+        if (matched && matched.codec_checked !== false && typeof matched.has_inefficient_codec === "boolean") {
+            if (matched.has_inefficient_codec === true) {
+                anyInefficientGroupFile = true;
+            }
+        } else {
+            allGroupFilesChecked = false;
+        }
+    }
+    if (anyInefficientGroupFile) {
+        applySmartConversionDefault(true, { codecKnown: true });
+    } else if (allGroupFilesChecked) {
+        applySmartConversionDefault(false, { codecKnown: true });
     }
 
     // UI View Switching: Arbeitsansicht zeigen
@@ -12950,6 +13111,11 @@ if (typeof globalThis !== 'undefined') {
     globalThis.splittingInboxProjects = splittingInboxProjects;
     globalThis.splitInboxProjectAll = splitInboxProjectAll;
     globalThis.splitInboxProjectSingle = splitInboxProjectSingle;
+    globalThis.applySmartConversionDefault = applySmartConversionDefault;
+    globalThis.resolveSeriesConvertDefault = resolveSeriesConvertDefault;
+    globalThis.resolveMovieConvertDefault = resolveMovieConvertDefault;
+    globalThis.handleSmartInboxClick = handleSmartInboxClick;
+    globalThis.selectShow = selectShow;
 }
 
 function handleSmartInboxClick(projectName, mediaType, suggestionTitle) {
@@ -12960,6 +13126,12 @@ function handleSmartInboxClick(projectName, mediaType, suggestionTitle) {
         globalThis.activeSeriesGroupName = "";
     }
     selectProject(projectName);
+
+    const rawInboxItems = Array.isArray(currentSmartInboxRawSuggestions) ? currentSmartInboxRawSuggestions : [];
+    const matchedInboxItem = rawInboxItems.find((it) => it && !it.is_group && it.project === projectName);
+    if (matchedInboxItem && matchedInboxItem.codec_checked !== false && typeof matchedInboxItem.has_inefficient_codec === "boolean") {
+        applySmartConversionDefault(matchedInboxItem.has_inefficient_codec, { codecKnown: true });
+    }
 
     setTimeout(() => {
         currentProjectSuggestedQuery = suggestionTitle;
@@ -15852,6 +16024,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 window.clearSelectedShow = function() {
     window.selectedShow = null;
+    currentShowProfileAutoH265 = null;
     const panel = document.getElementById("selected-show-panel");
     if (panel) panel.classList.add("hidden");
 

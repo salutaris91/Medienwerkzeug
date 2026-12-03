@@ -571,26 +571,30 @@ test('AK5: updateProjectProcessingStatus locks split and select buttons during i
     assert.equal(row.querySelector('.btn-split-all-inbox').disabled, true);
 });
 
-test('AK6: Cache-busting ?v=136 is synchronous across index.html, app.js, film_wizard.js and CSS split styles use theme tokens', () => {
+test('AK6: Cache-busting version is synchronous across index.html, app.js, film_wizard.js and CSS split styles use theme tokens', () => {
     const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
     const appJs = fs.readFileSync(appJsPath, 'utf8');
     const filmWizardJs = fs.readFileSync(filmWizardJsPath, 'utf8');
     const styleCss = fs.readFileSync(styleCssPath, 'utf8');
 
-    assert.match(indexHtml, /href="style\.css\?v=136"/);
-    assert.match(indexHtml, /src="app\.js\?v=136"/);
+    const verMatch = indexHtml.match(/src="app\.js\?v=(\d+)"/);
+    assert.ok(verMatch && Number(verMatch[1]) >= 136, 'index.html must reference app.js?v=<N> with N >= 136');
+    const ver = verMatch[1];
+
+    assert.match(indexHtml, new RegExp(`href="style\\.css\\?v=${ver}"`));
+    assert.match(indexHtml, new RegExp(`src="app\\.js\\?v=${ver}"`));
     assert.match(indexHtml, /href="utilities\.css\?v=1"/);
 
     const appImports = [...appJs.matchAll(/from\s+['"](\.\/js\/[^'"]+)['"]/g)].map((m) => m[1]);
     assert.equal(appImports.length, 12);
     for (const imp of appImports) {
-        assert.ok(imp.endsWith('?v=136'), `app.js import ${imp} must use ?v=136`);
+        assert.ok(imp.endsWith(`?v=${ver}`), `app.js import ${imp} must use ?v=${ver}`);
     }
 
     const wizardImports = [...filmWizardJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
     assert.equal(wizardImports.length, 3);
     for (const imp of wizardImports) {
-        assert.ok(imp.endsWith('?v=136'), `film_wizard.js import ${imp} must use ?v=136`);
+        assert.ok(imp.endsWith(`?v=${ver}`), `film_wizard.js import ${imp} must use ?v=${ver}`);
     }
 
     assert.match(styleCss, /\.smart-inbox-split-panel\s*\{[^}]*flex-basis:\s*100%/);

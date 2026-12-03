@@ -116,7 +116,12 @@ Server-Sent-Events-Stream der Live-Logs.
 
 ### `GET /api/scan-project?project=<Ordner>`
 Scannt einen Inbox-Projektordner nach Videos, Untertiteln, Junk; erkennt Doku und
-liefert `suggested_query`. Liest den Parameter aus der **Query** (GET).
+liefert `suggested_query`, `has_inefficient_video` sowie `codec_checked` (`bool`, `true`, wenn
+mindestens ein ineffizienter Codec erkannt wurde oder alle geprüften Hauptvideos einen gültigen
+Codec geliefert haben; `false` bei `ffprobe`-Fehlern). Bei Ordnern (`is_single_file: false`)
+werden über `find_sample_video_files` erkannte Sample-Dateien von der Codec-Prüfung
+ausgeschlossen (bis zu 10 Nicht-Sample-Hauptvideos; eingebettete Cover-Streams `attached_pic`
+werden ignoriert). Liest den Parameter aus der **Query** (GET).
 
 ### `GET /api/inbox/analyze` *(Feature 1 — Smart Inbox)*
 Analysiert alle Inbox-Projekte im 2-Phasen-Modus (`?phase=structure|full`, Default `full`; `?force=1|true` zum Umgehen von In-Memory- und Disk-Codec-Cache) und liefert Vorschläge mit Typ, Profil-Match, Codec-Status, Begründungs-Chips (`reasons`), Änderungsdatum, Gesamtgröße, Verzeichnis-Status sowie Server-Zeitstempel (`updated_at`) und Codec-Vollständigkeit (`codecs_complete`). Temporäre Konvertierungsdateien auf `*_neu.mkv` sowie Symlinks (`followlinks=False`, `os.path.islink`) werden beim Scan ignoriert; die Video-Zählung erfolgt einheitlich über `GROUP_VIDEO_EXTENSIONS` (10 Endungen). Bei internen Ausnahmefehlern antwortet der Endpunkt mit HTTP `500` und `{"error": "...", "suggestions": []}`.
@@ -152,7 +157,8 @@ Query-Parameter & Envelope-Felder:
 - `codecs_complete` (`bool`): `true`, wenn für sämtliche zurückgegebenen Projekte die Codec-Prüfung abgeschlossen ist.
 
 Liefert pro Eintrag zusätzlich:
-- `codec_checked` (`bool`): `true`, wenn der Codec aus dem Disk-Cache oder per `ffprobe` geprüft wurde; `false`, wenn in `phase=structure` noch eine `ffprobe`-Prüfung aussteht.
+- `has_inefficient_codec` (`bool`): `true`, sobald mindestens ein geprüftes Hauptvideo keinen effizienten Codec (`av1`, `av01`, `hevc`, `h265`, `hvc1`, `x265`, `vp9`, `vp09`) nutzt. Bei Ordnern (`is_dir: true`) werden per `find_sample_video_files` erkannte Sample-Videos von der Codec-Prüfung ausgeschlossen (sofern mindestens ein Nicht-Sample-Video existiert); eingebettete Cover-Streams (`attached_pic`) werden per `-select_streams V:0` ignoriert.
+- `codec_checked` (`bool`): `true`, wenn der Codec aller zu prüfenden Nicht-Sample-Hauptvideos aus dem Disk-Cache oder per `ffprobe` geprüft wurde; `false`, wenn in `phase=structure` noch eine `ffprobe`-Prüfung aussteht oder eine Prüfung fehlgeschlagen ist.
 - `modified_at` (`int` Unix-Sekunden oder `null`): Größte `st_mtime` aller Videodateien im Projekt.
 - `total_size` (`int` in Bytes): Summe aller Dateigrößen (`st_size`) der Videodateien im Projekt.
 - `is_dir` (`bool`): `true` für Verzeichnisse (auch mit nur 1 Video), `false` für einzelne Videodateien in der Inbox-Root.
