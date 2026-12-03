@@ -1097,105 +1097,380 @@ def handle_api_merge_projects():
 
 
 
+_GENERIC_SPLIT_DIR_NAMES = {
+    "sample", "subs", "subtitles", "untertitel", "extras", "bonus",
+    "neuer ordner", "new folder", "downloads", "download",
+    "film", "movie", "video", "unbenannt", "untitled",
+}
+_DISC_DIR_RE = re.compile(r"^(?:cd|dvd|disc|disk|part|teil)\s*\d+$", re.IGNORECASE)
+_SPLIT_RANGE_TAG_RE = re.compile(
+    r"(?i)\b(?:teil|parts?|films?|movies?)?\s*\d{1,2}\s*(?:[-–]|bis|to)\s*\d{1,2}\b"
+)
+_SPLIT_COLLECTION_SUFFIX_RE = re.compile(
+    r"(?i)\s+\b(?:collection|trilogie|trilogy|tetralogie|quadrilogy|anthology|box\s*set|boxset|complete|pack|filmreihe|reihe|saga)\b$"
+)
+_SPLIT_STOP_WORDS = {"teil", "part", "film", "movie", "video", "disc", "disk", "dvd"}
+
+
+def _is_temp_media_name(name):
+    lower = str(name or "").lower()
+    return (
+        lower.endswith("_neu.mkv")
+        or lower.endswith(".mwtmp")
+        or ".mwtmp." in lower
+        or lower.endswith(".part")
+    )
+
+
+def _derive_split_project_base_name(project: str, rel_file: str) -> str:
+    """Derive a context-preserving target folder name when splitting a video out of a pack."""
+    rel_norm = str(rel_file or "").replace("\\", "/").strip("/")
+    segments = [seg for seg in rel_norm.split("/") if seg]
+    file_basename = segments[-1] if segments else str(rel_file or "")
+    video_stem = os.path.splitext(file_basename)[0] or file_basename
+    sub_dirs = segments[:-1]
+
+    folder_candidates = list(reversed(sub_dirs))
+    if project:
+        folder_candidates.append(project)
+
+    context_title = ""
+    for cand in folder_candidates:
+        cand_stripped = str(cand or "").strip()
+        if not cand_stripped:
+            continue
+        if cand_stripped.lower() in _GENERIC_SPLIT_DIR_NAMES:
+            continue
+        if _DISC_DIR_RE.match(cand_stripped):
+            continue
+        # Ignore obfuscated single-token folder names without separators
+        if not any(sep in cand_stripped for sep in (".", "_", "-", " ")) and len(cand_stripped) >= 10:
+            continue
+
+        work = _SPLIT_RANGE_TAG_RE.sub("", cand_stripped)
+        cleaned = clean_scene_tags(clean_scene_tags(work))
+        while True:
+            stripped = _SPLIT_COLLECTION_SUFFIX_RE.sub("", cleaned).strip(" ._-")
+            if stripped == cleaned or len(stripped) < 2:
+                break
+            cleaned = stripped
+        if len(cleaned) >= 2:
+            context_title = cleaned
+            break
+
+    video_clean = clean_scene_tags(video_stem)
+    video_words = [
+        word for word in re.findall(r"[A-Za-zÄÖÜäöüß]{3,}", video_clean)
+        if word.lower() not in _SPLIT_STOP_WORDS
+    ]
+    video_has_year = bool(re.search(r"(?<![A-Za-z0-9])(19|20)\d{2}(?![A-Za-z0-9])", video_stem))
+    video_has_sxxexx = bool(re.search(r"(?i)(?<!\d)s\d{1,2}e\d{1,3}(?!\d)", video_stem))
+    has_sep = any(sep in video_stem for sep in (" ", ".", "_", "-"))
+    already_has_context = bool(context_title and context_title.lower() in video_clean.lower())
+    stands_alone = (
+        already_has_context
+        or (len(video_words) >= 1 and (video_has_year or video_has_sxxexx))
+        or (len(video_words) >= 2 and has_sep)
+    )
+
+    candidate = video_stem
+    if context_title and not stands_alone:
+        disc_seg = sub_dirs[-1] if sub_dirs and _DISC_DIR_RE.match(sub_dirs[-1]) else ""
+        if disc_seg and disc_seg.lower() not in video_stem.lower():
+            candidate = f"{context_title} - {disc_seg} - {video_stem}"
+        else:
+            candidate = f"{context_title} - {video_stem}"
+
+    cleaned_candidate = limit_filename_length(sanitize_filename(candidate)).strip(" .")
+    if not cleaned_candidate:
+        cleaned_candidate = limit_filename_length(sanitize_filename(video_stem)).strip(" .") or "Projekt"
+    return cleaned_candidate
+
+
+def _collect_project_videos_for_split(source_dir_abs, inbox_root_abs):
+    """Collect regular non-symlink, non-dotfile, non-temp video files inside source_dir_abs."""
+    collected = []
+
+    def _on_walk_error(err):
+        log_message(f"❌ Quellordner konnte beim Aufteilen nicht vollständig gelesen werden ({source_dir_abs}): {err}")
+        raise err
+
+    for root, dirs, files in os.walk(source_dir_abs, followlinks=False, onerror=_on_walk_error):
+        dirs[:] = [
+            dname for dname in dirs
+            if not dname.startswith(".") and not os.path.islink(os.path.join(root, dname))
+        ]
+        for fname in files:
+            if fname.startswith(".") or _is_temp_media_name(fname):
+                continue
+            fpath = os.path.join(root, fname)
+            if os.path.islink(fpath) or not os.path.isfile(fpath):
+                continue
+            if os.path.splitext(fname)[1].lower() not in GROUP_VIDEO_EXTENSIONS:
+                continue
+            try:
+                fsize = os.path.getsize(fpath)
+            except OSError as exc:
+                rel_to_source = os.path.relpath(fpath, source_dir_abs).replace("\\", "/")
+                log_message(f"❌ Videogröße konnte beim Aufteilen nicht ermittelt werden ({fpath}): {exc}")
+                raise OSError(f"Dateigröße von {rel_to_source} konnte nicht ermittelt werden: {exc}") from exc
+            rel_to_inbox = os.path.relpath(fpath, inbox_root_abs).replace("\\", "/")
+            collected.append((fpath, rel_to_inbox, fsize))
+    return collected
+
+
+def _is_source_dir_exhausted_for_quarantine(source_dir_abs, inbox_root_abs, pre_move_sample_reals):
+    """Return True iff source_dir_abs has no remaining non-sample videos, symlinks, temp files, or hidden videos."""
+    walk_failed = False
+    remaining_videos = []
+
+    def _on_walk_error(err):
+        nonlocal walk_failed
+        walk_failed = True
+        log_message(f"⚠️ Fehler beim Prüfen des Quellordners {source_dir_abs}: {err}")
+
+    for root, dirs, files in os.walk(source_dir_abs, followlinks=False, onerror=_on_walk_error):
+        if walk_failed:
+            return False
+        rel_root = os.path.relpath(root, source_dir_abs).replace("\\", "/")
+        in_hidden_dir = rel_root != "." and any(seg.startswith(".") for seg in rel_root.split("/") if seg)
+        for dname in dirs:
+            if os.path.islink(os.path.join(root, dname)):
+                return False
+        for fname in files:
+            fpath = os.path.join(root, fname)
+            if os.path.islink(fpath):
+                return False
+            if _is_temp_media_name(fname):
+                return False
+            if os.path.splitext(fname)[1].lower() in GROUP_VIDEO_EXTENSIONS:
+                if fname.startswith(".") or in_hidden_dir:
+                    return False
+                try:
+                    fsize = os.path.getsize(fpath)
+                except OSError:
+                    return False
+                rel_to_inbox = os.path.relpath(fpath, inbox_root_abs).replace("\\", "/")
+                remaining_videos.append((fpath, rel_to_inbox, fsize))
+
+    if walk_failed:
+        return False
+    if not remaining_videos:
+        return True
+
+    fallback_samples = find_sample_video_files([(rel_v, sz) for _, rel_v, sz in remaining_videos])
+    for fpath, rel_v, _ in remaining_videos:
+        if os.path.realpath(fpath) not in pre_move_sample_reals and rel_v not in fallback_samples:
+            return False
+    return True
+
+
 @project_api.route('/split-project-file', methods=['POST'])
 def handle_api_split_project_file():
     try:
-        params = request.get_json() or {}
+        params = request.get_json(silent=True) or {}
     except Exception:
         params = {}
-    query = request.args
-    project = params.get("project", "")
+    if not isinstance(params, dict):
+        params = {}
+
+    project = str(params.get("project") or "").strip()
     file_name = params.get("file_name")
-    if not file_name:
-        return jsonify({"status": "error", "error": "Kein Dateiname angegeben."})
-        
+    split_all = bool(params.get("split_all", False))
+
     settings = load_settings()
     inbox_root = settings.get("inbox_dir", "")
-    if not inbox_root:
-        return jsonify({"status": "error", "error": "Inbox-Verzeichnis ist nicht konfiguriert."})
-    
+    if not inbox_root or not os.path.isdir(inbox_root):
+        return jsonify({"status": "error", "error": "Inbox-Verzeichnis ist nicht konfiguriert."}), 400
+
     inbox_root_abs = os.path.abspath(inbox_root)
-    
+    inbox_real = os.path.realpath(inbox_root_abs)
+
+    if project == "__inbox_recursive__":
+        return jsonify({"status": "error", "error": "Ungültiger oder unzulässiger Quell-Pfad."}), 400
+
     if project:
-        source_dir = os.path.join(inbox_root, project)
+        if "/" in project or "\\" in project or project in (".", "..") or project.startswith("."):
+            return jsonify({"status": "error", "error": "Ungültiger oder unzulässiger Quell-Pfad."}), 400
+        raw_source_dir = os.path.join(inbox_root_abs, project)
+        if os.path.islink(raw_source_dir):
+            return jsonify({"status": "error", "error": "Ungültiger oder unzulässiger Quell-Pfad."}), 400
+        if not os.path.isdir(raw_source_dir):
+            return jsonify({"status": "error", "error": f"Projektordner {project} existiert nicht."}), 404
+        source_dir_abs = os.path.abspath(raw_source_dir)
+        source_real = os.path.realpath(source_dir_abs)
+        try:
+            in_inbox = os.path.commonpath([source_real, inbox_real]) == inbox_real and source_real != inbox_real
+        except ValueError:
+            in_inbox = False
+        if not in_inbox:
+            return jsonify({"status": "error", "error": "Ungültiger oder unzulässiger Quell-Pfad."}), 400
+
+        from gui.core.jobs import get_claimed_inbox_top_folders
+        claimed_folders = {c.lower() for c in get_claimed_inbox_top_folders() if isinstance(c, str)}
+        if project.lower() in claimed_folders:
+            return jsonify({
+                "status": "error",
+                "error": "Projekt wird derzeit verarbeitet oder wartet in der Warteschlange.",
+            }), 409
     else:
-        source_dir = inbox_root
-        
-    source_dir_abs = os.path.abspath(source_dir)
-    
-    # Security check: Ensure source_dir is inside inbox_root
-    if not source_dir_abs.startswith(inbox_root_abs):
-        return jsonify({"status": "error", "error": "Ungültiger oder unzulässiger Quell-Pfad."})
-        
-    # Security check: Prevent path traversal in file_name
-    safe_file_name = os.path.basename(file_name)
-    if safe_file_name != file_name:
-        return jsonify({"status": "error", "error": "Ungültiger Dateiname."})
-        
-    source_file_path = os.path.join(source_dir_abs, safe_file_name)
-    if not os.path.exists(source_file_path):
-        return jsonify({"status": "error", "error": f"Datei {safe_file_name} existiert nicht im Projekt."})
-        
-    # Determine base name without extension
-    base_name, _ = os.path.splitext(safe_file_name)
-    if not base_name:
-        base_name = safe_file_name
-        
-    # Find unique folder name to avoid collision
-    new_project_name = base_name
-    counter = 1
-    while os.path.exists(os.path.join(inbox_root_abs, new_project_name)):
-        new_project_name = f"{base_name}_{counter}"
-        counter += 1
-        
-    new_project_dir = os.path.join(inbox_root_abs, new_project_name)
-    
+        if split_all:
+            return jsonify({"status": "error", "error": "Sammel-Aufteilung erfordert einen Projektordner."}), 400
+        source_dir_abs = inbox_root_abs
+        source_real = inbox_real
+
+    # Pre-move sample detection (preserves Criterion-2 sample classification across moves)
+    collected_videos = []
+    pre_move_sample_reals = set()
+    if project:
+        try:
+            collected_videos = _collect_project_videos_for_split(source_dir_abs, inbox_root_abs)
+        except OSError as exc:
+            return jsonify({
+                "status": "error",
+                "error": f"Projektordner konnte vor dem Aufteilen nicht vollständig gelesen werden: {exc}",
+            }), 500
+        sample_relpaths = find_sample_video_files([(rel_v, sz) for _, rel_v, sz in collected_videos])
+        pre_move_sample_reals = {
+            os.path.realpath(fpath)
+            for fpath, rel_v, _ in collected_videos
+            if rel_v in sample_relpaths
+        }
+
+    target_video_paths = []
+    if split_all:
+        non_sample_paths = [
+            fpath for fpath, _, _ in collected_videos
+            if os.path.realpath(fpath) not in pre_move_sample_reals
+        ]
+        non_sample_paths.sort(key=lambda p: os.path.relpath(p, inbox_root_abs).replace("\\", "/").lower())
+        if len(non_sample_paths) < 2:
+            return jsonify({
+                "status": "error",
+                "error": "Ordner enthält weniger als 2 Hauptvideos zum Aufteilen.",
+            }), 400
+        target_video_paths = [
+            (fpath, os.path.relpath(fpath, source_dir_abs).replace("\\", "/"))
+            for fpath in non_sample_paths
+        ]
+    else:
+        if not file_name or not isinstance(file_name, str):
+            return jsonify({"status": "error", "error": "Kein Dateiname angegeben."}), 400
+
+        rel_norm = file_name.replace("\\", "/").strip()
+        if not rel_norm or rel_norm.startswith("/"):
+            return jsonify({"status": "error", "error": "Ungültiger Dateiname."}), 400
+        segments = rel_norm.split("/")
+        if ":" in segments[0] or any(seg in ("", ".", "..") or seg.startswith(".") for seg in segments):
+            return jsonify({"status": "error", "error": "Ungültiger Dateiname."}), 400
+
+        cur_path = source_dir_abs
+        for seg in segments:
+            cur_path = os.path.join(cur_path, seg)
+            if os.path.islink(cur_path):
+                return jsonify({"status": "error", "error": "Ungültiger Dateiname."}), 400
+
+        source_file_path = os.path.abspath(cur_path)
+        if not os.path.exists(source_file_path):
+            return jsonify({"status": "error", "error": f"Datei {rel_norm} existiert nicht im Projekt."}), 404
+        if not os.path.isfile(source_file_path):
+            return jsonify({"status": "error", "error": "Ungültiger Dateiname."}), 400
+
+        file_real = os.path.realpath(source_file_path)
+        try:
+            in_source = os.path.commonpath([file_real, source_real]) == source_real and file_real != source_real
+        except ValueError:
+            in_source = False
+        if not in_source:
+            return jsonify({"status": "error", "error": "Ungültiger Dateiname."}), 400
+
+        base_fname = os.path.basename(source_file_path)
+        if os.path.splitext(base_fname)[1].lower() not in GROUP_VIDEO_EXTENSIONS or _is_temp_media_name(base_fname):
+            return jsonify({"status": "error", "error": "Ungültige oder nicht unterstützte Videodatei."}), 400
+
+        pre_move_sample_reals.discard(file_real)
+        target_video_paths = [(source_file_path, "/".join(segments))]
+
+    new_projects = []
+    source_quarantined = False
+    filesystem_changed = False
+
     try:
-        # Find all files with the same base name
-        all_entries = os.listdir(source_dir_abs)
-        files_to_move = []
-        for entry in all_entries:
-            entry_path = os.path.join(source_dir_abs, entry)
-            if os.path.isfile(entry_path):
-                # Move exact match, or if it starts with base_name + "." or base_name + "-"
-                if entry == safe_file_name or entry.startswith(base_name + ".") or entry.startswith(base_name + "-"):
+        existing_lower = {entry.lower() for entry in os.listdir(inbox_root_abs)}
+
+        for source_file_path, rel_to_source in target_video_paths:
+            safe_basename = os.path.basename(source_file_path)
+            file_parent_dir = os.path.dirname(source_file_path)
+            base_name, _ = os.path.splitext(safe_basename)
+            if not base_name:
+                base_name = safe_basename
+
+            files_to_move = []
+            for entry in sorted(os.listdir(file_parent_dir)):
+                if entry.startswith("."):
+                    continue
+                entry_path = os.path.join(file_parent_dir, entry)
+                if os.path.islink(entry_path) or not os.path.isfile(entry_path):
+                    continue
+                if entry == safe_basename:
                     files_to_move.append(entry)
-                    
-        if not files_to_move:
-            return jsonify({"status": "error", "error": "Keine Dateien zum Verschieben gefunden."})
-            
-        # Create new project directory
-        os.makedirs(new_project_dir, exist_ok=True)
-        
-        # Move files
-        import shutil
-        for f in files_to_move:
-            src = os.path.join(source_dir_abs, f)
-            dst = os.path.join(new_project_dir, f)
-            shutil.move(src, dst)
-            log_message(f"Moved {src} to {dst}")
-            
-        log_message(f"✂️ Datei {safe_file_name} erfolgreich in das Projekt {new_project_name} abgespalten (insgesamt {len(files_to_move)} Dateien).")
-        
-        # Delete source directory if empty and not the inbox root
-        if project:
-            remaining = os.listdir(source_dir_abs)
-            remaining = [r for r in remaining if not r.startswith(".")]
-            if not remaining:
+                elif entry.startswith(base_name + ".") or entry.startswith(base_name + "-"):
+                    entry_ext = os.path.splitext(entry)[1].lower()
+                    if entry_ext not in GROUP_VIDEO_EXTENSIONS and not _is_temp_media_name(entry):
+                        files_to_move.append(entry)
+
+            if safe_basename not in files_to_move:
+                return jsonify({"status": "error", "error": "Keine Dateien zum Verschieben gefunden."}), 404
+
+            target_base = _derive_split_project_base_name(project, rel_to_source)
+            new_project_name = target_base
+            counter = 1
+            while (
+                new_project_name.lower() in existing_lower
+                or os.path.exists(os.path.join(inbox_root_abs, new_project_name))
+            ):
+                new_project_name = f"{target_base}_{counter}"
+                counter += 1
+
+            new_project_dir = os.path.join(inbox_root_abs, new_project_name)
+            os.makedirs(new_project_dir, exist_ok=True)
+            filesystem_changed = True
+            existing_lower.add(new_project_name.lower())
+
+            for fname in files_to_move:
+                src = os.path.join(file_parent_dir, fname)
+                dst = os.path.join(new_project_dir, fname)
+                shutil.move(src, dst)
+                filesystem_changed = True
+                log_message(f"Moved {src} to {dst}")
+
+            new_projects.append(new_project_name)
+            log_message(
+                f"✂️ Datei {rel_to_source} erfolgreich in das Projekt {new_project_name} abgespalten "
+                f"(insgesamt {len(files_to_move)} Dateien)."
+            )
+
+        if project and source_real != inbox_real and os.path.isdir(source_dir_abs):
+            if _is_source_dir_exhausted_for_quarantine(source_dir_abs, inbox_root_abs, pre_move_sample_reals):
                 try:
                     trash.send_to_trash(source_dir_abs, force=True)
-                    log_message(f"🗑️ Quellordner in Quarantäne verschoben, da leer: {project}")
-                except Exception as e:
-                    log_message(f"⚠️ Fehler beim Löschen des leeren Quellordners {project}: {e}")
+                    source_quarantined = True
+                    log_message(f"🗑️ Quellordner in Quarantäne verschoben, da keine Hauptvideos mehr enthalten: {project}")
+                except Exception as trash_err:
+                    log_message(f"⚠️ Fehler beim Verschieben des erschöpften Quellordners {project} in Quarantäne: {trash_err}")
 
-        invalidate_inbox_cache()
         return jsonify({
             "status": "success",
-            "new_project": new_project_name
+            "new_project": new_projects[0],
+            "new_projects": new_projects,
+            "source_quarantined": bool(source_quarantined),
         })
     except Exception as e:
         log_message(f"❌ Fehler bei handle_api_split_project_file: {e}")
-        return jsonify({"status": "error", "error": str(e)})
+        return jsonify({"status": "error", "error": str(e)}), 500
+    finally:
+        if filesystem_changed or len(new_projects) >= 1:
+            invalidate_inbox_cache()
 
 
 
@@ -1371,6 +1646,13 @@ def get_cleaner_suggested_query(folder_name, video_name_no_ext):
     if not video_name_no_ext:
         return clean_scene_tags(folder_name)
 
+    # Abgespaltene Ordner nach dem Muster "<Kontexttitel> - <Dateistamm>" behalten ihren Kontexttitel
+    if folder_name and folder_name.lower().endswith(" - " + video_name_no_ext.lower()):
+        prefix = folder_name[:-(len(video_name_no_ext) + 3)].strip()
+        cleaned_prefix = clean_scene_tags(prefix)
+        if len(cleaned_prefix) >= 2:
+            return cleaned_prefix
+
     # Heuristik 0: Generische Ordnernamen immer durch Videonamen ersetzen
     generic_names = {
         'neuer ordner', 'new folder', 'downloads', 'download',
@@ -1412,8 +1694,14 @@ def get_cleaner_suggested_query(folder_name, video_name_no_ext):
     if re.search(r'\(\d{4}\)', video_name_no_ext):
         return clean_scene_tags(video_name_no_ext)
 
-    # Heuristik 4: Wenn der Ordnername extrem lang und unleserlich ist
-    if len(folder_name) > 40 and len(video_name_no_ext) < len(folder_name) - 10:
+    # Heuristik 4: Wenn der Ordnername extrem lang und unleserlich ist (aber keinen kryptischen Ein-Token-Dateinamen bevorzugen)
+    fn_has_sep = any(sep in folder_name for sep in (' ', '.', '_', '-'))
+    vn_has_sep = any(sep in video_name_no_ext for sep in (' ', '.', '_', '-'))
+    if (
+        len(folder_name) > 40
+        and len(video_name_no_ext) < len(folder_name) - 10
+        and not (fn_has_sep and not vn_has_sep and not vn_has_year)
+    ):
         return clean_scene_tags(video_name_no_ext)
 
     # Fallback
@@ -1608,37 +1896,50 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
         if not has_separator and len(folder_base) >= 10:
             is_obfuscated = True
             
+        query_source_item = item
         if video_files:
             video_base = os.path.basename(video_files[0])
             video_base_no_ext = os.path.splitext(video_base)[0]
             suggested_query = get_cleaner_suggested_query(folder_base, video_base_no_ext)
-                    
+            if is_dir and video_base_no_ext and item.lower().endswith(" - " + video_base_no_ext.lower()):
+                prefix_candidate = item[:-(len(video_base_no_ext) + 3)].strip()
+                if prefix_candidate:
+                    query_source_item = prefix_candidate
+
         media_type = "movie"
         confidence = "low"
         profile_match = False
         profile = None
-        
+
         # Determine media type via regex
         tv_pattern = re.compile(r'(?i)(s\d{1,2}e\d{1,2}|season\s*\d+|staffel\s*\d+)')
         doku_pattern = re.compile(r'(?i)(doku|documentary|dokumentation)')
         year_pattern = re.compile(r'(19|20)\d{2}')
-        
+
         if tv_pattern.search(item):
             media_type = "tv"
             confidence = "medium"
-            match = tv_pattern.search(item)
-            suggested_query = item[:match.start()].strip(' ._-')
+            match = tv_pattern.search(query_source_item)
+            if match:
+                sliced = query_source_item[:match.start()].strip(' ._-')
+                if sliced:
+                    suggested_query = sliced
         elif doku_pattern.search(item) or is_doku:
             media_type = "doku"
             confidence = "medium"
-            if doku_pattern.search(item):
-                match = doku_pattern.search(item)
-                suggested_query = item[:match.start()].strip(' ._-')
-        elif year_pattern.search(item):
+            match = doku_pattern.search(query_source_item)
+            if match:
+                sliced = query_source_item[:match.start()].strip(' ._-')
+                if sliced:
+                    suggested_query = sliced
+        elif year_pattern.search(query_source_item):
             media_type = "movie"
             confidence = "medium"
-            match = year_pattern.search(item)
-            suggested_query = item[:match.start()].strip(' ._-')
+            match = year_pattern.search(query_source_item)
+            if match:
+                sliced = query_source_item[:match.start()].strip(' ._-')
+                if sliced:
+                    suggested_query = sliced
         elif video_count > 1:
             media_type = "tv"
             confidence = "low"
@@ -1745,6 +2046,10 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
             key=lambda p: os.path.relpath(p, inbox_dir).replace("\\", "/").lower(),
         )
         suggestion_entry["video_filenames"] = [os.path.basename(v) for v in sorted_non_sample_videos]
+        suggestion_entry["video_relpaths"] = (
+            [os.path.relpath(v, full_path).replace("\\", "/") for v in sorted_non_sample_videos]
+            if is_dir else []
+        )
 
         if is_dir and len(non_sample_group_videos) == 1:
             single_file = non_sample_group_videos[0]

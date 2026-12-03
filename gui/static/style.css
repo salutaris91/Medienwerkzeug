@@ -4537,6 +4537,15 @@ body.theme-superfood-light .mw-wizard-artwork-grid-logo .mw-wizard-artwork-tile 
 .smart-inbox-search-input:focus { outline: none; border-color: var(--accent); }
 .smart-inbox-filter-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 0.85rem; background: var(--bg-surface); border: 1px dashed var(--border-light); border-radius: var(--radius-md); }
 
+/* Smart Inbox Split Panel (ROADMAP #104) */
+.smart-inbox-split-panel { flex-basis: 100%; width: 100%; margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--border-light); display: flex; flex-direction: column; gap: 8px; }
+.smart-inbox-split-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.smart-inbox-split-summary { font-size: 0.8rem; color: var(--text-muted); font-weight: 500; }
+.smart-inbox-split-list { display: flex; flex-direction: column; gap: 6px; }
+.smart-inbox-split-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-light); background: var(--bg-input); }
+.smart-inbox-split-path { font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-main); overflow-wrap: anywhere; min-width: 0; flex: 1 1 auto; }
+.btn-toggle-split-panel, .btn-split-all-inbox, .btn-split-single-inbox { white-space: nowrap; }
+
 /* Accessibility helper */
 .sr-only {
     position: absolute;
