@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=135';
-import { cleanSeriesName } from './js/utils.js?v=135';
-import { formatBytes } from './js/format.js?v=135';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=135';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=135';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=135';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=135';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=135';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=135';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=135';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=135';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=135';
+import { applyTheme } from './js/theme.js?v=136';
+import { cleanSeriesName } from './js/utils.js?v=136';
+import { formatBytes } from './js/format.js?v=136';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=136';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=136';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=136';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=136';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=136';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=136';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=136';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=136';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=136';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -2539,6 +2539,8 @@ function updateProjectProcessingStatus(activeProjects) {
         const p = item.getAttribute("data-project") || "";
         const relpath = item.getAttribute("data-single-relpath") || "";
         const isProcessing = isInboxProjectProcessing({ project: p, single_video_relpath: relpath }, activeProjects);
+        const isSplitting = splittingInboxProjects.has(p);
+        const isBusy = Boolean(isProcessing || isSplitting);
         const jobStatus = isProcessing ? (getInboxProjectJobStatus(p, relpath) || "running") : null;
         const btn = item.querySelector(".btn-select-smart");
         const deleteBtn = item.querySelector(".btn-delete-smart");
@@ -2570,8 +2572,8 @@ function updateProjectProcessingStatus(activeProjects) {
         }
 
         if (deleteBtn) {
-            deleteBtn.disabled = isProcessing;
-            if (isProcessing) {
+            deleteBtn.disabled = isBusy;
+            if (isBusy) {
                 deleteBtn.style.opacity = "0.5";
                 deleteBtn.style.cursor = "not-allowed";
                 deleteBtn.onclick = null;
@@ -2586,7 +2588,26 @@ function updateProjectProcessingStatus(activeProjects) {
             }
         }
 
+        const singleSplitBtns = typeof item.querySelectorAll === "function"
+            ? Array.from(item.querySelectorAll(".btn-split-single-inbox"))
+            : [];
+        const splitButtons = [
+            item.querySelector(".btn-toggle-split-panel"),
+            item.querySelector(".btn-split-all-inbox"),
+            ...singleSplitBtns,
+        ].filter(Boolean);
+        splitButtons.forEach((sBtn) => {
+            sBtn.disabled = isBusy;
+            sBtn.style.opacity = isBusy ? "0.5" : "";
+            sBtn.style.cursor = isBusy ? "not-allowed" : "";
+        });
+
         configureSmartInboxButton(btn, p, isProcessing, jobStatus);
+        if (btn && !isProcessing && isSplitting) {
+            btn.disabled = true;
+            btn.style.opacity = "0.5";
+            btn.style.cursor = "not-allowed";
+        }
     });
 
     document.querySelectorAll("#smart-inbox-list .smart-inbox-group-row").forEach(row => updateGroupRowProcessingUI(row, activeProjects));
@@ -10848,6 +10869,8 @@ let unlockedMovieProjects = new Set();
 let unlockedSeriesAsMovieProjects = new Set();
 let appliedInboxGroups = new Set();
 let expandedInboxGroups = new Set();
+const expandedInboxSplitProjects = new Set();
+const splittingInboxProjects = new Set();
 let ignoredInboxGroupsFallback = new Set();
 let bannerApplyErrors = new Map();
 let groupRowStartErrors = new Map();
@@ -10919,6 +10942,146 @@ function getInboxItemVideoFilenames(item) {
         return [String(item.single_video_relpath).split("/").pop().split("\\").pop().trim()].filter(Boolean);
     }
     return [];
+}
+
+function getInboxItemVideoRelpaths(item) {
+    if (!item || item.is_dir !== true) return [];
+    if (Array.isArray(item.video_relpaths)) {
+        return item.video_relpaths
+            .map((p) => String(p || "").replace(/\\/g, "/").trim())
+            .filter(Boolean);
+    }
+    if (item.video_relpaths === undefined) {
+        return getInboxItemVideoFilenames(item);
+    }
+    return [];
+}
+
+async function _runInboxSplitRequest(project, payload, { isSplitAll = false, singleRelPath = "" } = {}) {
+    if (!project || splittingInboxProjects.has(project)) return false;
+    const activeSet = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing)
+        ? activeProjectsProcessing
+        : new Set();
+    if (isInboxProjectProcessing({ project }, activeSet)) return false;
+
+    splittingInboxProjects.add(project);
+    updateProjectProcessingStatus(activeSet);
+
+    try {
+        const response = await fetch("/api/split-project-file", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+        });
+        let data = {};
+        try {
+            data = await response.json();
+        } catch (parseErr) {
+            console.error("Antwort von /api/split-project-file konnte nicht gelesen werden:", parseErr);
+            data = {};
+        }
+
+        if (!response.ok || data.status !== "success") {
+            const errMsg = data.error || data.message || `HTTP ${response.status}`;
+            if (typeof appendConsoleLog === "function" && document.getElementById("console-body-text")) {
+                appendConsoleLog(`❌ Aufteilen von "${project}" fehlgeschlagen: ${errMsg}`);
+            }
+            if (typeof alert === "function") {
+                alert(`Fehler beim Aufteilen von "${project}": ${errMsg}`);
+            }
+            return false;
+        }
+
+        const createdProjects = Array.isArray(data.new_projects) && data.new_projects.length > 0
+            ? data.new_projects
+            : (data.new_project ? [data.new_project] : []);
+
+        if (isSplitAll || data.source_quarantined) {
+            expandedInboxSplitProjects.delete(project);
+        }
+
+        if (typeof appendConsoleLog === "function" && document.getElementById("console-body-text")) {
+            if (isSplitAll) {
+                const quarantineHint = data.source_quarantined ? " (Quellordner in Quarantäne)" : "";
+                appendConsoleLog(`✂️ Projekt "${project}" in ${createdProjects.length} Einzelprojekte aufgeteilt${quarantineHint}.`);
+            } else {
+                appendConsoleLog(`✂️ Datei "${singleRelPath}" aus "${project}" in "${data.new_project || ""}" abgespalten.`);
+            }
+        }
+
+        await refreshSmartInbox({ force: false });
+
+        const latestSuggestions = Array.isArray(currentSmartInboxRawSuggestions) ? currentSmartInboxRawSuggestions : [];
+        let needsRerender = false;
+
+        // Kategorie-Filter automatisch auf "all" zurücksetzen, wenn neue Projekte sonst ausgeblendet wären
+        const activeFilter = getInboxFilterState();
+        if (activeFilter !== "all" && createdProjects.length > 0) {
+            const createdSet = new Set(createdProjects);
+            const anyCreatedHidden = latestSuggestions.some(
+                (s) => s && createdSet.has(s.project) && !matchesInboxCategoryFilter(s, activeFilter)
+            );
+            if (anyCreatedHidden) {
+                setInboxFilterState("all");
+                needsRerender = true;
+            }
+        }
+
+        // Neu entstandene Film-Projekte nach Sammel-Aufteilung automatisch für "Als Filmreihe verarbeiten" vorselektieren
+        if (isSplitAll && selectedInboxProjects.size === 0 && createdProjects.length > 0) {
+            const createdSet = new Set(createdProjects);
+            let preselectedCount = 0;
+            for (const item of latestSuggestions) {
+                if (item && createdSet.has(item.project) && isInboxProjectEligibleForMovieQueue(item)) {
+                    selectedInboxMovieProjects.add(item.project);
+                    preselectedCount += 1;
+                }
+            }
+            if (preselectedCount > 0) {
+                needsRerender = true;
+            }
+        }
+
+        if (needsRerender) {
+            const liveActive = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing)
+                ? activeProjectsProcessing
+                : new Set();
+            renderSmartInboxList(currentSmartInboxRawSuggestions, liveActive);
+        }
+
+        return true;
+    } catch (err) {
+        console.error(`Fehler beim Aufteilen von "${project}":`, err);
+        if (typeof alert === "function") {
+            alert(`Netzwerkfehler beim Aufteilen von "${project}".`);
+        }
+        return false;
+    } finally {
+        splittingInboxProjects.delete(project);
+        const liveActive = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing)
+            ? activeProjectsProcessing
+            : new Set();
+        updateProjectProcessingStatus(liveActive);
+    }
+}
+
+async function splitInboxProjectAll(project, count) {
+    if (!project || splittingInboxProjects.has(project)) return false;
+    const countLabel = Number(count) > 0 ? String(Number(count)) : "alle";
+    if (typeof confirm === "function" && !confirm(`Möchtest du alle ${countLabel} Hauptvideos aus "${project}" in separate Einzelprojekte aufteilen?`)) {
+        return false;
+    }
+    return _runInboxSplitRequest(project, { project, split_all: true }, { isSplitAll: true });
+}
+
+async function splitInboxProjectSingle(project, relPath) {
+    if (!project || !relPath || splittingInboxProjects.has(project)) return false;
+    if (typeof confirm === "function" && !confirm(`Möchtest du die Datei "${relPath}" und zugehörige Begleitdateien aus "${project}" in ein eigenes Projekt abspalten?`)) {
+        return false;
+    }
+    return _runInboxSplitRequest(project, { project, file_name: relPath }, { isSplitAll: false, singleRelPath: relPath });
 }
 
 function resolveWizardProjectContext(projectName) {
@@ -11950,7 +12113,10 @@ function matchesInboxSearchQuery(item, rawQuery) {
     for (const val of [item.project, item.suggested_query, item.single_video_query, item.single_video_relpath]) {
         if (String(val || "").toLowerCase().includes(q)) return true;
     }
-    return Array.isArray(item.video_filenames) && item.video_filenames.some(fn => String(fn || "").toLowerCase().includes(q));
+    if (Array.isArray(item.video_filenames) && item.video_filenames.some(fn => String(fn || "").toLowerCase().includes(q))) {
+        return true;
+    }
+    return Array.isArray(item.video_relpaths) && item.video_relpaths.some(rp => String(rp || "").toLowerCase().includes(q));
 }
 
 function filterInboxSuggestions(items, filterKey, searchQuery) {
@@ -12115,6 +12281,12 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
         const item = suggestions.find(s => s && s.project === proj);
         if (!item || isInboxProjectProcessing(item, currentProcessing) || !isInboxProjectEligibleForMovieQueue(item)) {
             selectedInboxMovieProjects.delete(proj);
+        }
+    }
+    for (const proj of Array.from(expandedInboxSplitProjects)) {
+        const item = suggestions.find(s => s && s.project === proj);
+        if (!item || getInboxItemVideoRelpaths(item).length < 2) {
+            expandedInboxSplitProjects.delete(proj);
         }
     }
     updateBulkActionsBarUI();
@@ -12468,6 +12640,15 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 }
             }
 
+            const isSplitting = splittingInboxProjects.has(item.project);
+            const isBusy = Boolean(isProcessing || isSplitting);
+            const videoRelpaths = getInboxItemVideoRelpaths(item);
+            const canSplit = item.is_dir === true && videoRelpaths.length >= 2;
+            const isSplitExpanded = canSplit && expandedInboxSplitProjects.has(item.project);
+            const splitToggleHtml = canSplit
+                ? `<button type="button" class="btn btn-secondary btn-xs btn-toggle-split-panel" data-project="${escapeHTML(item.project)}" aria-expanded="${isSplitExpanded ? 'true' : 'false'}" ${isBusy ? 'disabled style="opacity: 0.5; cursor: not-allowed;"' : ''}>${isSplitExpanded ? `Dateien ausblenden (${videoRelpaths.length})` : `Dateien trennen (${videoRelpaths.length})`}</button>`
+                : "";
+
             const itemDiv = document.createElement("div");
             itemDiv.className = "smart-inbox-item";
             itemDiv.setAttribute("data-project", item.project);
@@ -12477,7 +12658,7 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 itemDiv.title = singleVideoTitle;
                 itemDiv.setAttribute("title", singleVideoTitle);
             }
-            itemDiv.style.cssText = `${bgStyle} ${borderStyle} border-radius: 8px; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px; transition: all 0.2s ease;`;
+            itemDiv.style.cssText = `${bgStyle} ${borderStyle} border-radius: 8px; padding: 14px 18px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; transition: all 0.2s ease;`;
             itemDiv.innerHTML = `
                 <div style="display: flex; align-items: center; gap: 12px; flex-grow: 1;">
                     ${checkboxHtml}
@@ -12495,10 +12676,11 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                     </div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
+                    ${splitToggleHtml}
                     <button type="button" class="btn btn-secondary btn-xs btn-delete-smart"
                             aria-label="In Quarantäne verschieben"
                             title="In Quarantäne verschieben"
-                            ${isProcessing ? 'disabled style="opacity: 0.5; cursor: not-allowed;"' : ''}>
+                            ${isBusy ? 'disabled style="opacity: 0.5; cursor: not-allowed;"' : ''}>
                         <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" class="lucide lucide-trash-2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                     </button>
                     <button class="btn btn-select-smart"
@@ -12515,11 +12697,31 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
 
             const btn = itemDiv.querySelector(".btn-select-smart");
             configureSmartInboxButton(btn, item.project, isProcessing, jobStatus);
+            if (btn && !isProcessing && isSplitting) {
+                btn.disabled = true;
+                btn.style.opacity = "0.5";
+                btn.style.cursor = "not-allowed";
+            }
+
+            const splitToggleBtn = itemDiv.querySelector(".btn-toggle-split-panel");
+            if (splitToggleBtn) {
+                splitToggleBtn.addEventListener("click", () => {
+                    if (splitToggleBtn.disabled || splittingInboxProjects.has(item.project)) return;
+                    const liveProc = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing) ? activeProjectsProcessing : currentProcessing;
+                    if (isInboxProjectProcessing(item, liveProc)) return;
+                    if (expandedInboxSplitProjects.has(item.project)) {
+                        expandedInboxSplitProjects.delete(item.project);
+                    } else {
+                        expandedInboxSplitProjects.add(item.project);
+                    }
+                    renderSmartInboxList(currentSmartInboxRawSuggestions, liveProc);
+                });
+            }
 
             const deleteBtn = itemDiv.querySelector(".btn-delete-smart");
             if (deleteBtn) {
                 deleteBtn.title = "In Quarantäne verschieben";
-                if (!isProcessing) {
+                if (!isBusy) {
                     deleteBtn.onclick = () => {
                         if (confirm(`Möchtest du das gesamte Inbox-Projekt "${item.project}" wirklich in die Quarantäne verschieben?`)) {
                             deleteProject(item.project);
@@ -12608,6 +12810,74 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 });
             }
 
+            if (isSplitExpanded) {
+                const panelDiv = document.createElement("div");
+                panelDiv.className = "smart-inbox-split-panel";
+                panelDiv.setAttribute("data-project", item.project);
+
+                const headerDiv = document.createElement("div");
+                headerDiv.className = "smart-inbox-split-header";
+
+                const headerInfo = document.createElement("span");
+                headerInfo.className = "smart-inbox-split-summary";
+                headerInfo.textContent = `${videoRelpaths.length} Hauptvideos im Sammelordner`;
+                headerDiv.appendChild(headerInfo);
+
+                const splitAllBtn = document.createElement("button");
+                splitAllBtn.setAttribute("type", "button");
+                splitAllBtn.className = "btn btn-primary btn-xs btn-split-all-inbox";
+                splitAllBtn.setAttribute("data-project", item.project);
+                splitAllBtn.textContent = `Alle ${videoRelpaths.length} in Einzelprojekte aufteilen`;
+                if (isBusy) {
+                    splitAllBtn.disabled = true;
+                    splitAllBtn.style.opacity = "0.5";
+                    splitAllBtn.style.cursor = "not-allowed";
+                }
+                splitAllBtn.addEventListener("click", () => {
+                    if (splitAllBtn.disabled || splittingInboxProjects.has(item.project)) return;
+                    splitInboxProjectAll(item.project, videoRelpaths.length);
+                });
+                headerDiv.appendChild(splitAllBtn);
+                panelDiv.appendChild(headerDiv);
+
+                const listDiv = document.createElement("div");
+                listDiv.className = "smart-inbox-split-list";
+
+                videoRelpaths.forEach((relPath) => {
+                    const rowDiv = document.createElement("div");
+                    rowDiv.className = "smart-inbox-split-row";
+
+                    const pathSpan = document.createElement("span");
+                    pathSpan.className = "smart-inbox-split-path";
+                    pathSpan.textContent = relPath;
+                    pathSpan.title = relPath;
+                    pathSpan.setAttribute("title", relPath);
+
+                    const singleBtn = document.createElement("button");
+                    singleBtn.setAttribute("type", "button");
+                    singleBtn.className = "btn btn-secondary btn-xs btn-split-single-inbox";
+                    singleBtn.setAttribute("data-project", item.project);
+                    singleBtn.setAttribute("data-relpath", relPath);
+                    singleBtn.textContent = "Einzeln abspalten";
+                    if (isBusy) {
+                        singleBtn.disabled = true;
+                        singleBtn.style.opacity = "0.5";
+                        singleBtn.style.cursor = "not-allowed";
+                    }
+                    singleBtn.addEventListener("click", () => {
+                        if (singleBtn.disabled || splittingInboxProjects.has(item.project)) return;
+                        splitInboxProjectSingle(item.project, relPath);
+                    });
+
+                    rowDiv.appendChild(pathSpan);
+                    rowDiv.appendChild(singleBtn);
+                    listDiv.appendChild(rowDiv);
+                });
+
+                panelDiv.appendChild(listDiv);
+                itemDiv.appendChild(panelDiv);
+            }
+
             smartInboxList.appendChild(itemDiv);
         });
 
@@ -12674,6 +12944,12 @@ if (typeof globalThis !== 'undefined') {
     globalThis.setInboxFilterState = setInboxFilterState;
     globalThis.filterInboxSuggestions = filterInboxSuggestions;
     globalThis.resetSmartInboxFilters = resetSmartInboxFilters;
+    globalThis.selectedInboxMovieProjects = selectedInboxMovieProjects;
+    globalThis.getInboxItemVideoRelpaths = getInboxItemVideoRelpaths;
+    globalThis.expandedInboxSplitProjects = expandedInboxSplitProjects;
+    globalThis.splittingInboxProjects = splittingInboxProjects;
+    globalThis.splitInboxProjectAll = splitInboxProjectAll;
+    globalThis.splitInboxProjectSingle = splitInboxProjectSingle;
 }
 
 function handleSmartInboxClick(projectName, mediaType, suggestionTitle) {

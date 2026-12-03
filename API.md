@@ -136,6 +136,7 @@ Analysiert alle Inbox-Projekte im 2-Phasen-Modus (`?phase=structure|full`, Defau
     "total_size": 1548291000,
     "is_dir": false,
     "video_filenames": [],
+    "video_relpaths": [],
     "ignored_sample_count": 0,
     "ignored_samples": []
   }],
@@ -155,6 +156,8 @@ Liefert pro Eintrag zusätzlich:
 - `modified_at` (`int` Unix-Sekunden oder `null`): Größte `st_mtime` aller Videodateien im Projekt.
 - `total_size` (`int` in Bytes): Summe aller Dateigrößen (`st_size`) der Videodateien im Projekt.
 - `is_dir` (`bool`): `true` für Verzeichnisse (auch mit nur 1 Video), `false` für einzelne Videodateien in der Inbox-Root.
+- `video_filenames` (`list[str]`): Sortierte Basisdateinamen der Nicht-Sample-Videodateien im Projektordner (`[]` bei Einzeldateien).
+- `video_relpaths` (`list[str]`): Relative Pfade (mit `/`) der Nicht-Sample-Videodateien relativ zum Projektordner in exakt derselben Reihenfolge wie `video_filenames` (`[]` bei `is_dir: false`), z. B. `["The.Fast.and.the.Furious.1-7.../funxd1.mkv", ...]`.
 - `ignored_sample_count` (`int`): Anzahl der im Projektordner über `find_sample_video_files` als Sample erkannten und ignorierten Videodateien (`0` bei keinen Samples oder Einzeldateien).
 - `ignored_samples` (`list[str]`): Alphabetisch sortierte kurze Pfadnamen relativ zum Projektordner für ignorierte Sample-Dateien (maximal 5 Einträge, `[]` bei keinen Samples).
 - `single_video_relpath` (`string` oder abwesend): Relativer Pfad zur einzigen Videodatei nach Abzug von Samples bei Einzelvideo-Ordnern (nach 10er-Liste `GROUP_VIDEO_EXTENSIONS`; als Sample gelten Videos mit `sample` im Dateinamen/Pfadsegment oder < 300 MB neben einer Videodatei > 300 MB), z. B. `"ShowS01E01/Show.S01E01.mkv"`.
@@ -168,7 +171,8 @@ Vorschau (GET/POST) bzw. Ausführung der Bereinigung von Inbox/Outbox (POST, Pay
 Dateisystem-Browser für die Pfadauswahl.
 
 ### `POST /api/clean-project` · `POST /api/delete-project` · `POST /api/split-project-file`
-Projekt bereinigen, löschen oder Videodatei aufteilen.
+- `POST /api/clean-project` · `POST /api/delete-project`: Projekt bereinigen oder in die Quarantäne verschieben.
+- `POST /api/split-project-file`: Spaltet einzelne Videodateien (`{"project": "...", "file_name": "Sub/video.mkv"}`, auch in Unterordnern) oder alle Nicht-Sample-Hauptvideos eines Mehrvideo-Projektordners (`{"project": "...", "split_all": true}`, erfordert mindestens 2 Hauptvideos) inkl. passender Nicht-Video-Begleitdateien im selben Elternordner in eigene Inbox-Einzelprojekte mit kontext-erhaltender Ordnerbenennung und case-insensitiver Kollisionsauflösung (`_1`, `_2`, …) ab. Antwort (HTTP `200`): `{"status": "success", "new_project": "...", "new_projects": [...], "source_quarantined": true|false}`. Enthält der Quellordner danach keine Hauptvideos, Symlinks, Temp-Dateien oder versteckten Videos mehr (Samples inkl. vorab erfasster Kriterium-2-Samples und Restdateien wie `.URL`/`.sfv` gelten als erschöpft), wird er über `trash.send_to_trash` in die Quarantäne verschoben und der Inbox-Cache invalidiert. Fehlercodes: `400` (ungültiger Pfad, Traversal, Symlink, Dotfile, Temp-/Nicht-Videodatei oder `< 2` Hauptvideos bei `split_all`), `404` (Projekt/Datei nicht gefunden), `409` (Projektordner durch aktiven/wartenden/pausierten Job beansprucht).
 
 ---
 
