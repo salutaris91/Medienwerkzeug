@@ -52,7 +52,10 @@
     "gui_core_ignores_py"
   ],
   "Project Cleanup Frontend": [
-    "static_app_rendercleanfilelist"
+    "static_app_renderpathscleantree"
+  ],
+  "Project Cleanup and Sync Ledger Core": [
+    "gui_core_cleanup_py"
   ],
 
   "Completion Checklist": [
