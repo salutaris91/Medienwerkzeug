@@ -51,7 +51,7 @@ def _get_mount_point(path: str) -> str:
     return mount_point
 
 def send_to_trash(filepath: str, force: bool = False) -> bool:
-    if not os.path.exists(filepath):
+    if not os.path.exists(filepath) and not os.path.islink(filepath):
         return True # Already gone
         
     real_path = os.path.realpath(filepath)
@@ -93,6 +93,9 @@ def send_to_trash(filepath: str, force: bool = False) -> bool:
             
     if not is_allowed:
         raise TrashError(f"Der Pfad {filepath} liegt außerhalb der erlaubten Lösch-Zonen.")
+
+    if os.path.islink(filepath):
+        raise TrashError(f"Symlink-Quarantäne wird aus Sicherheitsgründen blockiert (Ziel wird nicht verschoben): {filepath}")
         
     from gui.core.utils import get_runtime_capabilities
     caps = get_runtime_capabilities()

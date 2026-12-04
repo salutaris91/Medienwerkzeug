@@ -767,132 +767,78 @@ def handle_api_preview_clean():
 
 
 
+def _parse_optional_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+
 @project_api.route('/paths-preview-clean', methods=['GET', 'POST'])
 @project_api.route('/paths/preview_clean', methods=['GET', 'POST'])
 def handle_api_paths_preview_clean():
-    try:
-        params = request.get_json() or {}
-    except Exception:
+    from gui.core.cleanup import build_cleanup_preview
+
+    params = request.get_json(silent=True) or {}
+    if not isinstance(params, dict):
         params = {}
     query = request.args
     try:
         settings = load_settings()
-        inbox_dir = settings.get("inbox_dir")
-        outbox_dir = settings.get("outbox_dir")
-        
-        scan_inbox = params.get("inbox", False)
-        scan_output = params.get("output", False)
-        
-        inbox_files = []
-        output_files = []
-        
-        if scan_inbox and inbox_dir and os.path.exists(inbox_dir):
-            files = find_files_recursively(inbox_dir)
-            for f in files:
-                full_path = os.path.join(inbox_dir, f)
-                try:
-                    sz = os.path.getsize(full_path)
-                except Exception:
-                    sz = 0
-                inbox_files.append({"rel_path": f, "size_bytes": sz})
-                
-        if scan_output and outbox_dir and os.path.exists(outbox_dir):
-            files = find_files_recursively(outbox_dir)
-            for f in files:
-                full_path = os.path.join(outbox_dir, f)
-                try:
-                    sz = os.path.getsize(full_path)
-                except Exception:
-                    sz = 0
-                output_files.append({"rel_path": f, "size_bytes": sz})
-                
-        return jsonify({
-            "inbox_files": inbox_files,
-            "output_files": output_files
-        })
+        has_in, has_out = ("inbox" in params or "inbox" in query), ("output" in params or "output" in query)
+        if not has_in and not has_out:
+            scan_inbox, scan_output = True, True
+        else:
+            scan_inbox = _parse_optional_bool(params["inbox"] if "inbox" in params else query.get("inbox", False))
+            scan_output = _parse_optional_bool(params["output"] if "output" in params else query.get("output", False))
+        return jsonify(build_cleanup_preview(settings=settings, scan_inbox=scan_inbox, scan_output=scan_output))
     except Exception as e:
-        return jsonify({"error": f"Fehler beim Scannen der Medienpfade: {e}"})
+        log_message(f"❌ Fehler beim Scannen der Medienpfade: {e}")
+        return jsonify({"error": f"Fehler beim Scannen der Medienpfade: {e}"}), 500
 
+
+@project_api.route('/cleanup/suggest', methods=['GET'])
+def handle_api_cleanup_suggest():
+    from gui.core.cleanup import get_cleanup_suggestion
+
+    force = _parse_optional_bool(request.args.get("force", False))
+    try:
+        return jsonify(get_cleanup_suggestion(force=force))
+    except Exception as e:
+        log_message(f"❌ Fehler beim Ermitteln des Aufräum-Vorschlags: {e}")
+        return jsonify({"error": f"Fehler beim Ermitteln des Aufräum-Vorschlags: {e}"}), 500
 
 
 @project_api.route('/paths-clean', methods=['POST'])
 @project_api.route('/paths/clean', methods=['POST'])
 def handle_api_paths_clean():
+    from gui.core.cleanup import execute_paths_clean_request
 
-    try:
-        params = request.get_json() or {}
-    except Exception:
+    params = request.get_json(silent=True)
+    if params is None:
         params = {}
-    query = request.args
+    if not isinstance(params, dict):
+        return jsonify({"error": "Ungültiger JSON-Body."}), 400
     try:
-        settings = load_settings()
-        inbox_dir = settings.get("inbox_dir")
-        outbox_dir = settings.get("outbox_dir")
-        
-        inbox_files = params.get("inbox_files", [])
-        output_files = params.get("output_files", [])
-        
-        deleted_files = []
-        deleted_dirs = []
-        
-        # Lösche Dateien aus Inbox
-        if inbox_dir and os.path.exists(inbox_dir):
-            for f in inbox_files:
-                path_f = os.path.join(inbox_dir, f)
-                path_f = os.path.abspath(path_f)
-                if not is_path_allowed(path_f) or not path_f.startswith(os.path.abspath(inbox_dir) + os.sep):
-                    continue
-                if os.path.exists(path_f):
-                    try:
-                        trash.send_to_trash(path_f, force=True)
-                        deleted_files.append(f"inbox/{f}")
-                    except Exception as e:
-                        return jsonify({"error": f"Quarantäne-Fehler bei inbox/{f}: {e}"}), 500
-                        
-        # Lösche Dateien aus Output
-        if outbox_dir and os.path.exists(outbox_dir):
-            for f in output_files:
-                path_f = os.path.join(outbox_dir, f)
-                path_f = os.path.abspath(path_f)
-                if not is_path_allowed(path_f) or not path_f.startswith(os.path.abspath(outbox_dir) + os.sep):
-                    continue
-                if os.path.exists(path_f):
-                    try:
-                        trash.send_to_trash(path_f, force=True)
-                        deleted_files.append(f"output/{f}")
-                    except Exception as e:
-                        return jsonify({"error": f"Quarantäne-Fehler bei output/{f}: {e}"}), 500
-                        
-        # Leere Ordner aufräumen
-        def cleanup_empty_dirs(base_dir):
-            cleaned = []
-            for root, dirs, files in os.walk(base_dir, topdown=False):
-                for d in dirs:
-                    dir_path = os.path.join(root, d)
-                    try:
-                        if not os.listdir(dir_path):
-                            trash.send_to_trash(dir_path, force=True)
-                            cleaned.append(os.path.relpath(dir_path, base_dir))
-                    except Exception as e:
-                        log_message(f"⚠️ Leerer Ordner konnte nicht in Quarantäne verschoben werden: {dir_path} ({e})")
-            return cleaned
-
-        if inbox_dir and os.path.exists(inbox_dir):
-            cleaned_inbox = cleanup_empty_dirs(inbox_dir)
-            deleted_dirs.extend([f"inbox/{d}" for d in cleaned_inbox])
-            
-        if outbox_dir and os.path.exists(outbox_dir):
-            cleaned_outbox = cleanup_empty_dirs(outbox_dir)
-            deleted_dirs.extend([f"output/{d}" for d in cleaned_outbox])
-
-        invalidate_inbox_cache()
-        return jsonify({
-            "status": "ok",
-            "deleted_files": deleted_files,
-            "deleted_dirs": deleted_dirs
-        })
+        payload, status_code = execute_paths_clean_request(
+            settings=load_settings(),
+            inbox_files=params.get("inbox_files", []),
+            output_files=params.get("output_files", []),
+            require_synced=_parse_optional_bool(params.get("require_synced", False)),
+            exists_fn=os.path.exists,
+            abspath_fn=os.path.abspath,
+            is_path_allowed_fn=is_path_allowed,
+            send_to_trash_fn=trash.send_to_trash,
+        )
+        if status_code == 200:
+            invalidate_inbox_cache()
+        return jsonify(payload), status_code
     except Exception as e:
-        return jsonify({"error": f"Fehler beim Bereinigen der Medienpfade: {e}"})
+        log_message(f"❌ Fehler beim Bereinigen der Medienpfade: {e}")
+        return jsonify({"error": f"Fehler beim Bereinigen der Medienpfade: {e}"}), 500
 
 
 
@@ -1552,6 +1498,11 @@ def invalidate_inbox_cache(clear_codec_cache=False):
         _inbox_inflight_probes.clear()
         if clear_codec_cache and os.path.exists(_get_inbox_codec_cache_path()):
             _save_inbox_codec_cache({})
+    try:
+        from gui.core.cleanup import invalidate_cleanup_suggest_cache
+        invalidate_cleanup_suggest_cache()
+    except Exception as exc:
+        log_message(f"⚠️ Cleanup-Vorschlags-Cache konnte nicht invalidiert werden: {exc}")
 
 
 def _probe_file_single_flight(start_gen, vf, rel_vf, mtime_ns, fsize):

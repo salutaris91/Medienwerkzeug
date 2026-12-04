@@ -169,9 +169,34 @@ Liefert pro Eintrag zusätzlich:
 - `single_video_relpath` (`string` oder abwesend): Relativer Pfad zur einzigen Videodatei nach Abzug von Samples bei Einzelvideo-Ordnern (nach 10er-Liste `GROUP_VIDEO_EXTENSIONS`; als Sample gelten Videos mit `sample` im Dateinamen/Pfadsegment oder < 300 MB neben einer Videodatei > 300 MB), z. B. `"ShowS01E01/Show.S01E01.mkv"`.
 - `single_video_query` (`string` oder abwesend): Aus dem inneren Dateinamen extrahierter Serienname (mit Fallback auf `suggested_query` des Ordners, falls kein Episodenmuster im Dateinamen matcht).
 
-### `GET|POST /api/paths-preview-clean` · `POST /api/paths-clean`
-Vorschau (GET/POST) bzw. Ausführung der Bereinigung von Inbox/Outbox (POST, Payload: `inbox_files`,
-`output_files` als relative Pfade).
+### `GET|POST /api/paths-preview-clean` · `GET|POST /api/paths/preview_clean`
+Projektbezogene Aufräum-Vorschau für Inbox und Outbox inkl. Live-NAS-Abgleich (`resolve_target_destination`, Größe + Video-`mtime` ±2 s, Teildatei-Ausschluss ohne macOS-`._*`/`.DS_Store`-Fehlalarme) und bidirektionaler Job-Sperren (`ACTIVE_JOB_STATUSES`).
+- **Parameter (Query oder JSON-Body):** `inbox` (`bool`), `output` (`bool`). Werden weder `inbox` noch `output` übergeben, werden standardmäßig **beide** Bereiche (`inbox=true`, `output=true`) gescannt.
+- **Antwort (HTTP `200`):**
+  - `nas_state` (`"connected" | "offline" | "unconfigured"`), `nas_message` (`string`), `cloud_targets_active` (`list[str]`)
+  - `outbox_projects` (`list[object]`): Gruppiert nach echten Filmen/Dokus (`kind: "movie"`), Serien (`kind: "series"` mit `seasons[]` und `show_metadata` gemäß F5-Regel) sowie losen Dateien (`kind: "loose_file"`); Statuswerte: `synced` (bei aktivem Cloud-Ziel erst nach NAS-Live- UND Cloud-Ledger-Bestätigung pro Hauptvideo in `data/sync_ledger.json`), `nas_only_cloud_unverified` (F2 bei fehlendem Cloud-Ledger-Nachweis), `local_only`, `incomplete`, `in_progress` (`locked: true`), `unverified_offline`.
+  - `inbox_projects` (`list[object]`): Gruppiert nach `synced_original` (`status: "synced_inbox_original"`, `preselected: true` für verifizierte konvertierte Nicht-`.mkv`-Originale mit Live-NAS-Nachweis), `junk` (`preselected: true`), `unprocessed` (`preselected: false`, F4) und `in_progress` (`locked: true`).
+  - `summary`: `{preselected_projects, preselected_files, preselected_bytes, outbox_preselected_projects, inbox_preselected_projects}`.
+  - `inbox_files`, `output_files` (`list[{rel_path, size_bytes}]`): Abwärtskompatible flache Dateilisten.
+
+### `GET /api/cleanup/suggest`
+Liefert eine gecachte Zusammenfassung aufräumbarer (synchronisierter oder als Junk eingestufter) Inbox- und Outbox-Projekte für das ruhige Startseiten-Banner (`#cleanup-suggestion-banner`).
+- **Query-Parameter:** `force` (`bool`, optional, z. B. `?force=1` erzwingt einen frischen Scan unter Umgehung des 15-Minuten-TTL-Caches).
+- **Caching & Konsistenz:** 15-Minuten-RAM-Snapshot mit Single-Flight-Schutz und zentraler Invalidierung über `invalidate_inbox_cache()`, `POST /api/settings` sowie nach `process_worker`; jeder Lesezugriff filtert den gecachten Snapshot zusätzlich live im RAM gegen `get_claimed_cleanup_scopes()`, sodass frisch gestartete oder eingereihte Jobs sofort herausfallen.
+- **Antwort (HTTP `200`):**
+  - `suggest` (`bool`): `true` ab `project_count >= 1`
+  - `project_count` (`int`), `file_count` (`int`), `reclaimable_bytes` (`int`)
+  - `outbox_project_count` (`int`), `inbox_project_count` (`int`)
+  - `nas_state` (`"connected" | "offline" | "unconfigured"`), `nas_message` (`string`), `cloud_targets_active` (`list[str]`), `updated_at` (`float`)
+
+### `POST /api/paths-clean` · `POST /api/paths/clean`
+Verschiebt ausgewählte lokale Arbeitskopien aus Inbox und/oder Outbox über `trash.send_to_trash(..., force=False)` in die Quarantäne und räumt anschließend leere (oder nur noch harmlose OS-Metadateien wie `.DS_Store`, `Thumbs.db`, `desktop.ini`, `._*` enthaltende), ungesperrte Unterordner mit `followlinks=False` auf.
+- **Payload:** `inbox_files` (`list[str]`), `output_files` (`list[str]`), optional `require_synced` (`bool`, Default `false`; bei `true` prüft der Server jede angeforderte Datei vorab gegen den frischen Sync-/Junk-Status).
+- **Statuscodes:**
+  - `200`: `{"status": "ok", "deleted_files": [...], "deleted_dirs": [...]}`
+  - `400`: Ungültiger Pfad (Traversal `..`, absolut, Nullbyte, `.medienwerkzeug-trash`, direkter oder zwischengeschalteter Symlink, `realpath` außerhalb Inbox/Outbox) — vorab nebenwirkungsfrei abgelehnt.
+  - `409`: Konflikt mit aktivem/wartendem/pausiertem Job (vorab und per Schleifen-TOCTOU-Re-Check) oder fehlende Sync-/Junk-Bestätigung bei `require_synced: true`.
+  - `500`: Quarantäne-Ausnahme (`"Quarantäne-Fehler bei inbox/<f>: <err>"` bzw. `"Quarantäne-Fehler bei output/<f>: <err>"` inkl. bisheriger `deleted_files`/`deleted_dirs`).
 
 ### `GET|POST /api/browse-folder`, `/api/list-subfolders`
 Dateisystem-Browser für die Pfadauswahl.

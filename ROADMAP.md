@@ -1399,6 +1399,7 @@ neue Installationen diese Entscheidung bewusst treffen.
 - **Nachtrag 08.10.2026 (Rückkanal-Abnahme #64, `docs/sessions/2026-10-08-roadmap64-65-inbox/rueckkanal-64.md`):**
   - Seit #64 liefert `/api/inbox/analyze` je Eintrag `total_size`; eine Summenzeile „Inbox: N GB in M Projekten“ (K2), optional nach Medientyp aufgeschlüsselt (K3), ist damit als kleine Vorstufe zu Punkt 1 („#45 light“, ohne Löschaktionen) möglich.
   - Größen-Semantik vereinheitlichen (R1): `total_size` zählt nur Videodateien, die Kopf-Größe `inbox_size_gb` (`gui/core/helpers.py:514–530`) alle Dateien. Bei der Umsetzung von Punkt 1 eine einheitliche, beschriftete Größe festlegen.
+- **Verwandter Ausbau (#107):** Sync-Status-Erkennung („bereits synchronisiert“), proaktiver Aufräum-Vorschlag beim Start/regelmäßig sowie projektbezogene Gruppierung im Aufräum-Dialog sind als eigenständiger Folgepunkt unter **#107** erfasst.
 
 ### Aufwand (grob)
 Klein–mittel: Dashboard-Metriken, Startseitenbuttons, Bestätigungsdialog,
@@ -2639,3 +2640,30 @@ Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picke
 ## 106. Beschleunigung & Vorladen von Zielpfad-Vorschau und Ähnliche-Titel-Suche im Film-Assistenten (Ansatz 3)
 
 - [x] **Status:** erledigt (2026-12-03, `docs/sessions/2026-12-03-similar-titles-prefetch-106/` — **Backend (`gui/core/similar_titles.py`, `gui/workers/processor.py`, `gui/api/nas_api.py`, `gui/api/nas_renamer_api.py`)**: Ein-Pass-`os.scandir`-Strukturindex `_get_category_index()` mit zweistufigem Cache (kurzlebiger 2-s-Kategorie-Snapshot `_category_snapshots` + inkrementeller `(mtime_ns, ino)`-Ordner-Strukturcache `_folder_entry_cache`, FIFO-begrenzt auf `20.000` Einträge), Generation-gesichertem Single-Flight (`_inflight_scans`) und primärer NFO-Auflösung aus dem bereits gescannten Dateibestand (`_PRIMARY_NFO_VIDEO_EXTENSIONS` mit `.webm`/`.m2ts`-Parität zu `find_primary_nfo`, bei unveränderter `VIDEO_EXTENSIONS`-Blattordner-Erkennung); Lazy-NFO-Metadaten-Cache `_nfo_id_cache` mit `(mtime_ns, size, ino)`-Signatur (0 NFO-Reads bei `manual`/`ofdb`/Stufe 2, fehlertolerantes `os.stat` ohne Fehler-Caching, identische Outcome-Logs auf Miss und Hit); `invalidate_similar_titles_cache()` auf allen NAS-Schreibpfaden (`process_worker`, `job_queue_worker`, `nas_renamer_api`, `resolve-duplicate`, `resolve-duplicate-global`, `health-fix`, `fsk-batch/apply`, `structure-fix/apply` und im `finally:`-Block von `normalize-films/apply`) sowie `clear_similar_titles_cache()` für `pytest`-/`unittest`-Isolation; **Frontend (`gui/static/js/film_wizard.js`, `gui/static/app.js`, `gui/static/index.html`)**: schlanker Preview-Request-Body ohne `artwork_overrides`, stilles Ein-Slot-Vorladen (`prefetchStep4Preview`) beim Eintritt in Schritt 3 mit deterministischem Cache-Key, In-Flight-Joining inkl. Stale-Guard und `{}`-Stub-Fallback in `loadStep4Preview({ force })`, lückenlosem Reset bei Film-/Session-Wechsel sowie `force: true` bei Schritt-4-Optionswechseln und Retry unter vollem Erhalt von `artwork_overrides` in `/api/process`; synchrones Cache-Busting `?v=138`, zukunftssicherer Sync-Check in `tests/frontend/av1_smart_conversion.test.js` (`>= 137`) sowie neue Testsuiten `tests/test_similar_titles_cache.py` und `tests/frontend/film_wizard_prefetch.test.js`)
+
+
+---
+
+## 107. Automatischer Aufräum-Vorschlag für synchronisierte Inbox-/Outbox-Bestände & Projekt-Darstellung
+
+- [x] **Status:** erledigt (2026-12-04 — Etappe E1: Symlink-/Confinement- & `force=False`-Härtung in `gui/core/trash.py` & `/api/paths/clean`, lock-freie Queue-Schnappschüsse & bidirektionale Inbox-/Outbox-Job-Sperren in `gui/core/jobs.py`, Live-NAS-Sync-Engine & echte Film-/Serien-/Staffel-Projektgruppierung inkl. F2/F4/F5 in `gui/core/cleanup.py` & `/api/paths/preview_clean`, natives `<dialog id="paths-clean-dialog">` mit `<details>`-Projektbaum, 5-Theme-`.btn-warning`-Kontrast und F4-Zweistufen-Schutz; Etappe E2: thread-sicheres, FIFO-gedeckeltes Video-Pfad-Sync-Ledger `data/sync_ledger.json` auf echten Transfer-Erfolgspfaden für Cloud-Ziele & in-place umbenannte Nicht-`.mkv`-Inbox-Originale inkl. Live-NAS-Prüfung, gecachter Vorschlags-Endpunkt `GET /api/cleanup/suggest` mit 15-Minuten-TTL, Single-Flight, zentraler Invalidierung & Live-Claim-Filter sowie ruhiges Startseiten-Banner `#cleanup-suggestion-banner` mit 24-h-Snooze und Badge `Synchronisiert (NAS & Cloud)`)
+
+**Einordnung / Priorität:** Mittel — Alltags-Komfort und Speicher-Hygiene für NAS-/Docker-Setups.
+
+**Problem:**
+1. **Kein Abgleich auf Synchronisations-Status:** Der bestehende Dialog „Inbox & Outbox aufräumen…“ (`#paths-clean-modal`, `/api/paths/preview_clean`) listet pauschal alle Dateien in Inbox und Outbox auf und hakt sie standardmäßig an — unabhängig davon, ob ein Projekt bereits vollständig auf NAS/Cloud synchronisiert wurde oder noch ungesichert auf seine Übertragung wartet.
+2. **Flache bzw. kategorieweite Darstellung statt echter Projekte:** In der Outbox gruppiert `runPathsCleanScan()` (`gui/static/app.js`) nur nach dem ersten Pfadsegment (`parts[0]`), sodass sämtliche Filme unter einem Sammelblock `Filme` und Serien unter `Serien` landen, statt pro Film (`Titel (Jahr)`) bzw. Serie/Staffel zusammengefasst und auf Projekt-Ebene auswählbar zu sein.
+3. **Kein proaktiver Hinweis:** Bleiben nach Verarbeitungen ohne `delete_original` oder nach manuellem Sync größere bereits übertragene Bestände in Outbox oder Inbox liegen, fällt der belegte Speicher erst auf, wenn man manuell den Aufräum-Dialog öffnet.
+
+**Ziel:**
+1. **Sync-Status-Erkennung:** Für Projekte in Outbox und Inbox zuverlässig ermitteln, ob die zugehörigen Hauptmedien bereits auf den aktiven Speicherzielen (NAS-Bestand inkl. Größen-/Existenzprüfung bzw. Cloud-Transfer-Historie) vorhanden sind; laufende oder wartende Jobs (`active_jobs` / `get_claimed_inbox_top_folders`) strikt sperren.
+2. **Automatischer Aufräum-Vorschlag (beim Start & regelmäßig):** Leichter Hintergrund-/Start-Check, der auf der Startseite (`Deine Projekte`) dezent und wegklickbar vorschlägt, bereits synchronisierte Projekte aufzuräumen (z. B. mit Anzahl Projekte und freigebbarem Speicher, optional ab Schwellenwert/Mindestalter) — ausschließlich als Vorschlag Richtung Quarantäne, niemals stilles Auto-Löschen.
+3. **Projektbezogene Darstellung im Aufräum-Dialog:** Gruppierung nach echten Medienprojekten (Film-Ordner, Serie / Staffel, Inbox-Projektordner) mit Projekt-Checkbox, aufklappbarer Dateiliste, Größenangabe je Projekt, Filter-Schnellauswahl („Nur bereits synchronisierte“, „Nur Junk/Reste“) und klaren Status-Badges (`Synchronisiert`, `Noch nicht auf Ziel`, `Nur Begleit-/Junk-Reste`, `In Verarbeitung — gesperrt`).
+
+**Risiken & Hinweise:**
+- **Sicherheit vor Komfort:** Nur nachweislich vollständig übertragene Projekte dürfen als „Synchronisiert“ vorausgewählt werden (Dateigröße / Ziel-Existenz prüfen, nicht allein Ordnername; bei reinen Cloud-Zielen ohne schnellen Live-Check auf verifizierte Job-/Sync-Protokolle stützen oder konservativ als „Prüfen“ markieren).
+- **Performance beim Start:** Der Start-/Hintergrund-Check darf weder den Seitenaufbau noch ein schlafendes NAS unnötig ausbremsen (gecachter/gedrosselter Check analog zu `#101`/`#106`).
+- **Zusammenspiel mit #45:** Die Pfad-, Symlink- und Job-Sperr-Härtung aus #45 für `/api/paths/clean` direkt mit abdecken.
+
+### Aufwand (grob)
+Mittel (Backend-Projektgruppierung & Sync-Abgleich + Startseiten-Hinweis + Umbau `#paths-clean-modal` + Tests; vorab kurze Kreativteam-/ADR-Runde für die genaue Definition von „bereits synchronisiert“ bei NAS vs. Cloud sinnvoll).

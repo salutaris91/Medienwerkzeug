@@ -77,6 +77,65 @@ def _set_transfer_pipeline_step(task_id, target_id, status=None, progress=None, 
         pipeline_message=message
     )
 
+def _record_outbox_sync_safe(outbox_subtree_path, target_id, log_message, settings=None):
+    try:
+        from gui.core.cleanup import record_outbox_target_sync
+        record_outbox_target_sync(outbox_subtree_path, target_id, settings=settings)
+    except Exception as exc:
+        log_message(f"⚠️ Sync-Ledger-Update fehlgeschlagen ({target_id}, {outbox_subtree_path}): {exc}")
+
+
+def _record_retained_inbox_originals_if_complete(
+    retained_pairs,
+    task_id,
+    media_type,
+    rel_sub,
+    transfer_errors,
+    completed_targets_run,
+    failed_targets_run,
+    settings,
+    log_message,
+):
+    if not retained_pairs or transfer_errors:
+        return
+    try:
+        from gui.core.cleanup import _get_storage_targets_partition, record_retained_inbox_original
+        from gui.core.jobs import get_job
+    except Exception as exc:
+        log_message(f"⚠️ Sync-Ledger-Helfer konnten nicht geladen werden: {exc}")
+        return
+
+    active_nas, active_cloud = _get_storage_targets_partition(settings or {})
+    active_nas_ids = [str(t.get("id") or "nas").strip() or "nas" for t in active_nas]
+    active_targets = active_nas_ids + list(active_cloud)
+    if not active_targets:
+        return
+    if any(t_id in (failed_targets_run or set()) for t_id in active_targets):
+        return
+
+    job_snap = get_job(task_id) if task_id else None
+    if job_snap is not None:
+        pipeline_snap = job_snap.get("pipeline") or {}
+        if not all(pipeline_snap.get(t_id, {}).get("status") == "done" for t_id in active_targets):
+            return
+    else:
+        if not all(t_id in (completed_targets_run or set()) for t_id in active_targets):
+            return
+
+    for inbox_abs, outbox_abs in retained_pairs:
+        try:
+            record_retained_inbox_original(
+                inbox_abs,
+                outbox_abs,
+                cat_sub=rel_sub,
+                media_type=media_type,
+                targets_completed=active_targets,
+                settings=settings,
+            )
+        except Exception as exc:
+            log_message(f"⚠️ Sync-Ledger-Eintrag für Inbox-Original fehlgeschlagen ({inbox_abs}): {exc}")
+
+
 def _handle_transfer_task(
     task,
     task_id,
@@ -85,7 +144,9 @@ def _handle_transfer_task(
     progress_lock,
     N,
     log_message,
-    update_global_job_progress
+    update_global_job_progress,
+    completed_targets_run=None,
+    failed_targets_run=None,
 ):
     import os
     import shutil
@@ -127,16 +188,22 @@ def _handle_transfer_task(
                 task_id=nas_progress_cb
             )
             if not success:
+                if failed_targets_run is not None:
+                    with progress_lock:
+                        failed_targets_run.add(target_id)
                 log_message(f"⚠️ [Transfer Thread]: Fehler beim Kopieren von {final_filename} auf {target_id}.")
                 _set_transfer_pipeline_step(task_id, target_id, status="error", message="Fehlgeschlagen")
             else:
                 with progress_lock:
                     target_progresses[target_id][file_idx] = 100
+                    if completed_targets_run is not None:
+                        completed_targets_run.add(target_id)
                 # Copy accompanying files
                 os.makedirs(dest_dir_nas, exist_ok=True)
                 for f in os.listdir(dest_dir_outbox):
                     if f.startswith(clean_title) and f != final_filename:
                         shutil.copy(os.path.join(dest_dir_outbox, f), os.path.join(dest_dir_nas, f))
+                _record_outbox_sync_safe(dest_dir_outbox, target_id, log_message)
                 log_message(f"[Transfer Thread]: Kopieren auf {target_id} fertig für {final_filename}.")
                 _set_transfer_pipeline_step(
                     task_id,
@@ -168,9 +235,12 @@ def _handle_transfer_task(
             )
             if success:
                 os.makedirs(dest_movie_dir_nas, exist_ok=True)
+                _record_outbox_sync_safe(dest_movie_dir_outbox, target_id, log_message)
                 log_message(f"[Transfer Thread]: Kopieren auf {target_id} fertig für {final_filename}.")
                 with progress_lock:
                     target_progresses[target_id][file_idx] = 100
+                    if completed_targets_run is not None:
+                        completed_targets_run.add(target_id)
                 _set_transfer_pipeline_step(
                     task_id,
                     target_id,
@@ -179,6 +249,9 @@ def _handle_transfer_task(
                     message="Auf NAS gespeichert"
                 )
             else:
+                if failed_targets_run is not None:
+                    with progress_lock:
+                        failed_targets_run.add(target_id)
                 log_message(f"⚠️ [Transfer Thread]: Fehler beim Kopieren von {final_filename} auf {target_id}.")
                 _set_transfer_pipeline_step(task_id, target_id, status="error")
 
@@ -253,6 +326,7 @@ def _handle_transfer_task(
         if task_type in ["pcloud_transfer", "cloud_transfer"]:
             dest_show_dir_outbox = task["dest_show_dir_outbox"]
             nas_serien = task["nas_serien"]
+            cloud_outbox_subtree = dest_show_dir_outbox
 
             log_message(f"[Transfer Thread]: Starte Upload für {target_name}...")
             success = copy_to_cloud_target(
@@ -267,6 +341,7 @@ def _handle_transfer_task(
             dest_movie_dir_outbox = task["dest_movie_dir_outbox"]
             dest_movies = task["dest_movies"]
             clean_movie_name = task.get("clean_movie_name", "")
+            cloud_outbox_subtree = dest_movie_dir_outbox
 
             log_message(f"[Transfer Thread]: Starte Upload nach {target_name} für {clean_movie_name}...")
             success = copy_to_cloud_target(
@@ -279,11 +354,15 @@ def _handle_transfer_task(
             name_log = f"{target_name} für {clean_movie_name}"
 
         if success:
+            if target is not None and target.get("enabled", True) is not False:
+                _record_outbox_sync_safe(cloud_outbox_subtree, target_id, log_message, settings=settings)
             with progress_lock:
                 try:
                     target_progresses[target_id][file_idx] = 100
                 except TypeError:
                     target_progresses[target_id] = 100
+                if completed_targets_run is not None and target is not None and target.get("enabled", True) is not False:
+                    completed_targets_run.add(target_id)
             log_message(f"[Transfer Thread]: Upload nach {name_log} fertig.")
             update_global_job_progress()
             _set_transfer_pipeline_step(
@@ -294,6 +373,9 @@ def _handle_transfer_task(
                 message=f"Upload nach {target_name} abgeschlossen",
             )
         else:
+            if failed_targets_run is not None:
+                with progress_lock:
+                    failed_targets_run.add(target_id)
             log_message(f"[Transfer Thread]: ❌ Upload nach {name_log} fehlgeschlagen.")
             _set_transfer_pipeline_step(task_id, target_id, status="error", message="Fehlgeschlagen")
 
@@ -986,6 +1068,11 @@ def process_worker(params):
                 invalidate_similar_titles_cache()
             except Exception as exc:
                 log_message(f"⚠️ Ähnliche-Titel-Cache konnte nach process_worker nicht invalidiert werden: {exc}")
+            try:
+                from gui.core.cleanup import invalidate_cleanup_suggest_cache
+                invalidate_cleanup_suggest_cache()
+            except Exception as exc:
+                log_message(f"⚠️ Cleanup-Vorschlags-Cache konnte nach process_worker nicht invalidiert werden: {exc}")
 
 
 def _process_worker_body(params):
@@ -1648,6 +1735,9 @@ def _process_worker_body(params):
 
         transfer_queue = queue.Queue()
         transfer_errors = []
+        completed_targets_run = set()
+        failed_targets_run = set()
+        retained_inbox_originals = []
         _tv_bound_ctrl = get_bound_job_control(task_id)
 
         def transfer_worker():
@@ -1676,7 +1766,9 @@ def _process_worker_body(params):
                             progress_lock,
                             N,
                             log_message,
-                            update_global_job_progress
+                            update_global_job_progress,
+                            completed_targets_run=completed_targets_run,
+                            failed_targets_run=failed_targets_run,
                         )
                     except JobCancelledError as ce:
                         if t_id:
@@ -1793,6 +1885,7 @@ def _process_worker_body(params):
 
                 target_filename = f"{clean_title}{ext}"
                 target_filepath = os.path.join(current_dir, target_filename)
+                retained_candidate_path = target_filepath
 
                 # Precompute Outbox path to check if file already processed
                 nas_serien = destination if destination else f"{nas_root}/Serien"
@@ -2230,6 +2323,22 @@ def _process_worker_body(params):
                         if task_id:
                             commit_job_manifest(task_id, manifest)
 
+                if convert and not delete_original and os.path.isfile(outbox_tv_video_path):
+                    cand_retained = (
+                        os.path.join(current_dir, tv_renamed_map[filename])
+                        if filename in tv_renamed_map
+                        else retained_candidate_path
+                    )
+                    if not os.path.isfile(cand_retained) and os.path.isfile(retained_candidate_path):
+                        cand_retained = retained_candidate_path
+                    if (
+                        cand_retained
+                        and os.path.isfile(cand_retained)
+                        and not os.path.islink(cand_retained)
+                        and os.path.realpath(cand_retained) != os.path.realpath(outbox_tv_video_path)
+                    ):
+                        retained_inbox_originals.append((cand_retained, outbox_tv_video_path))
+
                 wait_if_paused_or_cancelled(task_id)
 
                 # Queue NAS transfer task
@@ -2401,6 +2510,18 @@ def _process_worker_body(params):
         check_cancelled(task_id)
 
         _mark_remaining_steps_done(task_id)
+
+        _record_retained_inbox_originals_if_complete(
+            retained_inbox_originals,
+            task_id,
+            "tv",
+            rel_sub,
+            transfer_errors,
+            completed_targets_run,
+            failed_targets_run,
+            load_settings(),
+            log_message,
+        )
 
         _finalize_job(
             params,
@@ -2587,6 +2708,9 @@ def _process_worker_body(params):
         # Initialize Transfer Queue
         transfer_queue = queue.Queue()
         transfer_errors = []
+        completed_targets_run = set()
+        failed_targets_run = set()
+        retained_inbox_originals = []
         _movie_bound_ctrl = get_bound_job_control(task_id)
 
         def transfer_worker():
@@ -2615,7 +2739,9 @@ def _process_worker_body(params):
                             progress_lock,
                             N,
                             log_message,
-                            update_global_job_progress
+                            update_global_job_progress,
+                            completed_targets_run=completed_targets_run,
+                            failed_targets_run=failed_targets_run,
                         )
                     except JobCancelledError as ce:
                         if t_id:
@@ -2695,6 +2821,7 @@ def _process_worker_body(params):
                 target_filename = f"{clean_movie_name}{ext}"
                 filepath = os.path.join(current_dir, video_file)
                 target_filepath = os.path.join(current_dir, target_filename)
+                retained_candidate_path = target_filepath
 
                 dest_movies = destination if destination else f"{nas_root}/Filme"
                 rel_dest = os.path.relpath(dest_movies, nas_root)
@@ -2746,6 +2873,16 @@ def _process_worker_body(params):
                             cleanup_empty_dirs=(not is_inbox_root_dir),
                             protected_paths=protected_movie_paths,
                         )
+                    outbox_existing_video = os.path.join(dest_movie_dir_outbox, final_filename)
+                    if (
+                        convert
+                        and not delete_original
+                        and os.path.isfile(retained_candidate_path)
+                        and not os.path.islink(retained_candidate_path)
+                        and os.path.isfile(outbox_existing_video)
+                        and os.path.realpath(retained_candidate_path) != os.path.realpath(outbox_existing_video)
+                    ):
+                        retained_inbox_originals.append((retained_candidate_path, outbox_existing_video))
                     conv_pct[file_idx] = 100
                     _queue_movie_targets_for_file(file_idx, dest_movie_dir_outbox, final_filename, clean_movie_name)
                     update_global_job_progress()
@@ -3212,6 +3349,16 @@ def _process_worker_body(params):
                     if task_id:
                         commit_job_manifest(task_id, manifest)
 
+                if (
+                    convert
+                    and not delete_original
+                    and os.path.isfile(retained_candidate_path)
+                    and not os.path.islink(retained_candidate_path)
+                    and os.path.isfile(outbox_movie_video_path)
+                    and os.path.realpath(retained_candidate_path) != os.path.realpath(outbox_movie_video_path)
+                ):
+                    retained_inbox_originals.append((retained_candidate_path, outbox_movie_video_path))
+
                 wait_if_paused_or_cancelled(task_id)
 
                 # Queue copies for each enabled target
@@ -3231,6 +3378,18 @@ def _process_worker_body(params):
         check_cancelled(task_id)
 
         _mark_remaining_steps_done(task_id)
+
+        _record_retained_inbox_originals_if_complete(
+            retained_inbox_originals,
+            task_id,
+            "movie",
+            rel_sub,
+            transfer_errors,
+            completed_targets_run,
+            failed_targets_run,
+            load_settings(),
+            log_message,
+        )
 
         _finalize_job(params, job_size_gb, transfer_errors, current_dir, inbox_root, log_message)
 
@@ -3669,6 +3828,7 @@ def _process_worker_body(params):
         log_message(f"=== STARTE MANUELLES SYNC FÜR KATEGORIE: {category.get('name')} ===")
         all_success = True
         any_attempted = False
+        succeeded_manual_targets = []
 
         for target in settings.get("storage_targets", []):
             wait_if_paused_or_cancelled(task_id)
@@ -3707,6 +3867,7 @@ def _process_worker_body(params):
                 try:
                     success = run_rsync_with_progress(current_dir, nas_target, task_id)
                     if success:
+                        succeeded_manual_targets.append(t_id)
                         log_message(f"✅ Erfolgreich auf {target.get('name')} synchronisiert.")
                         if open_after:
                             open_folder_in_finder(nas_target)
@@ -3736,10 +3897,16 @@ def _process_worker_body(params):
                     task_id,
                     explicit_remote_base=t_sub
                 )
-                if not success:
+                if success:
+                    succeeded_manual_targets.append(t_id)
+                else:
                     all_success = False
 
         check_cancelled(task_id)
+
+        if succeeded_manual_targets and not (delete_original and all_success):
+            for s_tid in succeeded_manual_targets:
+                _record_outbox_sync_safe(current_dir, s_tid, log_message, settings=settings)
 
         if not any_attempted:
             raise RuntimeError("Keine Speicherziele ausgewählt oder Mapping ungültig.")
@@ -3766,6 +3933,9 @@ def _process_worker_body(params):
         log_message(f"=== STARTE REINEN PCLOUD SYNC FÜR: {dest} ===")
         success = copy_to_pcloud(current_dir, dest, task_id)
         check_cancelled(task_id)
+
+        if success and not delete_original:
+            _record_outbox_sync_safe(current_dir, "pcloud", log_message, settings=load_settings())
 
         if success and delete_original:
             log_message(f"🗑️ Lösche Originalordner nach erfolgreichem Transfer: {current_dir}")

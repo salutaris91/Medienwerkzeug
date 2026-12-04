@@ -11,6 +11,7 @@ APP_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 settings_lock = threading.Lock()
 jobs_state_lock = threading.Lock()
 action_log_lock = threading.Lock()
+sync_ledger_lock = threading.Lock()
 
 # Support mocking settings in legacy unit tests
 _MOCK_SETTINGS = None
@@ -131,6 +132,9 @@ def get_action_log_file_path():
 
 def get_data_dir_path():
     return os.environ.get("MW_DATA_DIR", os.path.join(APP_ROOT, "data"))
+
+def get_sync_ledger_file_path():
+    return os.path.join(get_data_dir_path(), "sync_ledger.json")
 
 def get_env_file_path():
     return os.environ.get("MW_ENV_FILE", os.path.join(APP_ROOT, ".env"))

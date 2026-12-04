@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=138';
-import { cleanSeriesName } from './js/utils.js?v=138';
-import { formatBytes } from './js/format.js?v=138';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=138';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=138';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=138';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=138';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=138';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=138';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=138';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=138';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=138';
+import { applyTheme } from './js/theme.js?v=140';
+import { cleanSeriesName } from './js/utils.js?v=140';
+import { formatBytes } from './js/format.js?v=140';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=140';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=140';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=140';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=140';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=140';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=140';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=140';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=140';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=140';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -571,6 +571,9 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             if (typeof loadHomeLibrarySummary === "function") {
                 loadHomeLibrarySummary();
+            }
+            if (typeof refreshCleanupSuggestion === "function") {
+                refreshCleanupSuggestion();
             }
         });
     });
@@ -5123,244 +5126,527 @@ function closeCleanModal() {
     }, 300);
 }
 
-// Medienpfade bereinigen (Clean Paths Tool)
+// Medienpfade bereinigen (ROADMAP #107 — Projektbezogener Aufräum-Dialog)
+const PATHS_CLEAN_SAFE_STATUSES = new Set(["synced", "junk", "synced_inbox_original"]);
+const PATHS_CLEAN_STATUS_META = {
+    synced: ["Synchronisiert", "online"],
+    synced_inbox_original: ["Synchronisiertes Original", "online"],
+    nas_only_cloud_unverified: ["Auf NAS · Cloud ungeprüft", "warning"],
+    local_only: ["Noch nicht auf Ziel", "warning"],
+    incomplete: ["Unvollständig", "warning"],
+    unverified_offline: ["NAS offline · ungeprüft", "offline"],
+    in_progress: ["In Verarbeitung — gesperrt", "neutral"],
+    junk: ["Nur Begleit-/Junk-Reste", "neutral"],
+    unprocessed: ["Unverarbeitet", "warning"],
+};
+
+const pathsCleanState = {
+    activeTab: "all", data: null, loading: false, executing: false, awaitingUnverifiedConfirm: false,
+    selectedFiles: { inbox: new Map(), output: new Map() },
+};
+
+function _mkCleanEl(tag, cls = "", text = "") {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text) node.textContent = text;
+    return node;
+}
+
+function _clearCleanEl(el) {
+    if (!el) return;
+    if (typeof el.replaceChildren === "function") el.replaceChildren();
+    else el.textContent = "";
+}
+
+function _setPathsCleanInlineMessage(text, kind = "info") {
+    const el = document.getElementById("paths-clean-inline-message");
+    if (!el) return;
+    el.textContent = text || "";
+    el.classList.remove("is-error", "is-success", "is-info");
+    el.classList.toggle("hidden", !text);
+    if (text) el.classList.add(`is-${kind}`);
+}
+
+function setPathsCleanTab(tab, { rerender = true } = {}) {
+    pathsCleanState.activeTab = (tab === "output" || tab === "inbox") ? tab : "all";
+    [["all", "paths-clean-tab-all"], ["output", "paths-clean-tab-outbox"], ["inbox", "paths-clean-tab-inbox"]].forEach(([key, id]) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        const active = key === pathsCleanState.activeTab;
+        btn.classList.toggle("active", active);
+        btn.setAttribute?.("aria-selected", active ? "true" : "false");
+    });
+    if (rerender && pathsCleanState.data) { renderPathsCleanTree(); updatePathsCleanSelectionUI(); }
+}
+
 function openPathsCleanModal(selectInbox = true, selectOutput = true) {
-    const overlay = document.getElementById("paths-clean-modal-overlay");
-    const modal = document.getElementById("paths-clean-modal");
-
-    // Phase 1 anzeigen und Checkboxen entsprechend setzen
-    document.getElementById("paths-clean-opt-inbox").checked = selectInbox;
-    document.getElementById("paths-clean-opt-output").checked = selectOutput;
-    document.getElementById("paths-clean-phase-select").classList.remove("hidden");
-    document.getElementById("paths-clean-phase-preview").classList.add("hidden");
-    document.getElementById("paths-clean-list").innerHTML = "";
-
-    overlay.classList.remove("hidden");
-    setTimeout(() => {
-        overlay.style.opacity = "1";
-        overlay.style.pointerEvents = "auto";
-        modal.style.transform = "translateY(0)";
-    }, 10);
+    const dialog = document.getElementById("paths-clean-dialog");
+    if (!dialog) return;
+    const useIn = typeof selectInbox === "boolean" ? selectInbox : true;
+    const useOut = typeof selectOutput === "boolean" ? selectOutput : true;
+    pathsCleanState.awaitingUnverifiedConfirm = false;
+    _setPathsCleanInlineMessage("");
+    setPathsCleanTab(useOut && !useIn ? "output" : (useIn && !useOut ? "inbox" : "all"), { rerender: false });
+    if (typeof dialog.showModal === "function") {
+        if (!dialog.open) dialog.showModal();
+    } else {
+        dialog.open = true;
+        dialog.setAttribute?.("open", "");
+    }
+    runPathsCleanScan();
 }
 
 function closePathsCleanModal() {
-    const overlay = document.getElementById("paths-clean-modal-overlay");
-    const modal = document.getElementById("paths-clean-modal");
-
-    overlay.style.opacity = "0";
-    overlay.style.pointerEvents = "none";
-    modal.style.transform = "translateY(20px)";
-    setTimeout(() => {
-        overlay.classList.add("hidden");
-    }, 300);
-}
-
-function backToPathsCleanSelect() {
-    document.getElementById("paths-clean-phase-preview").classList.add("hidden");
-    document.getElementById("paths-clean-phase-select").classList.remove("hidden");
-}
-
-async function runPathsCleanScan() {
-    const scanInbox = document.getElementById("paths-clean-opt-inbox").checked;
-    const scanOutput = document.getElementById("paths-clean-opt-output").checked;
-
-    if (!scanInbox && !scanOutput) {
-        alert("Bitte wähle mindestens einen Pfad aus (Inbox und/oder Output)!");
-        return;
-    }
-
-    const list = document.getElementById("paths-clean-list");
-    list.innerHTML = `<div style="color:var(--text-muted); font-size:13px; text-align:center; padding:20px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-2" style="display:inline-block; vertical-align:middle; margin-right: 6px; animation: spin 1s linear infinite; height: 14px; width: 14px;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Scanne Medienpfade, bitte warten...</div>`;
-
-    // Zu Phase 2 wechseln
-    document.getElementById("paths-clean-phase-select").classList.add("hidden");
-    document.getElementById("paths-clean-phase-preview").classList.remove("hidden");
-
-    try {
-        const response = await fetch("/api/paths/preview_clean", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ inbox: scanInbox, output: scanOutput })
-        });
-
-        if (!response.ok) throw new Error("Fehler beim Scannen der Medienpfade.");
-        const data = await response.json();
-
-        if (data.error) {
-            alert(data.error);
-            backToPathsCleanSelect();
-            return;
-        }
-
-        list.innerHTML = "";
-
-        const inboxFiles = data.inbox_files || [];
-        const outputFiles = data.output_files || [];
-
-        if (inboxFiles.length === 0 && outputFiles.length === 0) {
-            list.innerHTML = `<div style="color:var(--text-muted); font-size:13px; text-align:center; padding:20px;">Keine Dateien in den ausgewählten Pfaden gefunden.</div>`;
-            return;
-        }
-
-        const renderSection = (title, files, source) => {
-            if (files.length === 0) return "";
-
-            // Gruppiere Dateien nach Projektordner (erstes Segment des rel_path)
-            const groups = {};
-            files.forEach(f => {
-                const parts = f.rel_path.split('/');
-                const groupName = parts.length > 1 ? parts[0] : "Hauptverzeichnis";
-                if (!groups[groupName]) {
-                    groups[groupName] = [];
-                }
-                groups[groupName].push(f);
-            });
-
-            const totalBytes = files.reduce((sum, f) => sum + (f.size_bytes || 0), 0);
-
-            let groupHtml = "";
-            for (const [groupName, groupFiles] of Object.entries(groups)) {
-                const groupBytes = groupFiles.reduce((sum, f) => sum + (f.size_bytes || 0), 0);
-                groupHtml += `
-                    <div style="margin-top: 14px; margin-bottom: 8px; padding-left: 2px;">
-                        <span style="font-size: 12px; font-weight: 600; color: var(--text-main); display: flex; justify-content: space-between; align-items: center;">
-                            <span><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder" style="vertical-align:middle; margin-right: 4px; display: inline-block; color: var(--accent);"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg>${escapeHTML(groupName)}</span>
-                            <span style="color: var(--text-muted); font-weight: normal; font-size: 11px;">(${groupFiles.length} Datei(en), ${formatBytes(groupBytes)})</span>
-                        </span>
-                    </div>
-                    <div style="display:flex; flex-direction:column; gap:6px; padding-left:10px; border-left: 2px solid rgba(255,255,255,0.03); margin-bottom: 12px;">
-                        ${groupFiles.map(f => {
-                            const isJunk = ['.txt', '.url', '.nfo', '.db', '.ds_store'].some(ext => f.rel_path.toLowerCase().endsWith(ext)) || f.rel_path.toLowerCase().includes("ds_store");
-                            const displayPath = f.rel_path.includes('/') ? f.rel_path.substring(f.rel_path.indexOf('/') + 1) : f.rel_path;
-                            return `
-                                <label class="paths-clean-item-label" style="display:flex; align-items:center; justify-content:space-between; gap:10px; cursor:pointer; padding:6px 10px; background:rgba(255, 255, 255, 0.01); border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.02); transition:all 0.15s ease;">
-                                    <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0;">
-                                        <input type="checkbox" class="paths-clean-cb-item" data-source="${source}" data-file="${escapeHTML(f.rel_path)}" data-junk="${isJunk}" checked style="accent-color:#ff4757; width:16px; height:16px; flex-shrink:0;">
-                                        <span style="font-size:12px; color:var(--text-main); word-break:break-all; text-align:left;">${escapeHTML(displayPath)}</span>
-                                    </div>
-                                    <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
-                                        <span class="badge-quarantine" style="font-size:10px; padding:2px 8px; border-radius:4px; background:rgba(255, 71, 87, 0.12); color:#ff4757; border: 1px solid rgba(255, 71, 87, 0.25); font-weight:600; text-transform:uppercase; letter-spacing:0.3px; min-width:75px; text-align:center;">Quarantäne</span>
-                                        <span style="font-size:11px; color:var(--text-muted); min-width:55px; text-align:right;">${formatBytes(f.size_bytes)}</span>
-                                    </div>
-                                </label>
-                            `;
-                        }).join("")}
-                    </div>
-                `;
-            }
-
-            return `
-                <div style="margin-bottom: 20px; background: rgba(255,255,255,0.01); padding: 14px; border-radius: 8px; border: 1px solid var(--border-light);">
-                    <div style="font-size:13px; font-weight:bold; color:var(--accent); margin-bottom:10px; display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:6px;">
-                        <span><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" style="vertical-align:middle; margin-right: 6px; display: inline-block; color: var(--accent);"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>${title}</span>
-                        <span style="color:var(--text-muted); font-weight:normal; font-size:12px;">Gesamt: ${formatBytes(totalBytes)}</span>
-                    </div>
-                    ${groupHtml}
-                </div>
-            `;
-        };
-
-        let htmlContent = "";
-        if (scanInbox && inboxFiles.length > 0) {
-            htmlContent += renderSection("Inbox (Medien Input)", inboxFiles, "inbox");
-        }
-        if (scanOutput && outputFiles.length > 0) {
-            htmlContent += renderSection("Output (Medien Output)", outputFiles, "output");
-        }
-
-        list.innerHTML = htmlContent;
-
-        // Event Listener für interaktive Badges registrieren
-        document.querySelectorAll(".paths-clean-cb-item").forEach(cb => {
-            cb.addEventListener("change", function() {
-                const label = this.closest(".paths-clean-item-label");
-                if (!label) return;
-                const badge = label.querySelector(".badge-quarantine");
-                if (!badge) return;
-
-                if (this.checked) {
-                    badge.style.background = "rgba(255, 71, 87, 0.12)";
-                    badge.style.color = "#ff4757";
-                    badge.style.borderColor = "rgba(255, 71, 87, 0.25)";
-                    badge.textContent = "Quarantäne";
-                    label.style.background = "rgba(255, 255, 255, 0.01)";
-                    label.style.borderColor = "rgba(255,255,255,0.02)";
-                } else {
-                    badge.style.background = "rgba(46, 213, 115, 0.12)";
-                    badge.style.color = "#2ed573";
-                    badge.style.borderColor = "rgba(46, 213, 115, 0.25)";
-                    badge.textContent = "Behalten";
-                    label.style.background = "rgba(255, 255, 255, 0.03)";
-                    label.style.borderColor = "rgba(46, 213, 115, 0.15)";
-                }
-            });
-        });
-
-    } catch (e) {
-        alert("Fehler beim Scannen: " + e.message);
-        backToPathsCleanSelect();
+    const dialog = document.getElementById("paths-clean-dialog");
+    pathsCleanState.awaitingUnverifiedConfirm = false;
+    if (!dialog) return;
+    if (typeof dialog.close === "function") {
+        if (dialog.open) dialog.close();
+    } else {
+        dialog.open = false;
+        dialog.removeAttribute?.("open");
     }
 }
 
-async function executePathsClean() {
-    const cbs = document.querySelectorAll(".paths-clean-cb-item:checked");
-    if (cbs.length === 0) {
-        alert("Bitte wähle mindestens eine Datei zum Verschieben in Quarantäne aus!");
-        return;
-    }
-
-    const confirmDelete = confirm(`Bist du sicher, dass du die ${cbs.length} ausgewählten Dateien in Quarantäne verschieben möchtest?`);
-    if (!confirmDelete) return;
-
-    const inboxFiles = [];
-    const outputFiles = [];
-
-    cbs.forEach(cb => {
-        const source = cb.dataset.source;
-        const file = cb.dataset.file;
-        if (source === "inbox") {
-            inboxFiles.push(file);
-        } else if (source === "output") {
-            outputFiles.push(file);
+function _iterCleanUnits(data) {
+    const units = [];
+    if (!data) return units;
+    (data.outbox_projects || []).forEach(p => {
+        if (p.kind === "series") {
+            (p.seasons || []).forEach(s => units.push({ source: "output", status: s.status, locked: Boolean(s.locked), preselected: Boolean(s.preselected), files: s.files || [] }));
+            if (p.show_metadata?.files?.length) units.push({ source: "output", status: p.show_metadata.status, locked: Boolean(p.show_metadata.locked), preselected: Boolean(p.show_metadata.preselected), isShowMetadata: true, files: p.show_metadata.files });
+        } else {
+            units.push({ source: "output", status: p.status, locked: Boolean(p.locked), preselected: Boolean(p.preselected), files: p.files || [] });
         }
     });
+    (data.inbox_projects || []).forEach(p => units.push({ source: "inbox", status: p.status, locked: Boolean(p.locked), preselected: Boolean(p.preselected), files: p.files || [] }));
+    return units;
+}
 
-    closePathsCleanModal();
-    expandConsole();
-    appendConsoleLog("[System]: Quarantäne-Vorgang gestartet...");
+function _setCleanFileSelected(source, fileObj, status, checked, requiresConfirm = false) {
+    const map = pathsCleanState.selectedFiles[source];
+    if (checked) map.set(fileObj.rel_path, { rel_path: fileObj.rel_path, size_bytes: Number(fileObj.size_bytes) || 0, status, source, requiresConfirm: Boolean(requiresConfirm) });
+    else map.delete(fileObj.rel_path);
+}
 
+function _initPathsCleanSelectionFromData(data) {
+    pathsCleanState.selectedFiles.inbox.clear();
+    pathsCleanState.selectedFiles.output.clear();
+    pathsCleanState.awaitingUnverifiedConfirm = false;
+    _iterCleanUnits(data).forEach(u => {
+        if (u.locked) return;
+        const reqConfirm = Boolean(u.isShowMetadata && !u.preselected);
+        u.files.forEach(f => { if (f.preselected) _setCleanFileSelected(u.source, f, u.status, true, reqConfirm); });
+    });
+}
+
+function selectPathsCleanPreset(preset) {
+    if (!pathsCleanState.data) return;
+    pathsCleanState.selectedFiles.inbox.clear();
+    pathsCleanState.selectedFiles.output.clear();
+    pathsCleanState.awaitingUnverifiedConfirm = false;
+    _setPathsCleanInlineMessage("");
+    if (preset !== "none") {
+        _iterCleanUnits(pathsCleanState.data).forEach(u => {
+            if (u.locked) return;
+            const match = (preset === "synced" && ((u.status === "synced" && (!u.isShowMetadata || u.preselected)) || u.status === "synced_inbox_original"))
+                || (preset === "junk" && u.status === "junk");
+            if (match) u.files.forEach(f => _setCleanFileSelected(u.source, f, u.status, true, false));
+        });
+    }
+    renderPathsCleanTree();
+    updatePathsCleanSelectionUI();
+}
+
+function _getPathsCleanSelectionStats() {
+    let count = 0, totalBytes = 0, hasUnverified = false;
+    const inboxFiles = [], outputFiles = [];
+    [["inbox", inboxFiles], ["output", outputFiles]].forEach(([src, bucket]) => {
+        pathsCleanState.selectedFiles[src].forEach(e => {
+            count += 1;
+            totalBytes += e.size_bytes || 0;
+            if (!PATHS_CLEAN_SAFE_STATUSES.has(e.status) || e.requiresConfirm) hasUnverified = true;
+            bucket.push(e.rel_path);
+        });
+    });
+    return { count, totalBytes, hasUnverified, inboxFiles, outputFiles };
+}
+
+function updatePathsCleanSelectionUI() {
+    const hasPreview = Boolean(pathsCleanState.data);
+    const { count, totalBytes, hasUnverified } = hasPreview
+        ? _getPathsCleanSelectionStats()
+        : { count: 0, totalBytes: 0, hasUnverified: false };
+    const fileWord = count === 1 ? "Datei" : "Dateien";
+    const summaryEl = document.getElementById("paths-clean-selection-summary");
+    if (summaryEl) summaryEl.textContent = `${count} ${fileWord} ausgewählt (${formatBytes(totalBytes)})`;
+    if (!hasUnverified) pathsCleanState.awaitingUnverifiedConfirm = false;
+    document.getElementById("paths-clean-unverified-warning")?.classList.toggle("hidden", !hasUnverified);
+    document.getElementById("paths-clean-unverified-confirm")?.classList.toggle("hidden", !(hasUnverified && pathsCleanState.awaitingUnverifiedConfirm));
+    const execBtn = document.getElementById("btn-paths-clean-execute");
+    if (execBtn) {
+        execBtn.disabled = pathsCleanState.loading || pathsCleanState.executing || !hasPreview || count === 0;
+        execBtn.classList.toggle("btn-warning", hasPreview && count > 0 && hasUnverified);
+        execBtn.classList.toggle("btn-primary", !(hasPreview && count > 0 && hasUnverified));
+        execBtn.textContent = (!hasPreview || count === 0)
+            ? "Nichts ausgewählt"
+            : `${count} ${fileWord} (${formatBytes(totalBytes)}) in Quarantäne${hasUnverified ? " (ungeprüft)" : " verschieben"}`;
+    }
+}
+
+function _syncGroupCb(groupCb, childCbs) {
+    if (!groupCb) return;
+    const enabled = childCbs.filter(cb => !cb.disabled);
+    const checked = enabled.filter(cb => cb.checked).length;
+    groupCb.checked = enabled.length > 0 && checked === enabled.length;
+    groupCb.indeterminate = checked > 0 && checked < enabled.length;
+}
+
+function _buildCleanSummary(title, status, sizeBytes, cbClass, { category = "", note = "", disabled = false } = {}) {
+    const summary = _mkCleanEl("summary", cbClass === "mw-clean-season-cb" ? "mw-clean-season-summary" : "mw-clean-project-summary");
+    const chevron = _mkCleanEl("span", "mw-clean-chevron", "▸");
+    chevron.setAttribute("aria-hidden", "true");
+    const cb = _mkCleanEl("input", cbClass);
+    cb.type = "checkbox";
+    cb.disabled = Boolean(disabled);
+    cb.setAttribute("aria-label", `${title} auswählen`);
+    cb.addEventListener("click", (e) => e?.stopPropagation?.());
+
+    const titleWrap = _mkCleanEl("span", "mw-clean-project-title-wrap");
+    titleWrap.appendChild(_mkCleanEl("span", cbClass === "mw-clean-season-cb" ? "mw-clean-season-title" : "mw-clean-project-title", note ? `${title} (${note})` : title));
+    if (category) titleWrap.appendChild(_mkCleanEl("span", "mw-clean-cat-pill", category));
+
+    let [label, badgeCls] = PATHS_CLEAN_STATUS_META[status] || [String(status || "Unbekannt"), "neutral"];
+    if (status === "synced" && Array.isArray(pathsCleanState.data?.cloud_targets_active) && pathsCleanState.data.cloud_targets_active.length > 0) {
+        label = "Synchronisiert (NAS & Cloud)";
+    }
+    const meta = _mkCleanEl("span", "mw-clean-summary-meta");
+    meta.appendChild(_mkCleanEl("span", `status-badge ${badgeCls} mw-clean-status-badge`, label));
+    meta.appendChild(_mkCleanEl("span", "mw-clean-size", formatBytes(sizeBytes || 0)));
+
+    summary.appendChild(chevron);
+    summary.appendChild(cb);
+    summary.appendChild(titleWrap);
+    summary.appendChild(meta);
+    return { summary, cb };
+}
+
+function _buildCleanFileRow(source, fileObj, status, locked, onToggle, requiresConfirm = false) {
+    const row = _mkCleanEl("label", "mw-clean-file-row");
+    const left = _mkCleanEl("span", "mw-clean-file-left");
+    const cb = _mkCleanEl("input", "paths-clean-cb-item");
+    cb.type = "checkbox";
+    cb.disabled = Boolean(locked);
+    cb.checked = !locked && pathsCleanState.selectedFiles[source].has(fileObj.rel_path);
+    cb.setAttribute("data-source", source);
+    cb.setAttribute("data-file", fileObj.rel_path);
+    cb.setAttribute("data-status", status);
+    cb.addEventListener("change", () => {
+        _setCleanFileSelected(source, fileObj, status, cb.checked, requiresConfirm);
+        pathsCleanState.awaitingUnverifiedConfirm = false;
+        onToggle?.();
+        updatePathsCleanSelectionUI();
+    });
+    left.appendChild(cb);
+    left.appendChild(_mkCleanEl("span", "mw-clean-file-name", fileObj.display_name || fileObj.rel_path));
+    row.appendChild(left);
+    row.appendChild(_mkCleanEl("span", "mw-clean-size", formatBytes(fileObj.size_bytes || 0)));
+    return { row, cb };
+}
+
+function _renderCleanProjectNode(proj, source) {
+    const details = _mkCleanEl("details", "mw-clean-project");
+    details.setAttribute("data-project-id", proj.project_id || "");
+    details.setAttribute("data-status", proj.status || "");
+    const { summary, cb: projCb } = _buildCleanSummary(proj.title || proj.rel_path, proj.status, proj.size_bytes, "mw-clean-project-cb", { category: proj.category || "" });
+    details.appendChild(summary);
+
+    const body = _mkCleanEl("div", "mw-clean-project-body");
+    const allRefs = [];
+    const subSyncers = [];
+
+    const appendFilesBlock = (container, files, status, locked, syncFn, requiresConfirm = false) => {
+        const wrap = _mkCleanEl("div", "mw-clean-files-list");
+        const cbs = [];
+        (files || []).forEach(f => {
+            const { row, cb } = _buildCleanFileRow(source, f, status, locked, syncFn, requiresConfirm);
+            cbs.push(cb);
+            allRefs.push({ cb, file: f, status, locked: Boolean(locked), requiresConfirm: Boolean(requiresConfirm) });
+            wrap.appendChild(row);
+        });
+        container.appendChild(wrap);
+        return cbs;
+    };
+
+    if (source === "output" && proj.kind === "series") {
+        const subUnits = (proj.seasons || []).map(s => ({
+            title: s.title || s.rel_path, status: s.status, locked: s.locked, size: s.size_bytes, files: s.files || [],
+            note: s.episode_count > 0 ? `${s.episode_count} ${s.episode_count === 1 ? "Folge" : "Folgen"}` : "",
+            requiresConfirm: false,
+        }));
+        if (proj.show_metadata?.files?.length) {
+            subUnits.push({
+                title: "Serien-Hauptdateien", status: proj.show_metadata.status, locked: proj.show_metadata.locked,
+                size: proj.show_metadata.size_bytes, files: proj.show_metadata.files,
+                note: `${proj.show_metadata.files.length} Dateien`, requiresConfirm: !proj.show_metadata.preselected,
+            });
+        }
+        subUnits.forEach(u => {
+            const subDet = _mkCleanEl("details", "mw-clean-season");
+            subDet.setAttribute("data-status", u.status || "");
+            const { summary: subSum, cb: subCb } = _buildCleanSummary(u.title, u.status, u.size, "mw-clean-season-cb", { note: u.note, disabled: u.locked || u.files.length === 0 });
+            subDet.appendChild(subSum);
+            let subCbs = [];
+            const syncSub = () => { _syncGroupCb(subCb, subCbs); _syncGroupCb(projCb, allRefs.map(r => r.cb)); };
+            subCbs = appendFilesBlock(subDet, u.files, u.status, u.locked, syncSub, u.requiresConfirm);
+            subCb.addEventListener("change", () => {
+                subCbs.forEach((cb, i) => { if (!cb.disabled) { cb.checked = subCb.checked; _setCleanFileSelected(source, u.files[i], u.status, subCb.checked, u.requiresConfirm); } });
+                pathsCleanState.awaitingUnverifiedConfirm = false;
+                syncSub();
+                updatePathsCleanSelectionUI();
+            });
+            _syncGroupCb(subCb, subCbs);
+            subSyncers.push(syncSub);
+            body.appendChild(subDet);
+        });
+    } else {
+        appendFilesBlock(body, proj.files || [], proj.status, proj.locked, () => _syncGroupCb(projCb, allRefs.map(r => r.cb)), false);
+    }
+
+    projCb.disabled = allRefs.every(r => r.locked) || allRefs.length === 0;
+    _syncGroupCb(projCb, allRefs.map(r => r.cb));
+    projCb.addEventListener("change", () => {
+        allRefs.forEach(r => { if (!r.locked && !r.cb.disabled) { r.cb.checked = projCb.checked; _setCleanFileSelected(source, r.file, r.status, projCb.checked, r.requiresConfirm); } });
+        pathsCleanState.awaitingUnverifiedConfirm = false;
+        subSyncers.forEach(fn => fn());
+        _syncGroupCb(projCb, allRefs.map(r => r.cb));
+        updatePathsCleanSelectionUI();
+    });
+
+    details.appendChild(body);
+    return details;
+}
+
+function renderPathsCleanTree() {
+    const list = document.getElementById("paths-clean-list");
+    if (!list || !pathsCleanState.data) return;
+    _clearCleanEl(list);
+    const outProjs = (pathsCleanState.activeTab === "all" || pathsCleanState.activeTab === "output") ? (pathsCleanState.data.outbox_projects || []) : [];
+    const inProjs = (pathsCleanState.activeTab === "all" || pathsCleanState.activeTab === "inbox") ? (pathsCleanState.data.inbox_projects || []) : [];
+    if (outProjs.length === 0 && inProjs.length === 0) {
+        list.appendChild(_mkCleanEl("div", "mw-clean-empty-state", "Keine aufräumbaren Projekte in diesem Bereich gefunden."));
+        return;
+    }
+    [["Outbox (Medien Output)", outProjs, "output"], ["Inbox (Medien Input)", inProjs, "inbox"]].forEach(([title, projs, src]) => {
+        if (!projs.length) return;
+        const sec = _mkCleanEl("section", "mw-clean-section");
+        const hdr = _mkCleanEl("div", "mw-clean-section-header");
+        hdr.appendChild(_mkCleanEl("span", "", `${title} — ${projs.length} ${projs.length === 1 ? "Projekt" : "Projekte"}`));
+        hdr.appendChild(_mkCleanEl("span", "mw-clean-size", formatBytes(projs.reduce((s, p) => s + (Number(p.size_bytes) || 0), 0))));
+        sec.appendChild(hdr);
+        projs.forEach(p => sec.appendChild(_renderCleanProjectNode(p, src)));
+        list.appendChild(sec);
+    });
+}
+
+function _updatePathsCleanStatusBanner(data) {
+    const banner = document.getElementById("paths-clean-status-banner");
+    if (!banner) return;
+    const clouds = Array.isArray(data?.cloud_targets_active) ? data.cloud_targets_active : [];
+    banner.classList.remove("is-warning", "is-info");
+    if (data?.nas_state && data.nas_state !== "connected") {
+        banner.textContent = `NAS nicht verbunden${data.nas_message ? ` (${data.nas_message})` : ""} — automatische Vorauswahl für Outbox-Projekte ist pausiert.`;
+        banner.classList.remove("hidden");
+        banner.classList.add("is-warning");
+    } else if (clouds.length > 0) {
+        banner.textContent = `Cloud-Ziel aktiv (${clouds.join(", ")}) — Vorauswahl erfolgt erst nach bestätigtem NAS- und Cloud-Transfer.`;
+        banner.classList.remove("hidden");
+        banner.classList.add("is-info");
+    } else {
+        banner.textContent = "";
+        banner.classList.add("hidden");
+    }
+}
+
+async function runPathsCleanScan({ preserveMessage = false } = {}) {
+    const list = document.getElementById("paths-clean-list");
+    pathsCleanState.loading = true;
+    pathsCleanState.data = null;
+    pathsCleanState.selectedFiles.inbox.clear();
+    pathsCleanState.selectedFiles.output.clear();
+    pathsCleanState.awaitingUnverifiedConfirm = false;
+    if (!preserveMessage) _setPathsCleanInlineMessage("");
+    updatePathsCleanSelectionUI();
+    if (list) { _clearCleanEl(list); list.appendChild(_mkCleanEl("div", "mw-clean-loading-state", "Prüfe Inbox, Outbox und NAS-Bestand…")); }
+    try {
+        const response = await fetch("/api/paths/preview_clean", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inbox: true, output: true }) });
+        const data = await response.json();
+        if (!response.ok || data.error) throw new Error(data.error || "Fehler beim Scannen der Medienpfade.");
+        pathsCleanState.data = data;
+        _initPathsCleanSelectionFromData(data);
+        _updatePathsCleanStatusBanner(data);
+        renderPathsCleanTree();
+    } catch (e) {
+        pathsCleanState.data = null;
+        pathsCleanState.selectedFiles.inbox.clear();
+        pathsCleanState.selectedFiles.output.clear();
+        pathsCleanState.awaitingUnverifiedConfirm = false;
+        _updatePathsCleanStatusBanner(null);
+        if (list) { _clearCleanEl(list); list.appendChild(_mkCleanEl("div", "mw-clean-empty-state", "Scan konnte nicht abgeschlossen werden.")); }
+        _setPathsCleanInlineMessage(`Fehler beim Scannen: ${e.message}`, "error");
+    } finally {
+        pathsCleanState.loading = false;
+        updatePathsCleanSelectionUI();
+    }
+}
+
+async function executePathsClean({ confirmedUnverified = false } = {}) {
+    if (!pathsCleanState.data || pathsCleanState.loading || pathsCleanState.executing) {
+        _setPathsCleanInlineMessage("Keine gültige Vorschau geladen. Bitte zuerst neu prüfen.", "info");
+        updatePathsCleanSelectionUI();
+        return;
+    }
+    const { count, hasUnverified, inboxFiles, outputFiles } = _getPathsCleanSelectionStats();
+    if (count === 0) { _setPathsCleanInlineMessage("Bitte wähle mindestens eine Datei aus.", "info"); return; }
+    if (hasUnverified && !confirmedUnverified) {
+        pathsCleanState.awaitingUnverifiedConfirm = true;
+        updatePathsCleanSelectionUI();
+        document.getElementById("btn-paths-clean-confirm-unverified")?.focus?.();
+        return;
+    }
+    pathsCleanState.executing = true;
+    pathsCleanState.awaitingUnverifiedConfirm = false;
+    _setPathsCleanInlineMessage("Verschiebe ausgewählte Dateien in die Quarantäne…", "info");
+    updatePathsCleanSelectionUI();
+    if (typeof appendConsoleLog === "function") appendConsoleLog("[System]: Quarantäne-Vorgang gestartet...");
     try {
         const response = await fetch("/api/paths/clean", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                inbox_files: inboxFiles,
-                output_files: outputFiles
-            })
+            body: JSON.stringify({ inbox_files: inboxFiles, output_files: outputFiles, require_synced: !hasUnverified }),
         });
-
         const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.error || "Fehler bei der Übertragung an den Server.");
+        if (!response.ok || data.error || data.status !== "ok") throw new Error(data.error || "Fehler bei der Übertragung an den Server.");
+        const fc = (data.deleted_files || []).length, dc = (data.deleted_dirs || []).length;
+        if (typeof appendConsoleLog === "function") appendConsoleLog(`[System]: Quarantäne abgeschlossen (${fc} Dateien, ${dc} Ordner).`);
+        _setPathsCleanInlineMessage(`${fc} Dateien${dc > 0 ? ` und ${dc} leere Ordner` : ""} wurden in die Quarantäne verschoben.`, "success");
+        if (typeof loadStatus === "function") loadStatus();
+        if (typeof refreshCleanupSuggestion === "function") {
+            await refreshCleanupSuggestion({ force: true });
         }
-
-        if (data.status === "ok") {
-            const filesDeletedCount = (data.deleted_files || []).length;
-            const dirsDeletedCount = (data.deleted_dirs || []).length;
-            appendConsoleLog(`[System]: Quarantäne-Vorgang erfolgreich abgeschlossen!`);
-            appendConsoleLog(`[System]: -> ${filesDeletedCount} Dateien in Quarantäne verschoben.`);
-            if (dirsDeletedCount > 0) {
-                appendConsoleLog(`[System]: -> ${dirsDeletedCount} leere Ordner in Quarantäne verschoben.`);
-            }
-            alert(`Quarantäne-Vorgang erfolgreich abgeschlossen!\n\n${filesDeletedCount} Dateien und ${dirsDeletedCount} Ordner wurden in Quarantäne verschoben.`);
-            loadStatus();
-        } else {
-            appendConsoleLog(`[System]: ❌ Fehler beim Verschieben in Quarantäne: ${data.error || 'Unbekannter Fehler'}`);
-            alert(`Fehler beim Verschieben in Quarantäne: ${data.error}`);
-        }
+        pathsCleanState.executing = false;
+        await runPathsCleanScan({ preserveMessage: true });
     } catch (e) {
-        appendConsoleLog(`[System]: ❌ Fehler beim Verschieben in Quarantäne: ${e.message}`);
-        alert("Fehler beim Verschieben in Quarantäne: " + e.message);
+        if (typeof appendConsoleLog === "function") appendConsoleLog(`[System]: ❌ Fehler beim Verschieben in Quarantäne: ${e.message}`);
+        _setPathsCleanInlineMessage(`Fehler beim Verschieben in Quarantäne: ${e.message}`, "error");
+    } finally {
+        pathsCleanState.executing = false;
+        updatePathsCleanSelectionUI();
+    }
+}
+
+const CLEANUP_SUGGEST_SNOOZE_KEY = "mw-cleanup-suggest-snooze-until";
+const CLEANUP_SUGGEST_SNOOZE_MS = 24 * 60 * 60 * 1000;
+let cleanupSuggestFetchSeq = 0;
+
+function _isCleanupSuggestionSnoozed() {
+    try {
+        if (typeof localStorage === "undefined" || !localStorage) return false;
+        const until = Number(localStorage.getItem(CLEANUP_SUGGEST_SNOOZE_KEY));
+        return Number.isFinite(until) && until > Date.now();
+    } catch (_) {
+        return false;
+    }
+}
+
+function _snoozeCleanupSuggestion() {
+    try {
+        if (typeof localStorage !== "undefined" && localStorage) {
+            localStorage.setItem(CLEANUP_SUGGEST_SNOOZE_KEY, String(Date.now() + CLEANUP_SUGGEST_SNOOZE_MS));
+        }
+    } catch (_) {}
+}
+
+function _clearCleanupSuggestionSnooze() {
+    try {
+        if (typeof localStorage !== "undefined" && localStorage) {
+            localStorage.removeItem(CLEANUP_SUGGEST_SNOOZE_KEY);
+        }
+    } catch (_) {}
+}
+
+function renderCleanupSuggestionBanner(data) {
+    const banner = document.getElementById("cleanup-suggestion-banner");
+    if (!banner) return;
+    const count = Number(data?.project_count) || 0;
+    const bytes = Number(data?.reclaimable_bytes) || 0;
+    if (!data || data.suggest !== true || count < 1 || _isCleanupSuggestionSnoozed()) {
+        _clearCleanEl(banner);
+        if (banner.style) banner.style.display = "none";
+        return;
+    }
+
+    _clearCleanEl(banner);
+    const row = _mkCleanEl("div", "cleanup-suggestion-row");
+    const projLabel = count === 1 ? "1 Projekt" : `${count} Projekte`;
+    const sizeStr = typeof formatBytes === "function" ? formatBytes(bytes) : `${bytes} B`;
+    const textEl = _mkCleanEl("span", "cleanup-suggestion-text", `${projLabel} (${sizeStr}) bereits synchronisiert oder Junk — lokal aufräumbar.`);
+
+    const actions = _mkCleanEl("div", "cleanup-suggestion-actions");
+    const openBtn = _mkCleanEl("button", "btn btn-primary btn-xs", "Prüfen & aufräumen");
+    openBtn.setAttribute?.("type", "button");
+    openBtn.id = "btn-cleanup-suggest-open";
+    openBtn.addEventListener("click", () => {
+        if (typeof openPathsCleanModal === "function") openPathsCleanModal(true, true);
+    });
+
+    const snoozeBtn = _mkCleanEl("button", "btn btn-secondary btn-xs", "Für heute ausblenden");
+    snoozeBtn.setAttribute?.("type", "button");
+    snoozeBtn.id = "btn-cleanup-suggest-snooze";
+    snoozeBtn.addEventListener("click", () => {
+        _snoozeCleanupSuggestion();
+        _clearCleanEl(banner);
+        if (banner.style) banner.style.display = "none";
+    });
+
+    actions.appendChild(openBtn);
+    actions.appendChild(snoozeBtn);
+    row.appendChild(textEl);
+    row.appendChild(actions);
+    banner.appendChild(row);
+    if (banner.style) banner.style.display = "flex";
+}
+
+async function refreshCleanupSuggestion({ force = false, clearSnooze = false } = {}) {
+    if (clearSnooze) {
+        _clearCleanupSuggestionSnooze();
+    }
+    const mySeq = ++cleanupSuggestFetchSeq;
+    if (!force && _isCleanupSuggestionSnoozed()) {
+        renderCleanupSuggestionBanner(null);
+        return null;
+    }
+    try {
+        const url = force ? "/api/cleanup/suggest?force=1" : "/api/cleanup/suggest";
+        const response = await fetch(url);
+        if (!response || !response.ok) {
+            const statusCode = response ? response.status : "unbekannt";
+            console.warn(`Cleanup-Vorschlag konnte nicht geladen werden (HTTP ${statusCode}).`);
+            if (mySeq === cleanupSuggestFetchSeq) {
+                renderCleanupSuggestionBanner(null);
+            }
+            return null;
+        }
+        const data = await response.json();
+        if (mySeq !== cleanupSuggestFetchSeq) return null;
+        renderCleanupSuggestionBanner(data);
+        return data;
+    } catch (e) {
+        console.warn("Cleanup-Vorschlag konnte nicht geladen werden:", e);
+        if (mySeq === cleanupSuggestFetchSeq) {
+            renderCleanupSuggestionBanner(null);
+        }
+        return null;
     }
 }
 
@@ -6374,27 +6660,33 @@ function initEventListeners() {
     document.getElementById("tool-btn-clean")?.addEventListener("click", () => {
         openToolRunnerModal("tool_clean", "Ordner bereinigen", "Entfernt leere Ordner und unerwünschte Junk-Dateien (z.B. txt, url, exe, ds_store, nfo, jpg, png).");
     });
-    document.getElementById("tool-btn-paths-clean")?.addEventListener("click", openPathsCleanModal);
+    document.getElementById("tool-btn-paths-clean")?.addEventListener("click", () => openPathsCleanModal(true, true));
 
-    // Modal-Steuerung für Medienpfade bereinigen
-    document.getElementById("btn-paths-clean-close").addEventListener("click", closePathsCleanModal);
-    document.getElementById("btn-paths-clean-select-cancel").addEventListener("click", closePathsCleanModal);
-    document.getElementById("btn-paths-clean-preview-cancel").addEventListener("click", closePathsCleanModal);
-    document.getElementById("btn-paths-clean-back").addEventListener("click", backToPathsCleanSelect);
-    document.getElementById("btn-paths-clean-scan").addEventListener("click", runPathsCleanScan);
-    document.getElementById("btn-paths-clean-execute").addEventListener("click", executePathsClean);
+    // Dialog-Steuerung für Medienpfade bereinigen (ROADMAP #107)
+    document.getElementById("btn-paths-clean-close")?.addEventListener("click", closePathsCleanModal);
+    document.getElementById("btn-paths-clean-cancel")?.addEventListener("click", closePathsCleanModal);
+    document.getElementById("btn-paths-clean-rescan")?.addEventListener("click", () => runPathsCleanScan());
+    document.getElementById("btn-paths-clean-execute")?.addEventListener("click", () => executePathsClean({ confirmedUnverified: false }));
+    document.getElementById("btn-paths-clean-confirm-unverified")?.addEventListener("click", () => executePathsClean({ confirmedUnverified: true }));
+    document.getElementById("btn-paths-clean-cancel-unverified")?.addEventListener("click", () => {
+        pathsCleanState.awaitingUnverifiedConfirm = false;
+        updatePathsCleanSelectionUI();
+    });
+
+    // Quell-Tabs
+    document.getElementById("paths-clean-tab-all")?.addEventListener("click", () => setPathsCleanTab("all"));
+    document.getElementById("paths-clean-tab-outbox")?.addEventListener("click", () => setPathsCleanTab("output"));
+    document.getElementById("paths-clean-tab-inbox")?.addEventListener("click", () => setPathsCleanTab("inbox"));
 
     // Schnellauswahl
-    document.getElementById("btn-paths-clean-select-all").addEventListener("click", () => {
-        document.querySelectorAll(".paths-clean-cb-item").forEach(cb => cb.checked = true);
-    });
-    document.getElementById("btn-paths-clean-select-none").addEventListener("click", () => {
-        document.querySelectorAll(".paths-clean-cb-item").forEach(cb => cb.checked = false);
-    });
-    document.getElementById("btn-paths-clean-select-junk").addEventListener("click", () => {
-        document.querySelectorAll(".paths-clean-cb-item").forEach(cb => {
-            cb.checked = cb.dataset.junk === "true";
-        });
+    document.getElementById("btn-paths-clean-select-synced")?.addEventListener("click", () => selectPathsCleanPreset("synced"));
+    document.getElementById("btn-paths-clean-select-junk")?.addEventListener("click", () => selectPathsCleanPreset("junk"));
+    document.getElementById("btn-paths-clean-select-none")?.addEventListener("click", () => selectPathsCleanPreset("none"));
+
+    document.getElementById("paths-clean-dialog")?.addEventListener("click", (e) => {
+        if (e && e.target === e.currentTarget) {
+            closePathsCleanModal();
+        }
     });
 
     document.getElementById("tool-btn-convert")?.addEventListener("click", () => {
@@ -9717,7 +10009,7 @@ function renderQueue(jobs) {
     const hasActive = currentQueueJobs.some(j => j && isQueueJobActive(j.status));
     const justFinishedQueue = prevQueueHadActiveJobs === true && hasActive === false;
     prevQueueHadActiveJobs = hasActive;
-    if (justFinishedQueue && !queueCompletionRefreshInFlight && (typeof loadDashboard === "function" || typeof loadHomeLibrarySummary === "function")) {
+    if (justFinishedQueue && !queueCompletionRefreshInFlight && (typeof loadDashboard === "function" || typeof loadHomeLibrarySummary === "function" || typeof refreshCleanupSuggestion === "function")) {
         queueCompletionRefreshInFlight = true;
         const refreshTasks = [];
         if (typeof loadDashboard === "function") {
@@ -9725,6 +10017,9 @@ function renderQueue(jobs) {
         }
         if (typeof loadHomeLibrarySummary === "function") {
             refreshTasks.push(Promise.resolve().then(() => loadHomeLibrarySummary()).catch(() => {}));
+        }
+        if (typeof refreshCleanupSuggestion === "function") {
+            refreshTasks.push(Promise.resolve().then(() => refreshCleanupSuggestion({ force: true })).catch(() => {}));
         }
         Promise.all(refreshTasks)
             .finally(() => {
@@ -10818,7 +11113,12 @@ function initSmartInboxRefreshControls() {
     const refreshBtn = document.getElementById("btn-inbox-refresh");
     if (refreshBtn && refreshBtn.dataset && refreshBtn.dataset.initialized !== "true") {
         refreshBtn.dataset.initialized = "true";
-        refreshBtn.addEventListener?.("click", () => refreshSmartInbox({ force: true }));
+        refreshBtn.addEventListener?.("click", () => {
+            refreshSmartInbox({ force: true });
+            if (typeof refreshCleanupSuggestion === "function") {
+                refreshCleanupSuggestion({ force: true, clearSnooze: true });
+            }
+        });
     }
     const cleanTriggerBtn = document.getElementById("btn-paths-clean-trigger");
     if (cleanTriggerBtn && cleanTriggerBtn.dataset && cleanTriggerBtn.dataset.initialized !== "true") {
@@ -13094,6 +13394,9 @@ if (typeof globalThis !== 'undefined') {
     globalThis.updateHomepageData = updateHomepageData;
     globalThis.loadDashboard = loadDashboard;
     globalThis.loadHomeLibrarySummary = loadHomeLibrarySummary;
+    globalThis.refreshCleanupSuggestion = refreshCleanupSuggestion;
+    globalThis.renderCleanupSuggestionBanner = renderCleanupSuggestionBanner;
+    globalThis.openPathsCleanModal = openPathsCleanModal;
     globalThis.formatLibraryFreshness = formatLibraryFreshness;
     globalThis.loadStatus = loadStatus;
     globalThis.refreshSmartInbox = refreshSmartInbox;

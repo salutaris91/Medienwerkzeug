@@ -246,8 +246,15 @@ test('E1-AK3(c): error state with retry button on HTTP 500 / network error and s
     env.fetchCalls.length = 0;
     env.refreshBtn.click();
     await new Promise((r) => setImmediate(r));
-    assert.deepEqual(env.fetchCalls.map((c) => c.url), [
-        '/api/inbox/analyze?phase=structure&force=1',
-        '/api/inbox/analyze?phase=full&force=1',
-    ]);
+    assert.deepEqual(
+        env.fetchCalls.map((c) => c.url).filter((u) => u.startsWith('/api/inbox/analyze')),
+        [
+            '/api/inbox/analyze?phase=structure&force=1',
+            '/api/inbox/analyze?phase=full&force=1',
+        ],
+    );
+    assert.ok(
+        env.fetchCalls.some((c) => c.url === '/api/cleanup/suggest?force=1'),
+        'Clicking #btn-inbox-refresh must also refresh /api/cleanup/suggest?force=1',
+    );
 });

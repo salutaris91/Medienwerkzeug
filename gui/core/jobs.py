@@ -1055,6 +1055,194 @@ def get_claimed_inbox_top_folders(exclude_job_id=None) -> set[str]:
             return _collect_claimed_inbox_top_folders_locked(exclude_job_id=exclude_job_id)
 
 
+def _snapshot_jobs_for_claims(statuses=ACTIVE_JOB_STATUSES, exclude_job_id=None, include_queue=True) -> list:
+    """Snapshots jobs matching statuses under queue/job locks with zero disk I/O or settings reads."""
+    from gui.core.helpers import job_queue
+
+    status_set = set(statuses)
+    exclude_id = str(exclude_job_id).strip() if exclude_job_id else None
+    snapshots, seen_ids = [], set()
+
+    def _capture(item, fallback_id="", default_status=None):
+        if not isinstance(item, dict):
+            return
+        eff_id = str(item.get("id") or item.get("task_id") or fallback_id)
+        if eff_id and eff_id in seen_ids:
+            return
+        if eff_id:
+            seen_ids.add(eff_id)
+        if exclude_id and eff_id == exclude_id:
+            return
+        st = item.get("status", default_status)
+        if st not in status_set:
+            return
+        params = copy.deepcopy(item.get("params")) if isinstance(item.get("params"), dict) else {}
+        manifest = copy.deepcopy(item.get("manifest")) if isinstance(item.get("manifest"), dict) else {}
+        snapshots.append((eff_id, st, item.get("type") or "", params, manifest))
+
+    with job_queue.mutex:
+        with active_jobs_lock:
+            for j_id, job in active_jobs.items():
+                _capture(job, fallback_id=str(j_id))
+            if include_queue:
+                for q_item in job_queue.queue:
+                    _capture(q_item, default_status="queued")
+    return snapshots
+
+
+def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, settings=None) -> dict:
+    """Computes inbox/outbox cleanup claim scopes outside queue/job locks."""
+    import re
+    from gui.core.helpers import get_category_media_type, is_season_folder_name, normalize_series_name, sanitize_filename
+    from gui.core.utils import clean_show_name, load_settings
+
+    settings = settings if settings is not None else (load_settings() or {})
+    inbox_real = os.path.realpath(inbox_dir) if inbox_dir else ""
+    outbox_real = os.path.realpath(outbox_dir) if outbox_dir else ""
+    nas_root = settings.get("nas_root", "") or ""
+    nas_root_real = os.path.realpath(nas_root) if nas_root else ""
+
+    inbox_lock_all, outbox_lock_all = False, False
+    inbox_top_lower: set[str] = set()
+    outbox_prefixes_lower: set[str] = set()
+    claimed_series_norm: set[str] = set()
+
+    def _rel_under(raw_path: str, base_real: str):
+        if not raw_path or not base_real:
+            return None
+        try:
+            cand = os.path.realpath(raw_path)
+            if os.path.commonpath([cand, base_real]) != base_real:
+                return None
+            return "" if cand == base_real else os.path.relpath(cand, base_real).replace("\\", "/").strip("/")
+        except (ValueError, OSError):
+            return None
+
+    def _add_outbox(rel_posix: str, with_series_root: bool = False):
+        nonlocal outbox_lock_all
+        if rel_posix == "":
+            outbox_lock_all = True
+            return
+        norm = (rel_posix or "").strip("/")
+        if not norm:
+            return
+        outbox_prefixes_lower.add(norm.lower())
+        if with_series_root:
+            segs = [s for s in norm.split("/") if s and s not in (".", "..")]
+            for idx, seg in enumerate(segs):
+                if is_season_folder_name(seg) and idx >= 1:
+                    outbox_prefixes_lower.add("/".join(segs[:idx]).lower())
+                    norm_show = normalize_series_name(segs[idx - 1])
+                    if norm_show:
+                        claimed_series_norm.add(norm_show)
+                    break
+
+    def _claim_path_token(raw_val: str):
+        nonlocal inbox_lock_all
+        if not isinstance(raw_val, str) or not raw_val.strip():
+            return
+        val = raw_val.strip()
+        if val == "__inbox_recursive__":
+            inbox_lock_all = True
+        elif os.path.isabs(val):
+            rel_in = _rel_under(val, inbox_real)
+            if rel_in == "":
+                inbox_lock_all = True
+            elif rel_in:
+                inbox_top_lower.add(rel_in.split("/")[0].lower())
+            rel_out = _rel_under(val, outbox_real)
+            if rel_out is not None:
+                _add_outbox(rel_out)
+        else:
+            parts = [p for p in os.path.normpath(val).replace("\\", "/").strip("/").split("/") if p and p not in (".", "..")]
+            if parts:
+                inbox_top_lower.add(parts[0].lower())
+
+    movie_subs, series_subs = {"Filme", "Dokus"}, {"Serien", "Doku-Serien", "Anime"}
+    for cat in settings.get("sync_categories", []) or []:
+        sub = (cat.get("nas_sub") or "").replace("\\", "/").strip("/") if isinstance(cat, dict) else ""
+        if sub:
+            (series_subs if get_category_media_type(cat) == "series" else movie_subs).add(sub)
+
+    def _dest_sub(dest_val):
+        if not isinstance(dest_val, str) or not dest_val.strip():
+            return None
+        raw = dest_val.strip()
+        if nas_root and raw.startswith(nas_root):
+            return raw[len(nas_root):].replace("\\", "/").strip("/") or None
+        if nas_root_real and os.path.isabs(raw):
+            return _rel_under(raw, nas_root_real) or None
+        return (raw.replace("\\", "/").strip("/") if not os.path.isabs(raw) else os.path.basename(raw.rstrip("/\\"))) or None
+
+    for _jid, _st, _jt, params, manifest in snapshots:
+        _claim_path_token(params.get("project_name"))
+        if isinstance(params.get("files"), (list, tuple, set)):
+            for entry in params["files"]:
+                _claim_path_token(entry)
+
+        if isinstance(manifest, dict):
+            for entry in manifest.values():
+                if not isinstance(entry, dict):
+                    continue
+                for key, is_series in (("dest_movie_dir_outbox", False), ("dest_dir_outbox", True), ("dest_show_dir_outbox", True)):
+                    m_path = entry.get(key)
+                    if isinstance(m_path, str) and m_path.strip():
+                        rel_out = _rel_under(m_path.strip(), outbox_real)
+                        if rel_out is not None:
+                            _add_outbox(rel_out, with_series_root=is_series)
+
+        extra_sub = _dest_sub(params.get("destination"))
+        raw_movie = params.get("movie_name")
+        if isinstance(raw_movie, str) and raw_movie.strip():
+            base = re.sub(r"\s*\((?:Freie )?Mediathek.*?\)", "", raw_movie).strip()
+            variants = {sanitize_filename(base)} if base else set()
+            movie_ov = (params.get("nfo_overrides") or {}).get("movie") if isinstance(params.get("nfo_overrides"), dict) else None
+            year_str = str(movie_ov.get("year")).strip() if isinstance(movie_ov, dict) and movie_ov.get("year") else ""
+            if year_str.isdigit() and len(year_str) == 4 and base:
+                base_without_year = re.sub(r"\s*\(\d{4}\)$", "", base).strip()
+                variants.add(sanitize_filename(f"{base_without_year} ({year_str})"))
+            for var in variants:
+                for sub in (movie_subs | ({extra_sub} if extra_sub else set())):
+                    if var:
+                        _add_outbox(f"{sub}/{var}")
+
+        show_names = [params[k].strip() for k in ("nas_show_folder", "show_name") if isinstance(params.get(k), str) and params[k].strip()]
+        if show_names:
+            subs = series_subs | ({extra_sub} if extra_sub else set())
+            for raw_show in show_names:
+                norm_s = normalize_series_name(raw_show)
+                if norm_s:
+                    claimed_series_norm.add(norm_s)
+                for var in {sanitize_filename(clean_show_name(raw_show)), sanitize_filename(raw_show)}:
+                    for sub in subs:
+                        if var:
+                            _add_outbox(f"{sub}/{var}")
+
+    return {
+        "inbox_lock_all": inbox_lock_all,
+        "inbox_top_names_lower": inbox_top_lower,
+        "outbox_lock_all": outbox_lock_all,
+        "outbox_rel_prefixes_lower": outbox_prefixes_lower,
+        "claimed_series_norm_names": claimed_series_norm,
+    }
+
+
+def get_claimed_cleanup_scopes(inbox_dir: str, outbox_dir: str, settings: dict | None = None, exclude_job_id=None) -> dict:
+    """Returns inbox/outbox cleanup scopes claimed by active jobs (no I/O under queue locks)."""
+    return _compute_cleanup_scopes_from_snapshots(
+        _snapshot_jobs_for_claims(ACTIVE_JOB_STATUSES, exclude_job_id=exclude_job_id, include_queue=True),
+        inbox_dir, outbox_dir, settings=settings,
+    )
+
+
+def get_failed_cleanup_scopes(inbox_dir: str, outbox_dir: str, settings: dict | None = None) -> dict:
+    """Returns outbox/inbox scopes referenced by jobs currently in status 'error' in active_jobs."""
+    return _compute_cleanup_scopes_from_snapshots(
+        _snapshot_jobs_for_claims(("error",), include_queue=False),
+        inbox_dir, outbox_dir, settings=settings,
+    )
+
+
 def run_quarantine_if_unclaimed_and_active(task_id, top_folder, quarantine_fn):
     """
     Atomically verifies that task_id is neither cancelled/paused/errored nor is

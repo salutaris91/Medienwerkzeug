@@ -127,6 +127,11 @@ def handle_api_settings():
             if "inbox_dir" in params and params.get("inbox_dir") != old_inbox_dir:
                 from gui.api.project_api import invalidate_inbox_cache
                 invalidate_inbox_cache(clear_codec_cache=True)
+            try:
+                from gui.core.cleanup import invalidate_cleanup_suggest_cache
+                invalidate_cleanup_suggest_cache()
+            except Exception as exc:
+                log_message(f"⚠️ Cleanup-Vorschlags-Cache konnte nach Einstellungsänderung nicht invalidiert werden: {exc}")
             return jsonify({"status": "success", "fields": field_feedback})
         else:
             return jsonify({"error": "Failed to save settings"}), 500
