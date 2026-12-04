@@ -978,7 +978,14 @@ def process_worker(params):
     from gui.core.jobs import bind_job_context
     explicit_tid = params.get("task_id") if isinstance(params, dict) else None
     with bind_job_context(explicit_tid):
-        return _process_worker_body(params)
+        try:
+            return _process_worker_body(params)
+        finally:
+            try:
+                from gui.core.similar_titles import invalidate_similar_titles_cache
+                invalidate_similar_titles_cache()
+            except Exception as exc:
+                log_message(f"⚠️ Ähnliche-Titel-Cache konnte nach process_worker nicht invalidiert werden: {exc}")
 
 
 def _process_worker_body(params):
@@ -3850,6 +3857,11 @@ def job_queue_worker():
                     invalidate_inbox_cache()
                 except Exception as e:
                     log_message(f"⚠️ Inbox-Cache konnte nach Job-Abschluss ({task_id}) nicht invalidiert werden: {e}")
+                try:
+                    from gui.core.similar_titles import invalidate_similar_titles_cache
+                    invalidate_similar_titles_cache()
+                except Exception as e:
+                    log_message(f"⚠️ Ähnliche-Titel-Cache konnte nach Job-Abschluss ({task_id}) nicht invalidiert werden: {e}")
                 job_queue.task_done()
 
 _rclone_about_cache = {}

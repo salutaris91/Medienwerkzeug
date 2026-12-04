@@ -349,25 +349,29 @@ globalThis.__getCodecState = () => ({
 }
 
 // ============================================================================
-// AK5: HTML default & synchronous cache-busting ?v=137
+// AK5: HTML default & synchronous cache-busting >= ?v=137
 // ============================================================================
-test('AK5: #movie-option-convert has checked attribute and ?v=137 is synchronous across index.html, app.js and film_wizard.js', () => {
+test('AK5: #movie-option-convert has checked attribute and cache-busting >= ?v=137 is synchronous across index.html, app.js and film_wizard.js', () => {
     const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
     const appJs = fs.readFileSync(appJsPath, 'utf8');
     const filmWizardJs = fs.readFileSync(filmWizardJsPath, 'utf8');
 
     assert.match(indexHtml, /<input[^>]+id="movie-option-convert"[^>]*\bchecked\b/);
-    assert.match(indexHtml, /href="style\.css\?v=137"/);
-    assert.match(indexHtml, /src="app\.js\?v=137"/);
+    const verMatch = indexHtml.match(/src="app\.js\?v=(\d+)"/);
+    assert.ok(verMatch && Number(verMatch[1]) >= 137, 'index.html must reference app.js?v=<N> with N >= 137');
+    const ver = verMatch[1];
+
+    assert.match(indexHtml, new RegExp(`href="style\\.css\\?v=${ver}"`));
+    assert.match(indexHtml, new RegExp(`src="app\\.js\\?v=${ver}"`));
     assert.match(indexHtml, /href="utilities\.css\?v=1"/);
 
     const appImports = [...appJs.matchAll(/from\s+['"](\.\/js\/[^'"]+)['"]/g)].map((m) => m[1]);
     assert.equal(appImports.length, 12);
-    for (const imp of appImports) assert.ok(imp.endsWith('?v=137'), `app.js import ${imp} must end with ?v=137`);
+    for (const imp of appImports) assert.ok(imp.endsWith(`?v=${ver}`), `app.js import ${imp} must end with ?v=${ver}`);
 
     const wizardImports = [...filmWizardJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
     assert.equal(wizardImports.length, 3);
-    for (const imp of wizardImports) assert.ok(imp.endsWith('?v=137'), `film_wizard.js import ${imp} must end with ?v=137`);
+    for (const imp of wizardImports) assert.ok(imp.endsWith(`?v=${ver}`), `film_wizard.js import ${imp} must end with ?v=${ver}`);
 });
 
 // ============================================================================

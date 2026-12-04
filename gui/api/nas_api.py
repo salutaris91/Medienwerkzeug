@@ -16,6 +16,14 @@ nas_api = Blueprint('nas_api', __name__)
 from gui.workers.processor import SYSTEM_STATUS
 
 
+def _invalidate_similar_titles_cache_safe(action_label: str) -> None:
+    try:
+        from gui.core.similar_titles import invalidate_similar_titles_cache
+        invalidate_similar_titles_cache()
+    except Exception as exc:
+        log_message(f"⚠️ Ähnliche-Titel-Cache konnte nach {action_label} nicht invalidiert werden: {exc}")
+
+
 
 @nas_api.route('/check-nas-duplicate', methods=['GET', 'POST'])
 def handle_api_check_nas_duplicate():
@@ -550,6 +558,7 @@ def handle_api_resolve_duplicate():
                     except Exception as e:
                         log_message(f"⚠️ Zugehörige Datei konnte nicht in Quarantäne verschoben werden: {art_file} ({e})")
 
+            _invalidate_similar_titles_cache_safe("Dubletten-Upgrade")
             return jsonify({"status": "success", "message": "Existierende Datei in Quarantäne verschoben. Bereit für Upgrade."})
         except trash.TrashError as e:
             return jsonify({"error": str(e)}), 500
@@ -654,6 +663,8 @@ def handle_api_nas_resolve_duplicate_global():
         return jsonify({"ok": False, "message": "Kein Pfad angegeben."}), 400
     try:
         ok, message = duplicates.resolve_duplicate(file_path)
+        if ok:
+            _invalidate_similar_titles_cache_safe("Globaler Duplikat-Auflösung")
         status = 200 if ok else 400
         return jsonify({"ok": ok, "message": message}), status
     except Exception as e:
@@ -906,6 +917,7 @@ def handle_api_health_fix():
             # Cache des entsprechenden Serienroots oder Filmordners invalidieren
             from gui.core.health_cache import HealthCacheManager
             HealthCacheManager().invalidate_entry(cache_root)
+            _invalidate_similar_titles_cache_safe("Health-Fix set_fsk")
 
             log_message(f"🔧 [Health-Fix] FSK aktualisiert auf {fsk_str} in {os.path.basename(nfo_path)}")
             return jsonify({"ok": True, "message": f"FSK aktualisiert auf {fsk_str}."})
@@ -932,6 +944,7 @@ def handle_api_health_fix():
                     log_message(f"⚠️ [Health-Fix] Konnte leeren Ordner {inner} nicht in Quarantäne verschieben: {e}")
             log_message(f"🔧 [Health-Fix] Verschachtelung aufgelöst: {path}")
             health.remove_issue(path, "nested_duplicate")
+            _invalidate_similar_titles_cache_safe("Health-Fix flatten")
             return jsonify({"ok": True, "message": "Verschachtelung aufgelöst."})
 
         if action == "rename_folder":
@@ -944,6 +957,7 @@ def handle_api_health_fix():
             os.rename(path, dst)
             log_message(f"🔧 [Health-Fix] Ordner umbenannt: {os.path.basename(path)} → {new_name}")
             health.remove_issue(path)
+            _invalidate_similar_titles_cache_safe("Health-Fix rename_folder")
             return jsonify({"ok": True, "message": f"Ordner umbenannt zu '{new_name}'."})
 
         # Hilfsfunktion: Videodatei + Begleitdateien finden
@@ -988,6 +1002,7 @@ def handle_api_health_fix():
                 return jsonify({"ok": False, "message": err}), 409
             log_message(f"🔧 [Health-Fix] Dateien umbenannt in {path}: {', '.join(renamed)}")
             health.remove_issue(path)
+            _invalidate_similar_titles_cache_safe("Health-Fix rename_file")
             return jsonify({"ok": True, "message": f"{len(renamed)} Datei(en) umbenannt."})
 
         if action == "rename_folder_to_file":
@@ -1005,6 +1020,7 @@ def handle_api_health_fix():
             os.rename(path, dst)
             log_message(f"🔧 [Health-Fix] Ordner an Datei angeglichen: {folder_name} → {video_stem}")
             health.remove_issue(path)
+            _invalidate_similar_titles_cache_safe("Health-Fix rename_folder_to_file")
             return jsonify({"ok": True, "message": f"Ordner umbenannt zu '{video_stem}'."})
 
         if action == "rename_file_to_folder":
@@ -1020,6 +1036,7 @@ def handle_api_health_fix():
                 return jsonify({"ok": False, "message": err}), 409
             log_message(f"🔧 [Health-Fix] Datei an Ordner angeglichen: {old_stem} → {folder_name}")
             health.remove_issue(path)
+            _invalidate_similar_titles_cache_safe("Health-Fix rename_file_to_folder")
             return jsonify({"ok": True, "message": f"{len(renamed)} Datei(en) umbenannt."})
 
         if action == "rename_both":
@@ -1035,10 +1052,13 @@ def handle_api_health_fix():
             parent = os.path.dirname(path)
             dst = os.path.join(parent, new_name)
             if os.path.exists(dst):
+                if renamed:
+                    _invalidate_similar_titles_cache_safe("Health-Fix rename_both (partial)")
                 return jsonify({"ok": False, "message": f"Zielordner existiert bereits: {new_name}"}), 409
             os.rename(path, dst)
             log_message(f"🔧 [Health-Fix] Ordner + Dateien umbenannt: {os.path.basename(path)} → {new_name}")
             health.remove_issue(path)
+            _invalidate_similar_titles_cache_safe("Health-Fix rename_both")
             return jsonify({"ok": True, "message": f"Ordner und {len(renamed)} Datei(en) umbenannt zu '{new_name}'."})
 
         return jsonify({"ok": False, "message": f"Unbekannte Aktion: {action}"}), 400
@@ -1762,6 +1782,8 @@ def handle_api_fsk_batch_apply():
         # Caches invalidieren
         for c_root in invalidated_roots:
             HealthCacheManager().invalidate_entry(c_root)
+        if summary["success"] > 0:
+            _invalidate_similar_titles_cache_safe("FSK-Batch Apply")
 
         # Partial Semantics
         if summary["failed"] > 0 and summary["success"] == 0:
@@ -2091,6 +2113,8 @@ def handle_api_structure_fix_apply():
                 moved_files.append(f["rel_dst"])
             except Exception as e:
                 log_message(f"❌ [Structure-Fix] Fehler beim Verschieben von {src} nach {dst}: {e}")
+                if moved_files:
+                    _invalidate_similar_titles_cache_safe("Structure-Fix Apply (partial)")
                 return jsonify({
                     "ok": False,
                     "message": f"Fehler beim Verschieben einer Datei: {e}",
@@ -2123,6 +2147,7 @@ def handle_api_structure_fix_apply():
         # Update Health Issues im Cache
         import gui.core.health as health
         health.remove_issue(path, data["type_id"])
+        _invalidate_similar_titles_cache_safe("Structure-Fix Apply")
 
         log_message(f"🔧 [Structure-Fix] Struktur aufgelöst ({data['type_id']}): {path}")
         return jsonify({
@@ -2237,6 +2262,7 @@ def handle_api_normalize_films_apply():
             finally:
                 finalize_cancelling_job_if_needed(task_id, expected_ctrl=run_ctx.ctrl)
                 cleanup_job_control(task_id, expected_ctrl=run_ctx.ctrl)
+                _invalidate_similar_titles_cache_safe("Filme-Normalisierung Apply")
 
     threading.Thread(target=_run, name=f"job-{task_id}", daemon=True).start()
     return jsonify({"ok": True, "task_id": task_id, "message": "In Warteschlange eingereiht."})

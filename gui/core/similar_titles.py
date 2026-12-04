@@ -12,6 +12,8 @@ Stufe 2 (`find_similar_movie_folders_by_name`):
 
 import os
 import re
+import threading
+import time
 import unicodedata
 
 from gui.core.film_normalize import VIDEO_EXTENSIONS
@@ -24,6 +26,29 @@ ALLOWED_MOVIE_ID_PROVIDERS = {"tmdb", "tmdb_movie"}
 
 # NFO-seitige Provider-Label-Whitelist für Stufe 1 (Fakten-Korrektur 4 / AK19)
 ALLOWED_NFO_PROVIDER_LABELS = {"tmdb", "tmdb_movie", "tmdb_tv"}
+
+# Video-Extensions für primäre NFO-Auflösung (Parität zu gui/core/health.py:find_primary_nfo)
+_PRIMARY_NFO_VIDEO_EXTENSIONS = {
+    ".mkv",
+    ".mp4",
+    ".avi",
+    ".m4v",
+    ".ts",
+    ".mov",
+    ".wmv",
+    ".webm",
+    ".m2ts",
+}
+
+_SNAPSHOT_TTL_S = 2.0
+_MAX_CACHE_ENTRIES = 20_000
+
+_cache_lock = threading.Lock()
+_index_generation = 0
+_inflight_scans: dict[tuple[int, str], dict] = {}
+_category_snapshots: dict[str, dict] = {}
+_folder_entry_cache: dict[str, dict] = {}
+_nfo_id_cache: dict[str, tuple[tuple[int, int, int], str | None, str | None, str]] = {}
 
 # Leicht anpassbare Liste allgemeiner Wörter, die allein keinen Treffer begründen
 GENERAL_WORDS = {
@@ -172,82 +197,323 @@ def _is_excluded(
     return raw_rel_path in exclude_set
 
 
-def _has_direct_video_or_nfo(folder_path: str, entries: list[str]) -> bool:
-    """Prüft, ob `folder_path` direkt eine Videodatei oder `.nfo`-Datei enthält."""
+def _put_bounded(cache_dict: dict, key, value) -> None:
+    """Fügt `key -> value` mit FIFO-Kappung bei `_MAX_CACHE_ENTRIES` ein (Caller hält `_cache_lock`)."""
+    if key not in cache_dict:
+        while len(cache_dict) >= _MAX_CACHE_ENTRIES:
+            oldest_key = next(iter(cache_dict))
+            cache_dict.pop(oldest_key, None)
+    cache_dict[key] = value
+
+
+def invalidate_similar_titles_cache() -> None:
+    """Invalidiert Kategorie-Snapshots; Ordner-/NFO-Caches prüfen weiterhin per `os.stat`."""
+    global _index_generation
+    with _cache_lock:
+        _index_generation += 1
+        _category_snapshots.clear()
+
+
+def clear_similar_titles_cache() -> None:
+    """Leert alle Snapshot-, Ordnerstruktur- und NFO-Metadaten-Caches vollständig."""
+    global _index_generation
+    with _cache_lock:
+        _index_generation += 1
+        _category_snapshots.clear()
+        _folder_entry_cache.clear()
+        _nfo_id_cache.clear()
+
+
+def _resolve_movie_nfo_from_files(folder_path: str, visible_files: list[str]) -> str | None:
+    """Ermittelt die primäre Film-NFO direkt aus bereits gescannten Dateinamen.
+
+    Reihenfolge: `movie.nfo` -> `<raw_folder>.nfo` -> `<clean_folder>.nfo` ->
+    Fallback analog `find_primary_nfo(..., is_movie=True)`.
+    """
+    raw_folder_name = os.path.basename(folder_path)
+    clean_folder_name = _strip_special_unicode(raw_folder_name)
+    file_set = set(visible_files)
+
+    candidate_names = ["movie.nfo", f"{raw_folder_name}.nfo"]
+    if clean_folder_name and clean_folder_name != raw_folder_name:
+        candidate_names.append(f"{clean_folder_name}.nfo")
+    for candidate_name in candidate_names:
+        if candidate_name in file_set:
+            return os.path.join(folder_path, candidate_name)
+
+    nfos = [fn for fn in visible_files if fn.lower().endswith(".nfo")]
+    if not nfos:
+        return None
+
+    videos = [
+        fn
+        for fn in visible_files
+        if os.path.splitext(fn)[1].lower() in _PRIMARY_NFO_VIDEO_EXTENSIONS
+    ]
+    if len(videos) == 1:
+        expected_nfo = f"{os.path.splitext(videos[0])[0]}.nfo"
+        if expected_nfo in nfos:
+            return os.path.join(folder_path, expected_nfo)
+
+    for nfo in nfos:
+        if nfo.lower() == "movie.nfo":
+            return os.path.join(folder_path, nfo)
+
+    return None
+
+
+def _inspect_folder_cached(folder_path: str, need_subdirs: bool) -> dict | None:
+    """Analysiert einen Ordner in einem `os.scandir`-Pass mit `(mtime_ns, ino)`-Cache."""
+    try:
+        folder_stat = os.stat(folder_path)
+    except OSError as exc:
+        log_message(f"⚠️ [Ähnliche Titel] Ordnerstatus nicht prüfbar: {folder_path} ({exc})")
+        return None
+
+    dir_sig = (folder_stat.st_mtime_ns, folder_stat.st_ino)
+    with _cache_lock:
+        cached = _folder_entry_cache.get(folder_path)
+    if cached is not None and cached["dir_sig"] == dir_sig and (not need_subdirs or "subdirs" in cached):
+        return cached
+
+    try:
+        with os.scandir(folder_path) as scan_iter:
+            entries = sorted(list(scan_iter), key=lambda entry: entry.name)
+    except OSError as exc:
+        log_message(f"⚠️ [Ähnliche Titel] Unterordner nicht lesbar: {folder_path} ({exc})")
+        clean_name = _strip_special_unicode(os.path.basename(folder_path))
+        cleaned_title, meaningful_tokens = _clean_title_and_tokens(clean_name)
+        fallback_info = {
+            "dir_sig": dir_sig,
+            "has_direct_media": True,
+            "nfo_path": None,
+            "nfo_resolved": False,
+            "cleaned_title": cleaned_title,
+            "meaningful_tokens": frozenset(meaningful_tokens),
+        }
+        if need_subdirs:
+            fallback_info["subdirs"] = []
+        return fallback_info
+
+    visible_files: list[str] = []
+    subdirs: list[str] = []
     for entry in entries:
-        if entry.startswith("."):
+        if entry.name.startswith("."):
             continue
-        ext = os.path.splitext(entry)[1].lower()
-        if ext not in VIDEO_EXTENSIONS and ext != ".nfo":
-            continue
-        entry_path = os.path.join(folder_path, entry)
+        is_file = False
         try:
-            if os.path.isfile(entry_path):
-                return True
+            is_file = entry.is_file()
         except OSError as exc:
-            log_message(f"⚠️ [Ähnliche Titel] Dateistatus nicht prüfbar: {entry_path} ({exc})")
-    return False
+            log_message(f"⚠️ [Ähnliche Titel] Dateistatus nicht prüfbar: {entry.path} ({exc})")
+        if is_file:
+            visible_files.append(entry.name)
+            continue
+        if need_subdirs:
+            is_dir = False
+            try:
+                is_dir = entry.is_dir()
+            except OSError as exc:
+                log_message(f"⚠️ [Ähnliche Titel] Ordnerstatus nicht prüfbar: {entry.path} ({exc})")
+            if is_dir:
+                subdirs.append(entry.name)
+
+    has_direct_media = any(
+        os.path.splitext(fn)[1].lower() in VIDEO_EXTENSIONS
+        or os.path.splitext(fn)[1].lower() == ".nfo"
+        for fn in visible_files
+    )
+    nfo_path = _resolve_movie_nfo_from_files(folder_path, visible_files)
+    clean_name = _strip_special_unicode(os.path.basename(folder_path))
+    cleaned_title, meaningful_tokens = _clean_title_and_tokens(clean_name)
+
+    info = {
+        "dir_sig": dir_sig,
+        "has_direct_media": has_direct_media,
+        "nfo_path": nfo_path,
+        "nfo_resolved": True,
+        "cleaned_title": cleaned_title,
+        "meaningful_tokens": frozenset(meaningful_tokens),
+    }
+    if need_subdirs:
+        info["subdirs"] = [] if has_direct_media else subdirs
+
+    with _cache_lock:
+        _put_bounded(_folder_entry_cache, folder_path, info)
+    return info
 
 
-def _iter_candidate_folders(category_root: str) -> list[tuple[str, str, str]]:
-    """Liefert Kandidatenordner bis max. 2 Ebenen unterhalb von `category_root`.
+def _snapshot_genres_unchanged(snap: dict) -> bool:
+    """Prüft, ob alle im Snapshot erfassten Genre-Ordner unverändert sind."""
+    for genre_path, expected_sig in snap["genre_sigs"].items():
+        try:
+            genre_stat = os.stat(genre_path)
+            if (genre_stat.st_mtime_ns, genre_stat.st_ino) != expected_sig:
+                return False
+        except OSError:
+            return False
+    return True
 
-    Rückgabe: Liste aus `(folder_name, relative_path, full_path)`.
-    Versteckte Ordner (`.`-Präfix) werden auf beiden Ebenen übersprungen.
-    Unterordner von Filmordnern (direkte Video- oder NFO-Datei in Ebene 1)
-    werden nicht als eigene Kandidaten geliefert.
+
+def _get_category_index(category_root: str) -> list[dict]:
+    """Erstellt oder liefert den gecachten 2-Ebenen-Strukturindex für `category_root`.
+
+    Öffnet keine `.nfo`-Dateien; parallele Scans derselben Generation teilen sich
+    über `_inflight_scans` denselben Durchlauf (Single-Flight).
     """
     if not category_root or not os.path.isdir(category_root):
         return []
 
-    try:
-        level1_entries = sorted(os.listdir(category_root))
-    except OSError as exc:
-        log_message(f"⚠️ [Ähnliche Titel] Kategorie-Ordner nicht lesbar: {category_root} ({exc})")
-        return []
+    norm_root = os.path.abspath(category_root)
+    checked_snap = None
 
-    candidates: list[tuple[str, str, str]] = []
-    for entry1 in level1_entries:
-        if entry1.startswith("."):
-            continue
-        path1 = os.path.join(category_root, entry1)
+    while True:
         try:
-            if not os.path.isdir(path1):
-                continue
+            root_stat = os.stat(norm_root)
         except OSError as exc:
-            log_message(f"⚠️ [Ähnliche Titel] Ordnerstatus nicht prüfbar: {path1} ({exc})")
+            log_message(f"⚠️ [Ähnliche Titel] Kategorie-Ordner nicht lesbar: {category_root} ({exc})")
+            return []
+        root_sig = (root_stat.st_mtime_ns, root_stat.st_ino)
+
+        candidate_snap = None
+        inflight = None
+        is_leader = False
+        with _cache_lock:
+            start_gen = _index_generation
+            # Stufe A: Kurzlebiger Kategorie-Snapshot (max. _SNAPSHOT_TTL_S).
+            # Atomar unter demselben Lock vor der Leader-Registrierung prüfen,
+            # damit ein inzwischen beendeter Scan keinen zweiten Durchlauf auslöst.
+            snap = _category_snapshots.get(norm_root)
+            if (
+                snap is not None
+                and snap is not checked_snap
+                and snap["generation"] == start_gen
+                and (time.monotonic() - snap["built_at"]) < _SNAPSHOT_TTL_S
+                and snap["root_sig"] == root_sig
+            ):
+                candidate_snap = snap
+            else:
+                sf_key = (start_gen, norm_root)
+                inflight = _inflight_scans.get(sf_key)
+                if inflight is None:
+                    inflight = {"event": threading.Event(), "result": None}
+                    _inflight_scans[sf_key] = inflight
+                    is_leader = True
+
+        if candidate_snap is not None:
+            if _snapshot_genres_unchanged(candidate_snap):
+                with _cache_lock:
+                    if _index_generation == candidate_snap["generation"]:
+                        return candidate_snap["candidates"]
+            checked_snap = candidate_snap
             continue
 
-        clean_entry1 = _strip_special_unicode(entry1)
-        if not clean_entry1:
+        if not is_leader:
+            inflight["event"].wait()
+            with _cache_lock:
+                same_gen = _index_generation == start_gen
+            if same_gen and inflight["result"] is not None:
+                return inflight["result"]
             continue
-        candidates.append((clean_entry1, clean_entry1, path1))
 
+        candidates: list[dict] = []
+        genre_sigs: dict[str, tuple[int, int]] = {}
         try:
-            level2_entries = sorted(os.listdir(path1))
-        except OSError as exc:
-            log_message(f"⚠️ [Ähnliche Titel] Unterordner nicht lesbar: {path1} ({exc})")
-            continue
-
-        if _has_direct_video_or_nfo(path1, level2_entries):
-            continue
-
-        for entry2 in level2_entries:
-            if entry2.startswith("."):
-                continue
-            path2 = os.path.join(path1, entry2)
             try:
-                if not os.path.isdir(path2):
-                    continue
+                root_stat = os.stat(norm_root)
+                root_sig = (root_stat.st_mtime_ns, root_stat.st_ino)
             except OSError as exc:
-                log_message(f"⚠️ [Ähnliche Titel] Ordnerstatus nicht prüfbar: {path2} ({exc})")
-                continue
-            clean_entry2 = _strip_special_unicode(entry2)
-            if not clean_entry2:
-                continue
-            candidates.append((clean_entry2, f"{clean_entry1}/{clean_entry2}", path2))
+                log_message(f"⚠️ [Ähnliche Titel] Kategorie-Ordner nicht lesbar: {category_root} ({exc})")
+                inflight["result"] = []
+                return []
 
-    return candidates
+            try:
+                with os.scandir(norm_root) as scan_iter:
+                    level1_entries = sorted(list(scan_iter), key=lambda entry: entry.name)
+            except OSError as exc:
+                log_message(f"⚠️ [Ähnliche Titel] Kategorie-Ordner nicht lesbar: {category_root} ({exc})")
+                inflight["result"] = []
+                return []
+
+            for entry1 in level1_entries:
+                if entry1.name.startswith("."):
+                    continue
+                path1 = entry1.path
+                try:
+                    if not entry1.is_dir():
+                        continue
+                except OSError as exc:
+                    log_message(f"⚠️ [Ähnliche Titel] Ordnerstatus nicht prüfbar: {path1} ({exc})")
+                    continue
+
+                clean_entry1 = _strip_special_unicode(entry1.name)
+                if not clean_entry1:
+                    continue
+
+                info1 = _inspect_folder_cached(path1, need_subdirs=True)
+                if info1 is None:
+                    continue
+
+                candidates.append(
+                    {
+                        "folder_name": clean_entry1,
+                        "rel_path": clean_entry1,
+                        "full_path": path1,
+                        "cleaned_title": info1["cleaned_title"],
+                        "meaningful_tokens": info1["meaningful_tokens"],
+                        "nfo_path": info1["nfo_path"],
+                        "nfo_resolved": info1["nfo_resolved"],
+                    }
+                )
+
+                if not info1["has_direct_media"]:
+                    genre_sigs[path1] = info1["dir_sig"]
+                    for entry2_name in info1.get("subdirs", []):
+                        clean_entry2 = _strip_special_unicode(entry2_name)
+                        if not clean_entry2:
+                            continue
+                        path2 = os.path.join(path1, entry2_name)
+                        info2 = _inspect_folder_cached(path2, need_subdirs=False)
+                        if info2 is None:
+                            continue
+                        candidates.append(
+                            {
+                                "folder_name": clean_entry2,
+                                "rel_path": f"{clean_entry1}/{clean_entry2}",
+                                "full_path": path2,
+                                "cleaned_title": info2["cleaned_title"],
+                                "meaningful_tokens": info2["meaningful_tokens"],
+                                "nfo_path": info2["nfo_path"],
+                                "nfo_resolved": info2["nfo_resolved"],
+                            }
+                        )
+
+            inflight["result"] = candidates
+            with _cache_lock:
+                if _index_generation == start_gen:
+                    _category_snapshots[norm_root] = {
+                        "built_at": time.monotonic(),
+                        "generation": start_gen,
+                        "root_sig": root_sig,
+                        "genre_sigs": genre_sigs,
+                        "candidates": candidates,
+                    }
+                if _inflight_scans.get(sf_key) is inflight:
+                    _inflight_scans.pop(sf_key, None)
+            inflight["event"].set()
+            return candidates
+        finally:
+            with _cache_lock:
+                if _inflight_scans.get(sf_key) is inflight:
+                    _inflight_scans.pop(sf_key, None)
+            inflight["event"].set()
+
+
+def _iter_candidate_folders(category_root: str) -> list[tuple[str, str, str]]:
+    """Liefert Kandidatenordner bis max. 2 Ebenen unterhalb von `category_root`."""
+    return [
+        (cand["folder_name"], cand["rel_path"], cand["full_path"])
+        for cand in _get_category_index(category_root)
+    ]
 
 
 def _resolve_movie_nfo(folder_path: str) -> str | None:
@@ -269,6 +535,39 @@ def _resolve_movie_nfo(folder_path: str) -> str | None:
     if primary and os.path.isfile(primary):
         return primary
     return None
+
+
+def _load_cached_nfo_id(nfo_path: str) -> tuple[str | None, str | None, str]:
+    """Liest Provider und ID einer Film-NFO lazy mit `(mtime_ns, size, ino)`-Cache."""
+    try:
+        nfo_stat = os.stat(nfo_path)
+    except OSError:
+        with _cache_lock:
+            _nfo_id_cache.pop(nfo_path, None)
+        return None, None, "empty"
+
+    nfo_sig = (nfo_stat.st_mtime_ns, nfo_stat.st_size, nfo_stat.st_ino)
+    with _cache_lock:
+        cached = _nfo_id_cache.get(nfo_path)
+    if cached is not None and cached[0] == nfo_sig:
+        return cached[1], cached[2], cached[3]
+
+    meta = read_nfo_metadata(nfo_path)
+    if not meta:
+        meta_provider, meta_id, outcome = None, None, "empty"
+    else:
+        meta_provider = str(meta.get("mw_provider") or "").strip().lower()
+        meta_id = str(meta.get("mw_showid") or "").strip()
+        if not meta_provider or not meta_id:
+            outcome = "missing_id"
+        elif meta_provider not in ALLOWED_NFO_PROVIDER_LABELS:
+            outcome = "non_whitelisted"
+        else:
+            outcome = "ok"
+
+    with _cache_lock:
+        _put_bounded(_nfo_id_cache, nfo_path, (nfo_sig, meta_provider, meta_id, outcome))
+    return meta_provider, meta_id, outcome
 
 
 def _clean_title_and_tokens(raw_title: str) -> tuple[str, set[str]]:
@@ -340,28 +639,28 @@ def find_movie_folders_by_id(
     exclude_set = _normalize_exclude_set(exclude_folder)
     matches: list[dict] = []
 
-    for folder_name, rel_path, full_path in _iter_candidate_folders(category_root):
+    for cand in _get_category_index(category_root):
+        folder_name = cand["folder_name"]
+        rel_path = cand["rel_path"]
+        full_path = cand["full_path"]
         if _is_excluded(folder_name, rel_path, full_path, category_root, exclude_set):
             continue
 
         try:
-            nfo_path = _resolve_movie_nfo(full_path)
+            nfo_path = cand["nfo_path"]
+            if not cand["nfo_resolved"]:
+                nfo_path = _resolve_movie_nfo(full_path)
             if not nfo_path:
                 continue
 
-            meta = read_nfo_metadata(nfo_path)
-            if not meta:
+            meta_provider, meta_id, outcome = _load_cached_nfo_id(nfo_path)
+            if outcome == "empty":
                 log_message(f"⚠️ [Ähnliche Titel] NFO leer oder nicht lesbar: {nfo_path}")
                 continue
-
-            meta_provider = str(meta.get("mw_provider") or "").strip().lower()
-            meta_id = str(meta.get("mw_showid") or "").strip()
-
-            if not meta_provider or not meta_id:
+            if outcome == "missing_id":
                 log_message(f"⚠️ [Ähnliche Titel] Keine gültige ID in NFO gefunden: {nfo_path}")
                 continue
-
-            if meta_provider not in ALLOWED_NFO_PROVIDER_LABELS:
+            if outcome == "non_whitelisted":
                 log_message(
                     f"ℹ️ [Ähnliche Titel] NFO-Provider '{meta_provider}' in '{rel_path}' "
                     f"nicht in TMDb-Whitelist, überspringe Ordner."
@@ -395,11 +694,15 @@ def find_similar_movie_folders_by_name(
     exclude_set = _normalize_exclude_set(exclude_folders)
     matches: list[dict] = []
 
-    for folder_name, rel_path, full_path in _iter_candidate_folders(category_root):
+    for cand in _get_category_index(category_root):
+        folder_name = cand["folder_name"]
+        rel_path = cand["rel_path"]
+        full_path = cand["full_path"]
         if _is_excluded(folder_name, rel_path, full_path, category_root, exclude_set):
             continue
 
-        cand_clean, cand_meaningful = _clean_title_and_tokens(folder_name)
+        cand_clean = cand["cleaned_title"]
+        cand_meaningful = cand["meaningful_tokens"]
         if not cand_meaningful or not cand_clean:
             continue
 
