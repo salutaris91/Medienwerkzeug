@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=140';
-import { cleanSeriesName } from './js/utils.js?v=140';
-import { formatBytes } from './js/format.js?v=140';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=140';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=140';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=140';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=140';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=140';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=140';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=140';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=140';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=140';
+import { applyTheme } from './js/theme.js?v=141';
+import { cleanSeriesName } from './js/utils.js?v=141';
+import { formatBytes } from './js/format.js?v=141';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=141';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=141';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=141';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=141';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=141';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=141';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=141';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=141';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=141';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -5127,7 +5127,7 @@ function closeCleanModal() {
 }
 
 // Medienpfade bereinigen (ROADMAP #107 — Projektbezogener Aufräum-Dialog)
-const PATHS_CLEAN_SAFE_STATUSES = new Set(["synced", "junk", "synced_inbox_original"]);
+const PATHS_CLEAN_SAFE_STATUSES = new Set(["synced", "junk", "synced_inbox_original", "empty_dir"]);
 const PATHS_CLEAN_STATUS_META = {
     synced: ["Synchronisiert", "online"],
     synced_inbox_original: ["Synchronisiertes Original", "online"],
@@ -5137,6 +5137,7 @@ const PATHS_CLEAN_STATUS_META = {
     unverified_offline: ["NAS offline · ungeprüft", "offline"],
     in_progress: ["In Verarbeitung — gesperrt", "neutral"],
     junk: ["Nur Begleit-/Junk-Reste", "neutral"],
+    empty_dir: ["Leerer Ordner (Rest)", "neutral"],
     unprocessed: ["Unverarbeitet", "warning"],
 };
 
@@ -5212,7 +5213,8 @@ function _iterCleanUnits(data) {
     const units = [];
     if (!data) return units;
     (data.outbox_projects || []).forEach(p => {
-        if (p.kind === "series") {
+        const hasSeriesChildren = p.kind === "series" && ((p.seasons || []).length > 0 || Boolean(p.show_metadata?.files?.length));
+        if (hasSeriesChildren) {
             (p.seasons || []).forEach(s => units.push({ source: "output", status: s.status, locked: Boolean(s.locked), preselected: Boolean(s.preselected), files: s.files || [] }));
             if (p.show_metadata?.files?.length) units.push({ source: "output", status: p.show_metadata.status, locked: Boolean(p.show_metadata.locked), preselected: Boolean(p.show_metadata.preselected), isShowMetadata: true, files: p.show_metadata.files });
         } else {
@@ -5250,7 +5252,7 @@ function selectPathsCleanPreset(preset) {
         _iterCleanUnits(pathsCleanState.data).forEach(u => {
             if (u.locked) return;
             const match = (preset === "synced" && ((u.status === "synced" && (!u.isShowMetadata || u.preselected)) || u.status === "synced_inbox_original"))
-                || (preset === "junk" && u.status === "junk");
+                || (preset === "junk" && (u.status === "junk" || u.status === "empty_dir"));
             if (match) u.files.forEach(f => _setCleanFileSelected(u.source, f, u.status, true, false));
         });
     }
@@ -5378,7 +5380,7 @@ function _renderCleanProjectNode(proj, source) {
         return cbs;
     };
 
-    if (source === "output" && proj.kind === "series") {
+    if (source === "output" && proj.kind === "series" && ((proj.seasons || []).length > 0 || Boolean(proj.show_metadata?.files?.length))) {
         const subUnits = (proj.seasons || []).map(s => ({
             title: s.title || s.rel_path, status: s.status, locked: s.locked, size: s.size_bytes, files: s.files || [],
             note: s.episode_count > 0 ? `${s.episode_count} ${s.episode_count === 1 ? "Folge" : "Folgen"}` : "",
@@ -5529,7 +5531,10 @@ async function executePathsClean({ confirmedUnverified = false } = {}) {
         if (!response.ok || data.error || data.status !== "ok") throw new Error(data.error || "Fehler bei der Übertragung an den Server.");
         const fc = (data.deleted_files || []).length, dc = (data.deleted_dirs || []).length;
         if (typeof appendConsoleLog === "function") appendConsoleLog(`[System]: Quarantäne abgeschlossen (${fc} Dateien, ${dc} Ordner).`);
-        _setPathsCleanInlineMessage(`${fc} Dateien${dc > 0 ? ` und ${dc} leere Ordner` : ""} wurden in die Quarantäne verschoben.`, "success");
+        const successMsg = (fc === 0 && dc > 0)
+            ? `${dc} ${dc === 1 ? "leerer Ordner wurde" : "leere Ordner wurden"} in die Quarantäne verschoben.`
+            : `${fc} Dateien${dc > 0 ? ` und ${dc} leere Ordner` : ""} wurden in die Quarantäne verschoben.`;
+        _setPathsCleanInlineMessage(successMsg, "success");
         if (typeof loadStatus === "function") loadStatus();
         if (typeof refreshCleanupSuggestion === "function") {
             await refreshCleanupSuggestion({ force: true });

@@ -174,8 +174,8 @@ Projektbezogene Aufräum-Vorschau für Inbox und Outbox inkl. Live-NAS-Abgleich 
 - **Parameter (Query oder JSON-Body):** `inbox` (`bool`), `output` (`bool`). Werden weder `inbox` noch `output` übergeben, werden standardmäßig **beide** Bereiche (`inbox=true`, `output=true`) gescannt.
 - **Antwort (HTTP `200`):**
   - `nas_state` (`"connected" | "offline" | "unconfigured"`), `nas_message` (`string`), `cloud_targets_active` (`list[str]`)
-  - `outbox_projects` (`list[object]`): Gruppiert nach echten Filmen/Dokus (`kind: "movie"`), Serien (`kind: "series"` mit `seasons[]` und `show_metadata` gemäß F5-Regel) sowie losen Dateien (`kind: "loose_file"`); Statuswerte: `synced` (bei aktivem Cloud-Ziel erst nach NAS-Live- UND Cloud-Ledger-Bestätigung pro Hauptvideo in `data/sync_ledger.json`), `nas_only_cloud_unverified` (F2 bei fehlendem Cloud-Ledger-Nachweis), `local_only`, `incomplete`, `in_progress` (`locked: true`), `unverified_offline`.
-  - `inbox_projects` (`list[object]`): Gruppiert nach `synced_original` (`status: "synced_inbox_original"`, `preselected: true` für verifizierte konvertierte Nicht-`.mkv`-Originale mit Live-NAS-Nachweis), `junk` (`preselected: true`), `unprocessed` (`preselected: false`, F4) und `in_progress` (`locked: true`).
+  - `outbox_projects` (`list[object]`): Gruppiert nach echten Filmen/Dokus (`kind: "movie"`), Serien (`kind: "series"` mit `seasons[]` und `show_metadata` gemäß F5-Regel) sowie losen Dateien (`kind: "loose_file"`); Statuswerte: `synced` (bei aktivem Cloud-Ziel erst nach NAS-Live- UND Cloud-Ledger-Bestätigung pro Hauptvideo in `data/sync_ledger.json`), `nas_only_cloud_unverified` (F2 bei fehlendem Cloud-Ledger-Nachweis), `local_only`, `incomplete`, `empty_dir` (leere bzw. nur OS-Metadateien wie `.DS_Store` enthaltende Projekt-/Staffel-Ordnerhüllen, `preselected: true`), `in_progress` (`locked: true`), `unverified_offline`.
+  - `inbox_projects` (`list[object]`): Gruppiert nach `synced_original` (`status: "synced_inbox_original"`, `preselected: true` für verifizierte konvertierte Nicht-`.mkv`-Originale mit Live-NAS-Nachweis), `junk` (`preselected: true`), `empty_dir` (leere bzw. nur OS-Metadateien enthaltende Unterordner, `group: "junk"`, `preselected: true`), `unprocessed` (`preselected: false`, F4) und `in_progress` (`locked: true`).
   - `summary`: `{preselected_projects, preselected_files, preselected_bytes, outbox_preselected_projects, inbox_preselected_projects}`.
   - `inbox_files`, `output_files` (`list[{rel_path, size_bytes}]`): Abwärtskompatible flache Dateilisten.
 
@@ -194,8 +194,8 @@ Verschiebt ausgewählte lokale Arbeitskopien aus Inbox und/oder Outbox über `tr
 - **Payload:** `inbox_files` (`list[str]`), `output_files` (`list[str]`), optional `require_synced` (`bool`, Default `false`; bei `true` prüft der Server jede angeforderte Datei vorab gegen den frischen Sync-/Junk-Status).
 - **Statuscodes:**
   - `200`: `{"status": "ok", "deleted_files": [...], "deleted_dirs": [...]}`
-  - `400`: Ungültiger Pfad (Traversal `..`, absolut, Nullbyte, `.medienwerkzeug-trash`, direkter oder zwischengeschalteter Symlink, `realpath` außerhalb Inbox/Outbox) — vorab nebenwirkungsfrei abgelehnt.
-  - `409`: Konflikt mit aktivem/wartendem/pausiertem Job (vorab und per Schleifen-TOCTOU-Re-Check) oder fehlende Sync-/Junk-Bestätigung bei `require_synced: true`.
+  - `400`: Ungültiger Pfad (Traversal `..`, absolut, Nullbyte, `.medienwerkzeug-trash`, direkter oder zwischengeschalteter Symlink, `realpath` außerhalb Inbox/Outbox, konfigurierter Outbox-Kategorie-Stammordner) — vorab nebenwirkungsfrei abgelehnt.
+  - `409`: Konflikt mit aktivem/wartendem/pausiertem Job (vorab und per Schleifen-TOCTOU-Re-Check), fehlende Sync-/Junk-Bestätigung bei `require_synced: true` oder zwischenzeitlich nicht mehr leerer Ordner beim Verschieben einer `empty_dir`-Ordnerhülle.
   - `500`: Quarantäne-Ausnahme (`"Quarantäne-Fehler bei inbox/<f>: <err>"` bzw. `"Quarantäne-Fehler bei output/<f>: <err>"` inkl. bisheriger `deleted_files`/`deleted_dirs`).
 
 ### `GET|POST /api/browse-folder`, `/api/list-subfolders`

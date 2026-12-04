@@ -89,6 +89,57 @@ def is_video_file(filename: str) -> bool:
     return bool(filename) and os.path.splitext(filename)[1].lower() in GROUP_VIDEO_EXTENSIONS
 
 
+def _inspect_empty_or_os_only_dir(abs_dir: str) -> tuple[bool, int]:
+    """Returns (True, total_os_bytes) if abs_dir is an empty tree or contains only ignorable OS metadata."""
+    if not abs_dir or os.path.islink(abs_dir) or not os.path.isdir(abs_dir):
+        return False, 0
+    walk_err = False
+
+    def _on_walk_error(_err):
+        nonlocal walk_err
+        walk_err = True
+
+    total_os_bytes = 0
+    try:
+        for root, dirs, files in os.walk(abs_dir, followlinks=False, onerror=_on_walk_error):
+            if walk_err:
+                return False, 0
+            kept_dirs = []
+            for d in dirs:
+                dp = os.path.join(root, d)
+                if os.path.islink(dp):
+                    return False, 0
+                if not is_ignorable_os_dir(d):
+                    kept_dirs.append(d)
+            dirs[:] = kept_dirs
+            for fn in files:
+                fp = os.path.join(root, fn)
+                if os.path.islink(fp) or not os.path.isfile(fp):
+                    return False, 0
+                if not is_ignorable_os_file(fn):
+                    return False, 0
+                try:
+                    total_os_bytes += int(os.stat(fp).st_size)
+                except OSError:
+                    return False, 0
+    except OSError:
+        return False, 0
+    if walk_err:
+        return False, 0
+    return True, total_os_bytes
+
+
+def _make_empty_dir_file_entry(rel_path: str, size_bytes: int, preselected: bool) -> dict:
+    return {
+        "rel_path": rel_path,
+        "display_name": "Leere Ordnerhülle",
+        "size_bytes": int(size_bytes),
+        "is_video": False,
+        "is_dir": True,
+        "preselected": bool(preselected),
+    }
+
+
 def _natural_sort_key(text: str):
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", text or "")]
 
@@ -785,7 +836,26 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
         if not _is_series_dir(proj_abs, cat_entry):
             recs, sym, tmp = _collect_subtree_files(outbox_dir, proj_rel)
             if not recs and not tmp and not sym:
-                return None
+                is_empty_shell, os_bytes = _inspect_empty_or_os_only_dir(proj_abs)
+                if not is_empty_shell:
+                    return None
+                locked = is_outbox_rel_claimed(proj_rel, claimed, category_entries=cats)
+                status = "in_progress" if locked else "empty_dir"
+                pre = not locked
+                return {
+                    "project_id": f"outbox:{proj_rel}",
+                    "kind": "movie",
+                    "category": cat_label,
+                    "title": title,
+                    "rel_path": proj_rel,
+                    "size_bytes": os_bytes,
+                    "status": status,
+                    "locked": locked,
+                    "preselected": pre,
+                    "files": [_make_empty_dir_file_entry(proj_rel, os_bytes, pre)],
+                    "seasons": [],
+                    "show_metadata": None,
+                }
             locked = is_outbox_rel_claimed(proj_rel, claimed, category_entries=cats)
             err = is_outbox_rel_claimed(proj_rel, failed, category_entries=cats)
             status, pre = _verify_outbox_unit(proj_rel, recs, sym, tmp, cat_entry, "movie", nas_state, active_nas, active_cloud, locked, err, outbox_ledger=outbox_ledger)
@@ -811,6 +881,23 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
                 recs, sym, tmp = _collect_subtree_files(outbox_dir, c_rel)
                 s_lck = s_whole_locked or is_outbox_rel_claimed(c_rel, claimed, category_entries=cats, series_folder_name=title)
                 s_err = s_whole_err or is_outbox_rel_claimed(c_rel, failed, category_entries=cats, series_folder_name=title)
+                if not recs and not sym and not tmp:
+                    is_empty_shell, os_bytes = _inspect_empty_or_os_only_dir(c_abs)
+                    if is_empty_shell:
+                        s_st = "in_progress" if s_lck else "empty_dir"
+                        s_pre = not s_lck
+                        seasons.append({
+                            "season_id": f"outbox:{c_rel}",
+                            "title": child,
+                            "rel_path": c_rel,
+                            "episode_count": 0,
+                            "size_bytes": os_bytes,
+                            "status": s_st,
+                            "locked": s_lck,
+                            "preselected": s_pre,
+                            "files": [_make_empty_dir_file_entry(c_rel, os_bytes, s_pre)],
+                        })
+                        continue
                 s_st, s_pre = _verify_outbox_unit(c_rel, recs, sym, tmp, cat_entry, "series", nas_state, active_nas, active_cloud, s_lck, s_err, outbox_ledger=outbox_ledger)
                 seasons.append({"season_id": f"outbox:{c_rel}", "title": child, "rel_path": c_rel, "episode_count": sum(1 for r in recs if r["is_video"]), "size_bytes": sum(r["size_bytes"] for r in recs), "status": s_st, "locked": s_lck, "preselected": s_pre, "files": _ser_files(recs, s_pre)})
             elif os.path.isfile(c_abs) and not is_ignorable_os_file(child):
@@ -824,7 +911,25 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
                         meta_tmp = True
 
         if not seasons and not meta_recs and not meta_tmp and not meta_sym:
-            return None
+            is_empty_shell, os_bytes = _inspect_empty_or_os_only_dir(proj_abs)
+            if not is_empty_shell:
+                return None
+            st = "in_progress" if s_whole_locked else "empty_dir"
+            pre = not s_whole_locked
+            return {
+                "project_id": f"outbox:{proj_rel}",
+                "kind": "series",
+                "category": cat_label,
+                "title": title,
+                "rel_path": proj_rel,
+                "size_bytes": os_bytes,
+                "status": st,
+                "locked": s_whole_locked,
+                "preselected": pre,
+                "files": [_make_empty_dir_file_entry(proj_rel, os_bytes, pre)],
+                "seasons": [],
+                "show_metadata": None,
+            }
         locked_any = s_whole_locked or any(s["locked"] for s in seasons)
         show_meta = None
         if meta_recs or meta_tmp:
@@ -836,13 +941,15 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
         sts = [s["status"] for s in seasons] + ([show_meta["status"]] if show_meta else [])
         if s_whole_locked or any(x == "in_progress" for x in sts):
             series_st = "in_progress"
+        elif sts and all(x == "empty_dir" for x in sts):
+            series_st = "empty_dir"
         elif nas_state != "connected":
             series_st = "unverified_offline"
-        elif sts and all(x == "synced" for x in sts):
+        elif sts and all(x in ("synced", "empty_dir") for x in sts):
             series_st = "synced"
         elif sts and all(x == "nas_only_cloud_unverified" for x in sts):
             series_st = "nas_only_cloud_unverified"
-        elif any(x == "incomplete" for x in sts) or (any(x == "synced" for x in sts) and any(x != "synced" for x in sts)):
+        elif any(x == "incomplete" for x in sts) or (any(x == "synced" for x in sts) and any(x not in ("synced", "empty_dir") for x in sts)):
             series_st = "incomplete"
         elif any(x == "nas_only_cloud_unverified" for x in sts):
             series_st = "nas_only_cloud_unverified"
@@ -886,19 +993,24 @@ def _scan_inbox_projects(
         if os.path.isdir(e_abs):
             recs, sym, tmp = _collect_subtree_files(inbox_dir, entry)
             if not recs and not sym and not tmp:
-                # Folder containing solely ignorable OS files (e.g. .DS_Store)
-                for root, dirs, files in os.walk(e_abs, followlinks=False):
-                    dirs[:] = [d for d in dirs if not is_ignorable_os_dir(d) and not os.path.islink(os.path.join(root, d))]
-                    for fn in sorted(files):
-                        fp = os.path.join(root, fn)
-                        if os.path.islink(fp):
-                            sym = True
-                        elif is_ignorable_os_file(fn):
-                            try:
-                                st = os.stat(fp)
-                                recs.append({"rel_path": os.path.relpath(fp, inbox_dir).replace("\\", "/"), "display_name": os.path.relpath(fp, e_abs).replace("\\", "/"), "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "mtime_ns": int(st.st_mtime_ns), "is_video": False})
-                            except OSError:
-                                pass
+                is_empty_shell, os_bytes = _inspect_empty_or_os_only_dir(e_abs)
+                if is_empty_shell:
+                    status = "in_progress" if locked else "empty_dir"
+                    group = "in_progress" if locked else "junk"
+                    pre = not locked
+                    projects.append({
+                        "project_id": f"inbox:{entry}",
+                        "kind": "inbox_folder",
+                        "group": group,
+                        "title": entry,
+                        "rel_path": entry,
+                        "size_bytes": os_bytes,
+                        "status": status,
+                        "locked": locked,
+                        "preselected": pre,
+                        "files": [_make_empty_dir_file_entry(entry, os_bytes, pre)],
+                    })
+                continue
             if not recs:
                 continue
             if locked:
@@ -950,7 +1062,10 @@ def _compute_preview_summary(outbox_projects: list[dict], inbox_projects: list[d
     out_pre = sum(1 for p in outbox_projects if p.get("preselected"))
     in_pre = sum(1 for p in inbox_projects if p.get("preselected"))
     for p in outbox_projects:
-        units = (p.get("seasons", []) + ([p["show_metadata"]] if isinstance(p.get("show_metadata"), dict) else [])) if p.get("kind") == "series" else [p]
+        if p.get("kind") == "series" and (p.get("seasons") or isinstance(p.get("show_metadata"), dict)):
+            units = list(p.get("seasons") or []) + ([p["show_metadata"]] if isinstance(p.get("show_metadata"), dict) else [])
+        else:
+            units = [p]
         for u in units:
             for f in u.get("files", []):
                 if f.get("preselected"):
@@ -999,7 +1114,7 @@ def _filter_suggest_snapshot_live(snapshot: dict, settings: dict) -> dict:
 
     for proj in snapshot.get("outbox_projects") or []:
         rel = str(proj.get("rel_path") or "")
-        if proj.get("kind") == "series":
+        if proj.get("kind") == "series" and (proj.get("seasons") or isinstance(proj.get("show_metadata"), dict)):
             title = proj.get("title")
             if is_outbox_rel_claimed(rel, claimed, category_entries=cats, series_folder_name=title, match_descendants=False):
                 continue
@@ -1035,7 +1150,8 @@ def _filter_suggest_snapshot_live(snapshot: dict, settings: dict) -> dict:
         else:
             if proj.get("locked") or not proj.get("preselected"):
                 continue
-            if is_outbox_rel_claimed(rel, claimed, category_entries=cats):
+            series_name = proj.get("title") if proj.get("kind") == "series" else None
+            if is_outbox_rel_claimed(rel, claimed, category_entries=cats, series_folder_name=series_name):
                 continue
             p_files = 0
             p_bytes = 0
@@ -1150,7 +1266,7 @@ def get_cleanup_suggestion(settings=None, force: bool = False, nas_health_fn=Non
 
 
 def extract_verified_safe_rel_paths(preview: dict) -> tuple[set[str], set[str]]:
-    safe = {"synced", "junk", "synced_inbox_original"}
+    safe = {"synced", "junk", "synced_inbox_original", "empty_dir"}
     ok_in, ok_out = set(), set()
     for p in preview.get("inbox_projects", []):
         if not p.get("locked") and p.get("status") in safe:
@@ -1163,6 +1279,8 @@ def extract_verified_safe_rel_paths(preview: dict) -> tuple[set[str], set[str]]:
             meta = p.get("show_metadata")
             if isinstance(meta, dict) and not meta.get("locked") and meta.get("status") in safe and meta.get("preselected") is True:
                 ok_out.update(str(f.get("rel_path") or "").replace("\\", "/").strip("/") for f in meta.get("files", []))
+            if not p.get("seasons") and not meta and not p.get("locked") and p.get("status") in safe:
+                ok_out.update(str(f.get("rel_path") or "").replace("\\", "/").strip("/") for f in p.get("files", []))
         elif not p.get("locked") and p.get("status") in safe:
             ok_out.update(str(f.get("rel_path") or "").replace("\\", "/").strip("/") for f in p.get("files", []))
     return ok_in - {""}, ok_out - {""}
@@ -1202,6 +1320,7 @@ def cleanup_empty_dirs_safe(
     *,
     is_dir_claimed_initial_fn=None,
     is_path_allowed_fn=None,
+    is_protected_dir_fn=None,
     abspath_fn=os.path.abspath,
     cleaned_out: list[str] | None = None,
     prefix: str = "",
@@ -1220,6 +1339,8 @@ def cleanup_empty_dirs_safe(
             if os.path.islink(dp) or not os.path.isdir(dp):
                 continue
             rel_d = os.path.relpath(dp, base_dir).replace("\\", "/")
+            if is_protected_dir_fn is not None and is_protected_dir_fn(rel_d):
+                continue
             try:
                 entries = os.listdir(dp)
             except OSError:
@@ -1263,6 +1384,9 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
         return {"error": str(err)}, 400
 
     cats = _build_category_entries(settings)
+    for raw_f, posix_rel, _ in val_out:
+        if _is_category_or_strict_prefix(posix_rel, cats):
+            return {"error": f"Kategorie-Stammordner darf nicht bereinigt werden: output/{raw_f}"}, 400
     initial_scopes = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
     for raw_f, posix_rel, _ in val_in:
         if is_inbox_rel_claimed(posix_rel, initial_scopes):
@@ -1294,12 +1418,26 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
                 except CleanupValidationError as err:
                     return {"error": str(err), "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 400
                 if exists_fn(path_f):
-                    try:
-                        send_to_trash_fn(path_f, force=False)
-                        deleted_files.append(f"{prefix}/{raw_f}")
-                        moved_bucket.append(posix_rel)
-                    except Exception as exc:
-                        return {"error": f"Quarantäne-Fehler bei {prefix}/{raw_f}: {exc}", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 500
+                    if os.path.isdir(path_f) and not os.path.islink(path_f):
+                        ok_empty, _ = _inspect_empty_or_os_only_dir(path_f)
+                        if not ok_empty:
+                            return {
+                                "error": f"Bereinigung abgebrochen: Ordner ist nicht mehr leer ({prefix}/{raw_f}).",
+                                "deleted_files": deleted_files,
+                                "deleted_dirs": deleted_dirs,
+                            }, 409
+                        try:
+                            send_to_trash_fn(path_f, force=False)
+                            deleted_dirs.append(f"{prefix}/{raw_f}")
+                        except Exception as exc:
+                            return {"error": f"Quarantäne-Fehler bei {prefix}/{raw_f}: {exc}", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 500
+                    else:
+                        try:
+                            send_to_trash_fn(path_f, force=False)
+                            deleted_files.append(f"{prefix}/{raw_f}")
+                            moved_bucket.append(posix_rel)
+                        except Exception as exc:
+                            return {"error": f"Quarantäne-Fehler bei {prefix}/{raw_f}: {exc}", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 500
     finally:
         if moved_in_rels or moved_out_rels:
             try:
@@ -1308,18 +1446,21 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
                 log_message(f"⚠️ Sync-Ledger konnte nach Bereinigung nicht bereinigt werden: {exc}")
 
     try:
-        for prefix, base_dir, claim_fn, initial_claim_fn in (
+        out_protected_fn = lambda d: _is_category_or_strict_prefix(d, cats)
+        for prefix, base_dir, claim_fn, initial_claim_fn, prot_fn in (
             (
                 "inbox",
                 inbox_dir,
                 lambda d: is_inbox_rel_claimed(d, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)),
                 lambda d: is_inbox_rel_claimed(d, initial_scopes),
+                None,
             ),
             (
                 "output",
                 outbox_dir,
                 lambda d: is_outbox_rel_claimed(d, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings), category_entries=cats),
                 lambda d: is_outbox_rel_claimed(d, initial_scopes, category_entries=cats),
+                out_protected_fn,
             ),
         ):
             if base_dir and exists_fn(base_dir):
@@ -1329,6 +1470,7 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
                     send_to_trash_fn,
                     is_dir_claimed_initial_fn=initial_claim_fn,
                     is_path_allowed_fn=is_path_allowed_fn,
+                    is_protected_dir_fn=prot_fn,
                     abspath_fn=abspath_fn,
                     cleaned_out=deleted_dirs,
                     prefix=prefix,
