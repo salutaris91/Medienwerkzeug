@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=139">
+    <link rel="stylesheet" href="style.css?v=140">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -428,6 +428,7 @@
                             <h4 style="margin: 0; font-size: 0.95em; color: var(--text-main); font-weight: 600;">Erkannte Projekte in der Inbox</h4>
                             <button type="button" class="btn btn-secondary btn-xs" id="btn-paths-clean-trigger">Inbox &amp; Outbox aufräumen…</button>
                         </div>
+                        <div id="cleanup-suggestion-banner" class="cleanup-suggestion-banner" style="display: none;"></div>
                         <div id="smart-inbox-group-banner" style="display: none;"></div>
                         <div id="smart-inbox-filter-bar" role="toolbar" aria-label="Inbox filtern" style="display: none;">
                             <div class="smart-inbox-filter-chips" role="group" aria-label="Medientyp- und Codec-Filter">
@@ -2213,7 +2214,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=139"></script>
+    <script type="module" src="app.js?v=140"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">

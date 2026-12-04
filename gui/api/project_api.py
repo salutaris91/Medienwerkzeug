@@ -800,6 +800,18 @@ def handle_api_paths_preview_clean():
         return jsonify({"error": f"Fehler beim Scannen der Medienpfade: {e}"}), 500
 
 
+@project_api.route('/cleanup/suggest', methods=['GET'])
+def handle_api_cleanup_suggest():
+    from gui.core.cleanup import get_cleanup_suggestion
+
+    force = _parse_optional_bool(request.args.get("force", False))
+    try:
+        return jsonify(get_cleanup_suggestion(force=force))
+    except Exception as e:
+        log_message(f"❌ Fehler beim Ermitteln des Aufräum-Vorschlags: {e}")
+        return jsonify({"error": f"Fehler beim Ermitteln des Aufräum-Vorschlags: {e}"}), 500
+
+
 @project_api.route('/paths-clean', methods=['POST'])
 @project_api.route('/paths/clean', methods=['POST'])
 def handle_api_paths_clean():
@@ -1486,6 +1498,11 @@ def invalidate_inbox_cache(clear_codec_cache=False):
         _inbox_inflight_probes.clear()
         if clear_codec_cache and os.path.exists(_get_inbox_codec_cache_path()):
             _save_inbox_codec_cache({})
+    try:
+        from gui.core.cleanup import invalidate_cleanup_suggest_cache
+        invalidate_cleanup_suggest_cache()
+    except Exception as exc:
+        log_message(f"⚠️ Cleanup-Vorschlags-Cache konnte nicht invalidiert werden: {exc}")
 
 
 def _probe_file_single_flight(start_gen, vf, rel_vf, mtime_ns, fsize):

@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=139';
-import { cleanSeriesName } from './js/utils.js?v=139';
-import { formatBytes } from './js/format.js?v=139';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=139';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=139';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=139';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=139';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=139';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=139';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=139';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=139';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=139';
+import { applyTheme } from './js/theme.js?v=140';
+import { cleanSeriesName } from './js/utils.js?v=140';
+import { formatBytes } from './js/format.js?v=140';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=140';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=140';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=140';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=140';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=140';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=140';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=140';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=140';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=140';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -571,6 +571,9 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             if (typeof loadHomeLibrarySummary === "function") {
                 loadHomeLibrarySummary();
+            }
+            if (typeof refreshCleanupSuggestion === "function") {
+                refreshCleanupSuggestion();
             }
         });
     });
@@ -5313,7 +5316,10 @@ function _buildCleanSummary(title, status, sizeBytes, cbClass, { category = "", 
     titleWrap.appendChild(_mkCleanEl("span", cbClass === "mw-clean-season-cb" ? "mw-clean-season-title" : "mw-clean-project-title", note ? `${title} (${note})` : title));
     if (category) titleWrap.appendChild(_mkCleanEl("span", "mw-clean-cat-pill", category));
 
-    const [label, badgeCls] = PATHS_CLEAN_STATUS_META[status] || [String(status || "Unbekannt"), "neutral"];
+    let [label, badgeCls] = PATHS_CLEAN_STATUS_META[status] || [String(status || "Unbekannt"), "neutral"];
+    if (status === "synced" && Array.isArray(pathsCleanState.data?.cloud_targets_active) && pathsCleanState.data.cloud_targets_active.length > 0) {
+        label = "Synchronisiert (NAS & Cloud)";
+    }
     const meta = _mkCleanEl("span", "mw-clean-summary-meta");
     meta.appendChild(_mkCleanEl("span", `status-badge ${badgeCls} mw-clean-status-badge`, label));
     meta.appendChild(_mkCleanEl("span", "mw-clean-size", formatBytes(sizeBytes || 0)));
@@ -5453,7 +5459,7 @@ function _updatePathsCleanStatusBanner(data) {
         banner.classList.remove("hidden");
         banner.classList.add("is-warning");
     } else if (clouds.length > 0) {
-        banner.textContent = `Cloud-Ziel aktiv (${clouds.join(", ")}) — auf dem NAS bestätigte Outbox-Projekte werden als „Auf NAS · Cloud ungeprüft“ markiert.`;
+        banner.textContent = `Cloud-Ziel aktiv (${clouds.join(", ")}) — Vorauswahl erfolgt erst nach bestätigtem NAS- und Cloud-Transfer.`;
         banner.classList.remove("hidden");
         banner.classList.add("is-info");
     } else {
@@ -5525,6 +5531,9 @@ async function executePathsClean({ confirmedUnverified = false } = {}) {
         if (typeof appendConsoleLog === "function") appendConsoleLog(`[System]: Quarantäne abgeschlossen (${fc} Dateien, ${dc} Ordner).`);
         _setPathsCleanInlineMessage(`${fc} Dateien${dc > 0 ? ` und ${dc} leere Ordner` : ""} wurden in die Quarantäne verschoben.`, "success");
         if (typeof loadStatus === "function") loadStatus();
+        if (typeof refreshCleanupSuggestion === "function") {
+            await refreshCleanupSuggestion({ force: true });
+        }
         pathsCleanState.executing = false;
         await runPathsCleanScan({ preserveMessage: true });
     } catch (e) {
@@ -5533,6 +5542,111 @@ async function executePathsClean({ confirmedUnverified = false } = {}) {
     } finally {
         pathsCleanState.executing = false;
         updatePathsCleanSelectionUI();
+    }
+}
+
+const CLEANUP_SUGGEST_SNOOZE_KEY = "mw-cleanup-suggest-snooze-until";
+const CLEANUP_SUGGEST_SNOOZE_MS = 24 * 60 * 60 * 1000;
+let cleanupSuggestFetchSeq = 0;
+
+function _isCleanupSuggestionSnoozed() {
+    try {
+        if (typeof localStorage === "undefined" || !localStorage) return false;
+        const until = Number(localStorage.getItem(CLEANUP_SUGGEST_SNOOZE_KEY));
+        return Number.isFinite(until) && until > Date.now();
+    } catch (_) {
+        return false;
+    }
+}
+
+function _snoozeCleanupSuggestion() {
+    try {
+        if (typeof localStorage !== "undefined" && localStorage) {
+            localStorage.setItem(CLEANUP_SUGGEST_SNOOZE_KEY, String(Date.now() + CLEANUP_SUGGEST_SNOOZE_MS));
+        }
+    } catch (_) {}
+}
+
+function _clearCleanupSuggestionSnooze() {
+    try {
+        if (typeof localStorage !== "undefined" && localStorage) {
+            localStorage.removeItem(CLEANUP_SUGGEST_SNOOZE_KEY);
+        }
+    } catch (_) {}
+}
+
+function renderCleanupSuggestionBanner(data) {
+    const banner = document.getElementById("cleanup-suggestion-banner");
+    if (!banner) return;
+    const count = Number(data?.project_count) || 0;
+    const bytes = Number(data?.reclaimable_bytes) || 0;
+    if (!data || data.suggest !== true || count < 1 || _isCleanupSuggestionSnoozed()) {
+        _clearCleanEl(banner);
+        if (banner.style) banner.style.display = "none";
+        return;
+    }
+
+    _clearCleanEl(banner);
+    const row = _mkCleanEl("div", "cleanup-suggestion-row");
+    const projLabel = count === 1 ? "1 Projekt" : `${count} Projekte`;
+    const sizeStr = typeof formatBytes === "function" ? formatBytes(bytes) : `${bytes} B`;
+    const textEl = _mkCleanEl("span", "cleanup-suggestion-text", `${projLabel} (${sizeStr}) bereits synchronisiert oder Junk — lokal aufräumbar.`);
+
+    const actions = _mkCleanEl("div", "cleanup-suggestion-actions");
+    const openBtn = _mkCleanEl("button", "btn btn-primary btn-xs", "Prüfen & aufräumen");
+    openBtn.setAttribute?.("type", "button");
+    openBtn.id = "btn-cleanup-suggest-open";
+    openBtn.addEventListener("click", () => {
+        if (typeof openPathsCleanModal === "function") openPathsCleanModal(true, true);
+    });
+
+    const snoozeBtn = _mkCleanEl("button", "btn btn-secondary btn-xs", "Für heute ausblenden");
+    snoozeBtn.setAttribute?.("type", "button");
+    snoozeBtn.id = "btn-cleanup-suggest-snooze";
+    snoozeBtn.addEventListener("click", () => {
+        _snoozeCleanupSuggestion();
+        _clearCleanEl(banner);
+        if (banner.style) banner.style.display = "none";
+    });
+
+    actions.appendChild(openBtn);
+    actions.appendChild(snoozeBtn);
+    row.appendChild(textEl);
+    row.appendChild(actions);
+    banner.appendChild(row);
+    if (banner.style) banner.style.display = "flex";
+}
+
+async function refreshCleanupSuggestion({ force = false, clearSnooze = false } = {}) {
+    if (clearSnooze) {
+        _clearCleanupSuggestionSnooze();
+    }
+    const mySeq = ++cleanupSuggestFetchSeq;
+    if (!force && _isCleanupSuggestionSnoozed()) {
+        renderCleanupSuggestionBanner(null);
+        return null;
+    }
+    try {
+        const url = force ? "/api/cleanup/suggest?force=1" : "/api/cleanup/suggest";
+        const response = await fetch(url);
+        if (!response || !response.ok) {
+            const statusCode = response ? response.status : "unbekannt";
+            console.warn(`Cleanup-Vorschlag konnte nicht geladen werden (HTTP ${statusCode}).`);
+            if (mySeq === cleanupSuggestFetchSeq) {
+                renderCleanupSuggestionBanner(null);
+            }
+            return null;
+        }
+        const data = await response.json();
+        if (mySeq !== cleanupSuggestFetchSeq) return null;
+        renderCleanupSuggestionBanner(data);
+        return data;
+    } catch (e) {
+        console.warn("Cleanup-Vorschlag konnte nicht geladen werden:", e);
+        if (mySeq === cleanupSuggestFetchSeq) {
+            renderCleanupSuggestionBanner(null);
+        }
+        return null;
     }
 }
 
@@ -9895,7 +10009,7 @@ function renderQueue(jobs) {
     const hasActive = currentQueueJobs.some(j => j && isQueueJobActive(j.status));
     const justFinishedQueue = prevQueueHadActiveJobs === true && hasActive === false;
     prevQueueHadActiveJobs = hasActive;
-    if (justFinishedQueue && !queueCompletionRefreshInFlight && (typeof loadDashboard === "function" || typeof loadHomeLibrarySummary === "function")) {
+    if (justFinishedQueue && !queueCompletionRefreshInFlight && (typeof loadDashboard === "function" || typeof loadHomeLibrarySummary === "function" || typeof refreshCleanupSuggestion === "function")) {
         queueCompletionRefreshInFlight = true;
         const refreshTasks = [];
         if (typeof loadDashboard === "function") {
@@ -9903,6 +10017,9 @@ function renderQueue(jobs) {
         }
         if (typeof loadHomeLibrarySummary === "function") {
             refreshTasks.push(Promise.resolve().then(() => loadHomeLibrarySummary()).catch(() => {}));
+        }
+        if (typeof refreshCleanupSuggestion === "function") {
+            refreshTasks.push(Promise.resolve().then(() => refreshCleanupSuggestion({ force: true })).catch(() => {}));
         }
         Promise.all(refreshTasks)
             .finally(() => {
@@ -10996,7 +11113,12 @@ function initSmartInboxRefreshControls() {
     const refreshBtn = document.getElementById("btn-inbox-refresh");
     if (refreshBtn && refreshBtn.dataset && refreshBtn.dataset.initialized !== "true") {
         refreshBtn.dataset.initialized = "true";
-        refreshBtn.addEventListener?.("click", () => refreshSmartInbox({ force: true }));
+        refreshBtn.addEventListener?.("click", () => {
+            refreshSmartInbox({ force: true });
+            if (typeof refreshCleanupSuggestion === "function") {
+                refreshCleanupSuggestion({ force: true, clearSnooze: true });
+            }
+        });
     }
     const cleanTriggerBtn = document.getElementById("btn-paths-clean-trigger");
     if (cleanTriggerBtn && cleanTriggerBtn.dataset && cleanTriggerBtn.dataset.initialized !== "true") {
@@ -13272,6 +13394,9 @@ if (typeof globalThis !== 'undefined') {
     globalThis.updateHomepageData = updateHomepageData;
     globalThis.loadDashboard = loadDashboard;
     globalThis.loadHomeLibrarySummary = loadHomeLibrarySummary;
+    globalThis.refreshCleanupSuggestion = refreshCleanupSuggestion;
+    globalThis.renderCleanupSuggestionBanner = renderCleanupSuggestionBanner;
+    globalThis.openPathsCleanModal = openPathsCleanModal;
     globalThis.formatLibraryFreshness = formatLibraryFreshness;
     globalThis.loadStatus = loadStatus;
     globalThis.refreshSmartInbox = refreshSmartInbox;

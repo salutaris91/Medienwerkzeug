@@ -12,6 +12,12 @@ from gui.core.helpers import (
     normalize_series_name,
 )
 from gui.core.jobs import get_claimed_cleanup_scopes, get_failed_cleanup_scopes
+from gui.core.persistence import (
+    get_sync_ledger_file_path,
+    read_json_file,
+    sync_ledger_lock,
+    update_json_file,
+)
 from gui.core.transfers import check_nas_connection_details, resolve_target_destination
 from gui.core.utils import get_runtime_capabilities, load_settings
 
@@ -31,13 +37,35 @@ _RSYNC_TEMP_RE = re.compile(r"^\.(?!_).+\.[A-Za-z0-9]{6}$")
 _SERIES_META_PREFIXES = ("tvshow.nfo", "poster.", "fanart.", "folder.", "backdrop.", "logo.", "clearlogo.", "banner.")
 _MTIME_TOLERANCE_SECONDS = 2.0
 _NAS_HEALTH_TTL_S = 3.0
+_SUGGEST_TTL_S = 900.0
+_MAX_OUTBOX_LEDGER_ENTRIES = 3000
+_MAX_INBOX_LEDGER_ENTRIES = 1000
+_DEFAULT_SYNC_LEDGER = {
+    "version": 1,
+    "outbox_transfers": {},
+    "inbox_originals": {},
+}
 _nas_health_lock = threading.Lock()
 _nas_health_cache: dict = {}
+_suggest_cache_lock = threading.Lock()
+_suggest_cache_snapshot: dict | None = None
+_suggest_cache_time: float = 0.0
+_suggest_cache_generation: int = 0
+_suggest_inflight_event: threading.Event | None = None
+
+
+def invalidate_cleanup_suggest_cache() -> None:
+    global _suggest_cache_snapshot, _suggest_cache_time, _suggest_cache_generation
+    with _suggest_cache_lock:
+        _suggest_cache_generation += 1
+        _suggest_cache_snapshot = None
+        _suggest_cache_time = 0.0
+    with _nas_health_lock:
+        _nas_health_cache.clear()
 
 
 def clear_cleanup_caches() -> None:
-    with _nas_health_lock:
-        _nas_health_cache.clear()
+    invalidate_cleanup_suggest_cache()
 
 
 def is_ignorable_os_file(filename: str) -> bool:
@@ -63,6 +91,294 @@ def is_video_file(filename: str) -> bool:
 
 def _natural_sort_key(text: str):
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", text or "")]
+
+
+def _prune_ledger_bucket(bucket: dict, max_entries: int) -> None:
+    if not isinstance(bucket, dict) or len(bucket) <= max_entries:
+        return
+    ordered = sorted(
+        bucket.keys(),
+        key=lambda k: float((bucket.get(k) or {}).get("updated_at", 0.0)) if isinstance(bucket.get(k), dict) else 0.0,
+    )
+    for old_key in ordered[: len(bucket) - max_entries]:
+        bucket.pop(old_key, None)
+
+
+def load_sync_ledger() -> dict:
+    try:
+        raw = read_json_file(get_sync_ledger_file_path(), sync_ledger_lock, _DEFAULT_SYNC_LEDGER)
+    except Exception as exc:
+        log_message(f"⚠️ Sync-Ledger konnte nicht gelesen werden: {exc}")
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    outbox_map = raw.get("outbox_transfers") if isinstance(raw.get("outbox_transfers"), dict) else {}
+    inbox_map = raw.get("inbox_originals") if isinstance(raw.get("inbox_originals"), dict) else {}
+    return {
+        "version": int(raw.get("version", 1) or 1),
+        "outbox_transfers": outbox_map,
+        "inbox_originals": inbox_map,
+    }
+
+
+def _is_target_enabled(settings: dict, target_id: str) -> bool:
+    if not target_id or not isinstance(target_id, str):
+        return False
+    targets = settings.get("storage_targets")
+    if not isinstance(targets, list):
+        return False
+    target = next((t for t in targets if isinstance(t, dict) and str(t.get("id") or "").strip() == target_id), None)
+    return bool(target is not None and target.get("enabled", True) is not False)
+
+
+def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings: dict | None = None) -> int:
+    """Records verified target sync per relative video path under outbox_dir."""
+    eff_settings = settings if settings is not None else (load_settings() or {})
+    if not _is_target_enabled(eff_settings, target_id):
+        return 0
+    outbox_dir = eff_settings.get("outbox_dir") or ""
+    if not outbox_dir or not outbox_subtree_path or os.path.islink(outbox_subtree_path):
+        return 0
+    try:
+        outbox_real = os.path.realpath(outbox_dir)
+        sub_real = os.path.realpath(outbox_subtree_path)
+        if not os.path.exists(sub_real) or os.path.commonpath([sub_real, outbox_real]) != outbox_real:
+            return 0
+    except (ValueError, OSError):
+        return 0
+
+    found_videos: list[tuple[str, int]] = []
+    if os.path.isfile(sub_real):
+        fname = os.path.basename(sub_real)
+        if sub_real != outbox_real and is_video_file(fname) and not is_ignorable_os_file(fname) and not is_temp_or_partial_file(fname):
+            try:
+                sz = int(os.stat(sub_real).st_size)
+                if sz > 0:
+                    found_videos.append((os.path.relpath(sub_real, outbox_real).replace("\\", "/"), sz))
+            except OSError:
+                pass
+    elif os.path.isdir(sub_real):
+        for root, dirs, files in os.walk(sub_real, followlinks=False):
+            dirs[:] = [d for d in sorted(dirs) if not is_ignorable_os_dir(d) and not os.path.islink(os.path.join(root, d))]
+            for fname in sorted(files):
+                if is_ignorable_os_file(fname) or is_temp_or_partial_file(fname) or not is_video_file(fname):
+                    continue
+                fp = os.path.join(root, fname)
+                if os.path.islink(fp):
+                    continue
+                try:
+                    st = os.stat(fp)
+                    if st.st_size > 0:
+                        rel_posix = os.path.relpath(os.path.realpath(fp), outbox_real).replace("\\", "/")
+                        found_videos.append((rel_posix, int(st.st_size)))
+                except OSError:
+                    continue
+
+    if not found_videos:
+        return 0
+
+    now = time.time()
+
+    def _mutate(data: dict) -> None:
+        data.setdefault("version", 1)
+        outbox_map = data.get("outbox_transfers")
+        if not isinstance(outbox_map, dict):
+            outbox_map = {}
+            data["outbox_transfers"] = outbox_map
+        if not isinstance(data.get("inbox_originals"), dict):
+            data["inbox_originals"] = {}
+        for rel_posix, sz in found_videos:
+            existing = outbox_map.get(rel_posix)
+            if isinstance(existing, dict) and existing.get("size_bytes") == sz and isinstance(existing.get("targets"), dict):
+                targets_map = dict(existing["targets"])
+            else:
+                targets_map = {}
+            targets_map[target_id] = now
+            outbox_map[rel_posix] = {
+                "size_bytes": sz,
+                "targets": targets_map,
+                "updated_at": now,
+            }
+        _prune_ledger_bucket(outbox_map, _MAX_OUTBOX_LEDGER_ENTRIES)
+
+    update_json_file(get_sync_ledger_file_path(), sync_ledger_lock, _mutate, _DEFAULT_SYNC_LEDGER)
+    return len(found_videos)
+
+
+def record_retained_inbox_original(
+    inbox_video_path: str,
+    outbox_video_path: str,
+    *,
+    cat_sub: str = "",
+    media_type: str = "movie",
+    targets_completed: list[str] | None = None,
+    nas_target_video_paths: dict[str, str] | None = None,
+    settings: dict | None = None,
+) -> bool:
+    """Records a non-.mkv inbox original retained after conversion & full target sync."""
+    eff_settings = settings if settings is not None else (load_settings() or {})
+    inbox_dir = eff_settings.get("inbox_dir") or ""
+    outbox_dir = eff_settings.get("outbox_dir") or ""
+    cleaned_targets = list(dict.fromkeys(str(t).strip() for t in (targets_completed or []) if str(t).strip()))
+    if not inbox_dir or not inbox_video_path or not cleaned_targets or os.path.islink(inbox_video_path):
+        return False
+
+    try:
+        inbox_real = os.path.realpath(inbox_dir)
+        in_vid_real = os.path.realpath(inbox_video_path)
+        if not os.path.isfile(in_vid_real) or in_vid_real == inbox_real or os.path.commonpath([in_vid_real, inbox_real]) != inbox_real:
+            return False
+        st = os.stat(in_vid_real)
+        if st.st_size <= 0:
+            return False
+        inbox_rel = os.path.relpath(in_vid_real, inbox_real).replace("\\", "/")
+    except (ValueError, OSError):
+        return False
+
+    outbox_rel = ""
+    if outbox_dir and outbox_video_path and not os.path.islink(outbox_video_path):
+        try:
+            outbox_real = os.path.realpath(outbox_dir)
+            out_vid_real = os.path.realpath(outbox_video_path)
+            if out_vid_real != outbox_real and os.path.commonpath([out_vid_real, outbox_real]) == outbox_real:
+                outbox_rel = os.path.relpath(out_vid_real, outbox_real).replace("\\", "/")
+        except (ValueError, OSError):
+            outbox_rel = ""
+
+    norm_cat_sub = str(cat_sub or "").replace("\\", "/").strip("/")
+    norm_media_type = "series" if str(media_type or "").lower() in ("tv", "series") else "movie"
+    nas_paths = dict(nas_target_video_paths or {})
+    if not nas_paths and outbox_rel:
+        active_nas, _ = _get_storage_targets_partition(eff_settings)
+        cats = _build_category_entries(eff_settings)
+        cat_entry = _match_category_for_rel(outbox_rel, cats) or (
+            _match_category_for_rel(norm_cat_sub, cats) if norm_cat_sub else None
+        )
+        for target in active_nas:
+            t_id = str(target.get("id") or "nas").strip() or "nas"
+            nas_paths[t_id] = _resolve_nas_path(target, cat_entry, outbox_rel, norm_media_type)
+
+    now = time.time()
+
+    def _mutate(data: dict) -> None:
+        data.setdefault("version", 1)
+        if not isinstance(data.get("outbox_transfers"), dict):
+            data["outbox_transfers"] = {}
+        inbox_map = data.get("inbox_originals")
+        if not isinstance(inbox_map, dict):
+            inbox_map = {}
+            data["inbox_originals"] = inbox_map
+        inbox_map[inbox_rel] = {
+            "source_size_bytes": int(st.st_size),
+            "source_mtime_ns": int(st.st_mtime_ns),
+            "outbox_rel_video_path": outbox_rel,
+            "cat_sub": norm_cat_sub,
+            "media_type": norm_media_type,
+            "targets_completed": cleaned_targets,
+            "nas_target_video_paths": nas_paths,
+            "updated_at": now,
+        }
+        _prune_ledger_bucket(inbox_map, _MAX_INBOX_LEDGER_ENTRIES)
+
+    update_json_file(get_sync_ledger_file_path(), sync_ledger_lock, _mutate, _DEFAULT_SYNC_LEDGER)
+    return True
+
+
+def prune_sync_ledger_paths(inbox_rel_paths=None, outbox_rel_paths=None) -> None:
+    in_keys = {str(p).replace("\\", "/").strip("/") for p in (inbox_rel_paths or []) if p}
+    out_keys = {str(p).replace("\\", "/").strip("/") for p in (outbox_rel_paths or []) if p}
+    if not in_keys and not out_keys:
+        return
+    ledger_path = get_sync_ledger_file_path()
+    if not os.path.exists(ledger_path):
+        return
+
+    def _mutate(data: dict) -> None:
+        in_map = data.get("inbox_originals")
+        if isinstance(in_map, dict):
+            for key in in_keys:
+                in_map.pop(key, None)
+        out_map = data.get("outbox_transfers")
+        if isinstance(out_map, dict):
+            for key in out_keys:
+                out_map.pop(key, None)
+
+    update_json_file(ledger_path, sync_ledger_lock, _mutate, _DEFAULT_SYNC_LEDGER)
+
+
+def _all_videos_verified_in_cloud_ledger(video_records: list[dict], active_cloud: list[str], outbox_ledger: dict | None) -> bool:
+    if not video_records or not active_cloud or not isinstance(outbox_ledger, dict):
+        return False
+    for rec in video_records:
+        entry = outbox_ledger.get(rec["rel_path"])
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("size_bytes") != rec["size_bytes"]:
+            return False
+        targets = entry.get("targets")
+        if not isinstance(targets, dict):
+            return False
+        for c_id in active_cloud:
+            ts = targets.get(c_id)
+            if not isinstance(ts, (int, float)) or ts <= 0:
+                return False
+    return True
+
+
+def _is_inbox_video_verified(
+    rec: dict,
+    inbox_ledger: dict | None,
+    nas_state: str,
+    active_nas: list[dict],
+    active_cloud: list[str],
+    cats: list[dict],
+) -> bool:
+    if not isinstance(inbox_ledger, dict):
+        return False
+    entry = inbox_ledger.get(rec["rel_path"])
+    if not isinstance(entry, dict):
+        return False
+    if rec.get("size_bytes", 0) <= 0:
+        return False
+    if entry.get("source_size_bytes") != rec.get("size_bytes"):
+        return False
+    if entry.get("source_mtime_ns") != rec.get("mtime_ns"):
+        return False
+
+    active_target_ids = [str(t.get("id") or "nas").strip() or "nas" for t in active_nas] + list(active_cloud)
+    if not active_target_ids:
+        return False
+    completed = set(entry.get("targets_completed") or [])
+    if not all(t_id in completed for t_id in active_target_ids):
+        return False
+
+    if active_nas:
+        if nas_state != "connected":
+            return False
+        outbox_rel = str(entry.get("outbox_rel_video_path") or "").replace("\\", "/").strip("/")
+        cat_sub = str(entry.get("cat_sub") or "").replace("\\", "/").strip("/")
+        mt = "series" if str(entry.get("media_type") or "").lower() in ("tv", "series") else "movie"
+        cat_entry = _match_category_for_rel(outbox_rel, cats) if outbox_rel else None
+        if cat_entry is None and cat_sub:
+            cat_entry = _match_category_for_rel(cat_sub, cats)
+        stored_paths = entry.get("nas_target_video_paths")
+        for target in active_nas:
+            t_id = str(target.get("id") or "nas").strip() or "nas"
+            nas_fp = ""
+            if outbox_rel:
+                nas_fp = _resolve_nas_path(target, cat_entry, outbox_rel, mt)
+            elif isinstance(stored_paths, dict):
+                nas_fp = str(stored_paths.get(t_id) or "")
+            elif isinstance(stored_paths, list) and stored_paths:
+                nas_fp = str(stored_paths[0] or "")
+            if not nas_fp or os.path.islink(nas_fp) or not os.path.isfile(nas_fp):
+                return False
+            try:
+                if os.stat(nas_fp).st_size <= 0:
+                    return False
+            except OSError:
+                return False
+    return True
 
 
 def _get_storage_targets_partition(settings: dict) -> tuple[list[dict], list[str]]:
@@ -306,14 +622,14 @@ def _collect_subtree_files(base_dir: str, subtree_rel: str) -> tuple[list[dict],
             records.append({
                 "rel_path": os.path.relpath(fp, base_dir).replace("\\", "/"),
                 "display_name": os.path.relpath(fp, subtree_abs).replace("\\", "/"),
-                "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "is_video": is_video_file(fname),
+                "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "mtime_ns": int(st.st_mtime_ns), "is_video": is_video_file(fname),
             })
     return records, has_sym, has_tmp
 
 
 def _verify_outbox_unit(unit_rel_dir, records, has_sym, has_tmp, cat_entry, media_type, nas_state,
                         active_nas, active_cloud, locked, failed, is_show_meta=False, known_meta=None,
-                        is_loose_file=False) -> tuple[str, bool]:
+                        is_loose_file=False, outbox_ledger=None, show_meta_cloud_ok=False) -> tuple[str, bool]:
     if locked:
         return "in_progress", False
     if failed or has_sym or has_tmp:
@@ -375,7 +691,14 @@ def _verify_outbox_unit(unit_rel_dir, records, has_sym, has_tmp, cat_entry, medi
         return "incomplete", False
     if any_missing:
         return ("local_only" if (is_show_meta or not any_found) else "incomplete"), False
-    return ("nas_only_cloud_unverified", False) if active_cloud else ("synced", True)
+    if not active_cloud:
+        return "synced", True
+    if is_show_meta:
+        return ("synced", True) if show_meta_cloud_ok else ("nas_only_cloud_unverified", False)
+    video_recs = [r for r in records if r["is_video"]]
+    if video_recs and _all_videos_verified_in_cloud_ledger(video_recs, active_cloud, outbox_ledger):
+        return "synced", True
+    return "nas_only_cloud_unverified", False
 
 
 def _ser_files(records: list[dict], preselected: bool) -> list[dict]:
@@ -417,7 +740,7 @@ def _is_series_dir(proj_abs: str, cat_entry: dict | None) -> bool:
     return False
 
 
-def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cloud, claimed, failed, cats) -> list[dict]:
+def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cloud, claimed, failed, cats, outbox_ledger=None) -> list[dict]:
     if not outbox_dir or not os.path.isdir(outbox_dir):
         return []
     known_meta = _get_known_series_meta_lower(settings)
@@ -451,10 +774,10 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
                     st = os.stat(e_abs)
                 except OSError:
                     continue
-                rec = {"rel_path": e_rel, "display_name": entry, "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "is_video": is_video_file(entry)}
+                rec = {"rel_path": e_rel, "display_name": entry, "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "mtime_ns": int(st.st_mtime_ns), "is_video": is_video_file(entry)}
                 locked = is_outbox_rel_claimed(e_rel, claimed, category_entries=cats)
                 err = is_outbox_rel_claimed(e_rel, failed, category_entries=cats)
-                status, pre = _verify_outbox_unit(rel_dir, [rec], False, _dir_has_temp_files(abs_dir), cur_cat, (cur_cat.get("media_type") if cur_cat else None) or "movie", nas_state, active_nas, active_cloud, locked, err, is_loose_file=True)
+                status, pre = _verify_outbox_unit(rel_dir, [rec], False, _dir_has_temp_files(abs_dir), cur_cat, (cur_cat.get("media_type") if cur_cat else None) or "movie", nas_state, active_nas, active_cloud, locked, err, is_loose_file=True, outbox_ledger=outbox_ledger)
                 projects.append({"project_id": f"outbox:{e_rel}", "kind": "loose_file", "category": cur_cat["display_name"] if cur_cat else "", "title": entry, "rel_path": e_rel, "size_bytes": rec["size_bytes"], "status": status, "locked": locked, "preselected": pre, "files": _ser_files([rec], pre), "seasons": [], "show_metadata": None})
 
     def _build_project(proj_rel, proj_abs, title, cat_entry):
@@ -465,7 +788,7 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
                 return None
             locked = is_outbox_rel_claimed(proj_rel, claimed, category_entries=cats)
             err = is_outbox_rel_claimed(proj_rel, failed, category_entries=cats)
-            status, pre = _verify_outbox_unit(proj_rel, recs, sym, tmp, cat_entry, "movie", nas_state, active_nas, active_cloud, locked, err)
+            status, pre = _verify_outbox_unit(proj_rel, recs, sym, tmp, cat_entry, "movie", nas_state, active_nas, active_cloud, locked, err, outbox_ledger=outbox_ledger)
             return {"project_id": f"outbox:{proj_rel}", "kind": "movie", "category": cat_label, "title": title, "rel_path": proj_rel, "size_bytes": sum(r["size_bytes"] for r in recs), "status": status, "locked": locked, "preselected": pre, "files": _ser_files(recs, pre), "seasons": [], "show_metadata": None}
 
         s_whole_locked = is_outbox_rel_claimed(proj_rel, claimed, category_entries=cats, series_folder_name=title, match_descendants=False)
@@ -488,7 +811,7 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
                 recs, sym, tmp = _collect_subtree_files(outbox_dir, c_rel)
                 s_lck = s_whole_locked or is_outbox_rel_claimed(c_rel, claimed, category_entries=cats, series_folder_name=title)
                 s_err = s_whole_err or is_outbox_rel_claimed(c_rel, failed, category_entries=cats, series_folder_name=title)
-                s_st, s_pre = _verify_outbox_unit(c_rel, recs, sym, tmp, cat_entry, "series", nas_state, active_nas, active_cloud, s_lck, s_err)
+                s_st, s_pre = _verify_outbox_unit(c_rel, recs, sym, tmp, cat_entry, "series", nas_state, active_nas, active_cloud, s_lck, s_err, outbox_ledger=outbox_ledger)
                 seasons.append({"season_id": f"outbox:{c_rel}", "title": child, "rel_path": c_rel, "episode_count": sum(1 for r in recs if r["is_video"]), "size_bytes": sum(r["size_bytes"] for r in recs), "status": s_st, "locked": s_lck, "preselected": s_pre, "files": _ser_files(recs, s_pre)})
             elif os.path.isfile(c_abs) and not is_ignorable_os_file(child):
                 if is_temp_or_partial_file(child):
@@ -496,7 +819,7 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
                 else:
                     try:
                         st = os.stat(c_abs)
-                        meta_recs.append({"rel_path": c_rel, "display_name": child, "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "is_video": is_video_file(child)})
+                        meta_recs.append({"rel_path": c_rel, "display_name": child, "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "mtime_ns": int(st.st_mtime_ns), "is_video": is_video_file(child)})
                     except OSError:
                         meta_tmp = True
 
@@ -505,7 +828,8 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
         locked_any = s_whole_locked or any(s["locked"] for s in seasons)
         show_meta = None
         if meta_recs or meta_tmp:
-            m_st, m_ok = _verify_outbox_unit(proj_rel, meta_recs, meta_sym, meta_tmp, cat_entry, "series", nas_state, active_nas, active_cloud, locked_any, s_whole_err, is_show_meta=True, known_meta=known_meta)
+            all_seasons_synced = bool(seasons) and all(s["status"] == "synced" and not s["locked"] for s in seasons)
+            m_st, m_ok = _verify_outbox_unit(proj_rel, meta_recs, meta_sym, meta_tmp, cat_entry, "series", nas_state, active_nas, active_cloud, locked_any, s_whole_err, is_show_meta=True, known_meta=known_meta, outbox_ledger=outbox_ledger, show_meta_cloud_ok=all_seasons_synced)
             m_pre = bool(m_ok and m_st == "synced" and not locked_any and all(s["status"] == "synced" and not s["locked"] for s in seasons))
             show_meta = {"size_bytes": sum(r["size_bytes"] for r in meta_recs), "status": m_st, "locked": locked_any, "preselected": m_pre, "files": _ser_files(meta_recs, m_pre)}
 
@@ -533,9 +857,20 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
     return projects
 
 
-def _scan_inbox_projects(inbox_dir: str, claimed_scopes: dict) -> list[dict]:
+def _scan_inbox_projects(
+    inbox_dir: str,
+    claimed_scopes: dict,
+    nas_state: str = "offline",
+    active_nas: list[dict] | None = None,
+    active_cloud: list[str] | None = None,
+    cats: list[dict] | None = None,
+    inbox_ledger: dict | None = None,
+) -> list[dict]:
     if not inbox_dir or not os.path.isdir(inbox_dir):
         return []
+    eff_nas = active_nas or []
+    eff_cloud = active_cloud or []
+    eff_cats = cats or []
     projects = []
     try:
         entries = sorted(os.listdir(inbox_dir), key=_natural_sort_key)
@@ -561,37 +896,52 @@ def _scan_inbox_projects(inbox_dir: str, claimed_scopes: dict) -> list[dict]:
                         elif is_ignorable_os_file(fn):
                             try:
                                 st = os.stat(fp)
-                                recs.append({"rel_path": os.path.relpath(fp, inbox_dir).replace("\\", "/"), "display_name": os.path.relpath(fp, e_abs).replace("\\", "/"), "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "is_video": False})
+                                recs.append({"rel_path": os.path.relpath(fp, inbox_dir).replace("\\", "/"), "display_name": os.path.relpath(fp, e_abs).replace("\\", "/"), "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "mtime_ns": int(st.st_mtime_ns), "is_video": False})
                             except OSError:
                                 pass
             if not recs:
                 continue
             if locked:
-                status, pre = "in_progress", False
+                status, group, pre = "in_progress", "in_progress", False
             else:
                 vids = [(r["display_name"], r["size_bytes"]) for r in recs if r["is_video"]]
                 samples = find_sample_video_files(vids, relative_to_project=True)
-                has_main = any(p not in samples for p, _ in vids)
-                status, pre = ("junk", True) if (not has_main and not sym and not tmp) else ("unprocessed", False)
-            projects.append({"project_id": f"inbox:{entry}", "kind": "inbox_folder", "group": status, "title": entry, "rel_path": entry, "size_bytes": sum(r["size_bytes"] for r in recs), "status": status, "locked": locked, "preselected": pre, "files": _ser_files(recs, pre)})
+                main_video_recs = [r for r in recs if r["is_video"] and r["display_name"] not in samples]
+                if not main_video_recs and not sym and not tmp:
+                    status, group, pre = "junk", "junk", True
+                elif (
+                    main_video_recs
+                    and not sym
+                    and not tmp
+                    and all(_is_inbox_video_verified(r, inbox_ledger, nas_state, eff_nas, eff_cloud, eff_cats) for r in main_video_recs)
+                ):
+                    status, group, pre = "synced_inbox_original", "synced_original", True
+                else:
+                    status, group, pre = "unprocessed", "unprocessed", False
+            projects.append({"project_id": f"inbox:{entry}", "kind": "inbox_folder", "group": group, "title": entry, "rel_path": entry, "size_bytes": sum(r["size_bytes"] for r in recs), "status": status, "locked": locked, "preselected": pre, "files": _ser_files(recs, pre)})
         elif os.path.isfile(e_abs):
             try:
                 st = os.stat(e_abs)
             except OSError:
                 continue
             is_vid = is_video_file(entry)
-            rec = {"rel_path": entry, "display_name": entry, "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "is_video": is_vid}
+            rec = {"rel_path": entry, "display_name": entry, "size_bytes": int(st.st_size), "mtime": float(st.st_mtime), "mtime_ns": int(st.st_mtime_ns), "is_video": is_vid}
             if locked:
-                status, pre = "in_progress", False
+                status, group, pre = "in_progress", "in_progress", False
             elif is_temp_or_partial_file(entry):
-                status, pre = "unprocessed", False
+                status, group, pre = "unprocessed", "unprocessed", False
             elif is_vid:
-                status, pre = ("junk", True) if "sample" in entry.lower() else ("unprocessed", False)
+                if "sample" in entry.lower():
+                    status, group, pre = "junk", "junk", True
+                elif _is_inbox_video_verified(rec, inbox_ledger, nas_state, eff_nas, eff_cloud, eff_cats):
+                    status, group, pre = "synced_inbox_original", "synced_original", True
+                else:
+                    status, group, pre = "unprocessed", "unprocessed", False
             elif entry.lower().endswith(_INBOX_LOOSE_JUNK_EXTS) or is_ignorable_os_file(entry):
-                status, pre = "junk", True
+                status, group, pre = "junk", "junk", True
             else:
-                status, pre = "unprocessed", False
-            projects.append({"project_id": f"inbox:{entry}", "kind": "loose_file", "group": status, "title": entry, "rel_path": entry, "size_bytes": rec["size_bytes"], "status": status, "locked": locked, "preselected": pre, "files": _ser_files([rec], pre)})
+                status, group, pre = "unprocessed", "unprocessed", False
+            projects.append({"project_id": f"inbox:{entry}", "kind": "loose_file", "group": group, "title": entry, "rel_path": entry, "size_bytes": rec["size_bytes"], "status": status, "locked": locked, "preselected": pre, "files": _ser_files([rec], pre)})
     return projects
 
 
@@ -622,8 +972,9 @@ def build_cleanup_preview(settings=None, scan_inbox=True, scan_output=True, nas_
     claimed = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
     failed = get_failed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
     cats = _build_category_entries(settings)
-    out_projs = _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cloud, claimed, failed, cats) if scan_output else []
-    in_projs = _scan_inbox_projects(inbox_dir, claimed) if scan_inbox else []
+    ledger = load_sync_ledger()
+    out_projs = _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cloud, claimed, failed, cats, outbox_ledger=ledger["outbox_transfers"]) if scan_output else []
+    in_projs = _scan_inbox_projects(inbox_dir, claimed, nas_state=nas_state, active_nas=active_nas, active_cloud=active_cloud, cats=cats, inbox_ledger=ledger["inbox_originals"]) if scan_inbox else []
     return {
         "nas_state": nas_state,
         "nas_message": nas_msg,
@@ -634,6 +985,168 @@ def build_cleanup_preview(settings=None, scan_inbox=True, scan_output=True, nas_
         "inbox_projects": in_projs,
         "summary": _compute_preview_summary(out_projs, in_projs),
     }
+
+
+def _filter_suggest_snapshot_live(snapshot: dict, settings: dict) -> dict:
+    inbox_dir, outbox_dir = settings.get("inbox_dir") or "", settings.get("outbox_dir") or ""
+    claimed = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    cats = _build_category_entries(settings)
+
+    outbox_proj_count = 0
+    inbox_proj_count = 0
+    file_count = 0
+    reclaimable_bytes = 0
+
+    for proj in snapshot.get("outbox_projects") or []:
+        rel = str(proj.get("rel_path") or "")
+        if proj.get("kind") == "series":
+            title = proj.get("title")
+            if is_outbox_rel_claimed(rel, claimed, category_entries=cats, series_folder_name=title, match_descendants=False):
+                continue
+            series_files = 0
+            series_bytes = 0
+            any_season_claimed = False
+            for season in proj.get("seasons") or []:
+                s_rel = str(season.get("rel_path") or "")
+                if season.get("locked") or is_outbox_rel_claimed(s_rel, claimed, category_entries=cats, series_folder_name=title):
+                    any_season_claimed = True
+                    continue
+                if season.get("preselected"):
+                    for f in season.get("files") or []:
+                        if f.get("preselected"):
+                            series_files += 1
+                            series_bytes += int(f.get("size_bytes", 0))
+            meta = proj.get("show_metadata")
+            if (
+                isinstance(meta, dict)
+                and not any_season_claimed
+                and not meta.get("locked")
+                and meta.get("preselected")
+                and not is_outbox_rel_claimed(rel, claimed, category_entries=cats, series_folder_name=title)
+            ):
+                for f in meta.get("files") or []:
+                    if f.get("preselected"):
+                        series_files += 1
+                        series_bytes += int(f.get("size_bytes", 0))
+            if series_files > 0:
+                outbox_proj_count += 1
+                file_count += series_files
+                reclaimable_bytes += series_bytes
+        else:
+            if proj.get("locked") or not proj.get("preselected"):
+                continue
+            if is_outbox_rel_claimed(rel, claimed, category_entries=cats):
+                continue
+            p_files = 0
+            p_bytes = 0
+            for f in proj.get("files") or []:
+                if f.get("preselected"):
+                    p_files += 1
+                    p_bytes += int(f.get("size_bytes", 0))
+            if p_files > 0:
+                outbox_proj_count += 1
+                file_count += p_files
+                reclaimable_bytes += p_bytes
+
+    for proj in snapshot.get("inbox_projects") or []:
+        rel = str(proj.get("rel_path") or "")
+        if proj.get("locked") or not proj.get("preselected"):
+            continue
+        if is_inbox_rel_claimed(rel, claimed):
+            continue
+        p_files = 0
+        p_bytes = 0
+        for f in proj.get("files") or []:
+            if f.get("preselected"):
+                p_files += 1
+                p_bytes += int(f.get("size_bytes", 0))
+        if p_files > 0:
+            inbox_proj_count += 1
+            file_count += p_files
+            reclaimable_bytes += p_bytes
+
+    total_projects = outbox_proj_count + inbox_proj_count
+    return {
+        "suggest": total_projects >= 1,
+        "project_count": total_projects,
+        "file_count": file_count,
+        "reclaimable_bytes": reclaimable_bytes,
+        "outbox_project_count": outbox_proj_count,
+        "inbox_project_count": inbox_proj_count,
+        "nas_state": snapshot.get("nas_state", "offline"),
+        "nas_message": snapshot.get("nas_message", ""),
+        "cloud_targets_active": list(snapshot.get("cloud_targets_active") or []),
+        "updated_at": snapshot.get("updated_at"),
+    }
+
+
+def get_cleanup_suggestion(settings=None, force: bool = False, nas_health_fn=None) -> dict:
+    """Returns cached cleanup suggestion (15-min TTL, single-flight) with live RAM claim filtering."""
+    global _suggest_cache_snapshot, _suggest_cache_time, _suggest_inflight_event
+
+    force_scan = bool(force)
+    snapshot = None
+    eff_settings = settings
+
+    while True:
+        with _suggest_cache_lock:
+            now = time.monotonic()
+            if (
+                not force_scan
+                and _suggest_cache_snapshot is not None
+                and (now - _suggest_cache_time) < _SUGGEST_TTL_S
+            ):
+                snapshot = _suggest_cache_snapshot
+                break
+            if _suggest_inflight_event is not None:
+                wait_ev = _suggest_inflight_event
+                is_leader = False
+            else:
+                wait_ev = threading.Event()
+                _suggest_inflight_event = wait_ev
+                start_gen = _suggest_cache_generation
+                is_leader = True
+
+        if not is_leader:
+            wait_ev.wait(timeout=30.0)
+            force_scan = False
+            continue
+
+        try:
+            # Load fresh settings strictly after capturing start_gen so any concurrent
+            # settings update + invalidation bumps generation past start_gen and blocks
+            # publishing a stale-configuration snapshot.
+            eff_settings = settings if settings is not None else (load_settings() or {})
+            preview = build_cleanup_preview(
+                settings=eff_settings,
+                scan_inbox=True,
+                scan_output=True,
+                nas_health_fn=nas_health_fn,
+                bypass_nas_cache=bool(force),
+            )
+            snapshot = {
+                "nas_state": preview.get("nas_state", "offline"),
+                "nas_message": preview.get("nas_message", ""),
+                "cloud_targets_active": list(preview.get("cloud_targets_active") or []),
+                "outbox_projects": preview.get("outbox_projects") or [],
+                "inbox_projects": preview.get("inbox_projects") or [],
+                "updated_at": time.time(),
+            }
+            done_mono = time.monotonic()
+            with _suggest_cache_lock:
+                if _suggest_cache_generation == start_gen:
+                    _suggest_cache_snapshot = snapshot
+                    _suggest_cache_time = done_mono
+            break
+        finally:
+            with _suggest_cache_lock:
+                if _suggest_inflight_event is wait_ev:
+                    _suggest_inflight_event = None
+            wait_ev.set()
+
+    if eff_settings is None:
+        eff_settings = load_settings() or {}
+    return _filter_suggest_snapshot_live(snapshot, eff_settings)
 
 
 def extract_verified_safe_rel_paths(preview: dict) -> tuple[set[str], set[str]]:
@@ -767,23 +1280,32 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
                     return {"error": f"Bereinigung blockiert: Datei ist nicht als synchronisiert oder Junk bestätigt ({prefix}/{raw_f})."}, 409
 
     deleted_files, deleted_dirs = [], []
-    for prefix, base_dir, items, is_claimed in (
-        ("inbox", inbox_dir, val_in, lambda r, s: is_inbox_rel_claimed(r, s)),
-        ("output", outbox_dir, val_out, lambda r, s: is_outbox_rel_claimed(r, s, category_entries=cats)),
-    ):
-        for raw_f, posix_rel, _ in items:
-            if is_claimed(posix_rel, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)):
-                return {"error": f"Bereinigung abgebrochen: Ein neuer Job sperrt {prefix}/{raw_f}.", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 409
-            try:
-                _, path_f = validate_clean_rel_path(base_dir, raw_f, is_path_allowed_fn, abspath_fn=abspath_fn)
-            except CleanupValidationError as err:
-                return {"error": str(err), "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 400
-            if exists_fn(path_f):
+    moved_in_rels, moved_out_rels = [], []
+    try:
+        for prefix, base_dir, items, is_claimed, moved_bucket in (
+            ("inbox", inbox_dir, val_in, lambda r, s: is_inbox_rel_claimed(r, s), moved_in_rels),
+            ("output", outbox_dir, val_out, lambda r, s: is_outbox_rel_claimed(r, s, category_entries=cats), moved_out_rels),
+        ):
+            for raw_f, posix_rel, _ in items:
+                if is_claimed(posix_rel, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)):
+                    return {"error": f"Bereinigung abgebrochen: Ein neuer Job sperrt {prefix}/{raw_f}.", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 409
                 try:
-                    send_to_trash_fn(path_f, force=False)
-                    deleted_files.append(f"{prefix}/{raw_f}")
-                except Exception as exc:
-                    return {"error": f"Quarantäne-Fehler bei {prefix}/{raw_f}: {exc}", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 500
+                    _, path_f = validate_clean_rel_path(base_dir, raw_f, is_path_allowed_fn, abspath_fn=abspath_fn)
+                except CleanupValidationError as err:
+                    return {"error": str(err), "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 400
+                if exists_fn(path_f):
+                    try:
+                        send_to_trash_fn(path_f, force=False)
+                        deleted_files.append(f"{prefix}/{raw_f}")
+                        moved_bucket.append(posix_rel)
+                    except Exception as exc:
+                        return {"error": f"Quarantäne-Fehler bei {prefix}/{raw_f}: {exc}", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 500
+    finally:
+        if moved_in_rels or moved_out_rels:
+            try:
+                prune_sync_ledger_paths(inbox_rel_paths=moved_in_rels, outbox_rel_paths=moved_out_rels)
+            except Exception as exc:
+                log_message(f"⚠️ Sync-Ledger konnte nach Bereinigung nicht bereinigt werden: {exc}")
 
     try:
         for prefix, base_dir, claim_fn, initial_claim_fn in (

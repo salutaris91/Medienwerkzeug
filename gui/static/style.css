@@ -5119,3 +5119,38 @@ dialog.mw-clean-dialog[open] { display: flex; flex-direction: column; }
 }
 .mw-clean-dialog-footer { padding: 12px 20px; border-top: 1px solid var(--border-glass); background: var(--bg-card); }
 .mw-clean-selection-summary { font-size: 0.85rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+/* ROADMAP #107 E2: Ruhiges Startseiten-Vorschlagsbanner */
+.cleanup-suggestion-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 14px;
+    margin-bottom: 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-glass);
+    border-left: 3px solid var(--success);
+    border-radius: var(--radius-md, 8px);
+    font-size: 0.85rem;
+    color: var(--text-main);
+    font-variant-numeric: tabular-nums;
+}
+.cleanup-suggestion-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    flex-wrap: wrap;
+}
+.cleanup-suggestion-text {
+    color: var(--text-main);
+    line-height: 1.4;
+}
+.cleanup-suggestion-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}

@@ -174,10 +174,20 @@ Projektbezogene Aufräum-Vorschau für Inbox und Outbox inkl. Live-NAS-Abgleich 
 - **Parameter (Query oder JSON-Body):** `inbox` (`bool`), `output` (`bool`). Werden weder `inbox` noch `output` übergeben, werden standardmäßig **beide** Bereiche (`inbox=true`, `output=true`) gescannt.
 - **Antwort (HTTP `200`):**
   - `nas_state` (`"connected" | "offline" | "unconfigured"`), `nas_message` (`string`), `cloud_targets_active` (`list[str]`)
-  - `outbox_projects` (`list[object]`): Gruppiert nach echten Filmen/Dokus (`kind: "movie"`), Serien (`kind: "series"` mit `seasons[]` und `show_metadata` gemäß F5-Regel) sowie losen Dateien (`kind: "loose_file"`); Statuswerte: `synced`, `nas_only_cloud_unverified` (F2 bei aktivem Cloud-Ziel), `local_only`, `incomplete`, `in_progress` (`locked: true`), `unverified_offline`.
-  - `inbox_projects` (`list[object]`): Gruppiert nach `junk` (`preselected: true`), `unprocessed` (`preselected: false`, F4) und `in_progress` (`locked: true`).
+  - `outbox_projects` (`list[object]`): Gruppiert nach echten Filmen/Dokus (`kind: "movie"`), Serien (`kind: "series"` mit `seasons[]` und `show_metadata` gemäß F5-Regel) sowie losen Dateien (`kind: "loose_file"`); Statuswerte: `synced` (bei aktivem Cloud-Ziel erst nach NAS-Live- UND Cloud-Ledger-Bestätigung pro Hauptvideo in `data/sync_ledger.json`), `nas_only_cloud_unverified` (F2 bei fehlendem Cloud-Ledger-Nachweis), `local_only`, `incomplete`, `in_progress` (`locked: true`), `unverified_offline`.
+  - `inbox_projects` (`list[object]`): Gruppiert nach `synced_original` (`status: "synced_inbox_original"`, `preselected: true` für verifizierte konvertierte Nicht-`.mkv`-Originale mit Live-NAS-Nachweis), `junk` (`preselected: true`), `unprocessed` (`preselected: false`, F4) und `in_progress` (`locked: true`).
   - `summary`: `{preselected_projects, preselected_files, preselected_bytes, outbox_preselected_projects, inbox_preselected_projects}`.
   - `inbox_files`, `output_files` (`list[{rel_path, size_bytes}]`): Abwärtskompatible flache Dateilisten.
+
+### `GET /api/cleanup/suggest`
+Liefert eine gecachte Zusammenfassung aufräumbarer (synchronisierter oder als Junk eingestufter) Inbox- und Outbox-Projekte für das ruhige Startseiten-Banner (`#cleanup-suggestion-banner`).
+- **Query-Parameter:** `force` (`bool`, optional, z. B. `?force=1` erzwingt einen frischen Scan unter Umgehung des 15-Minuten-TTL-Caches).
+- **Caching & Konsistenz:** 15-Minuten-RAM-Snapshot mit Single-Flight-Schutz und zentraler Invalidierung über `invalidate_inbox_cache()`, `POST /api/settings` sowie nach `process_worker`; jeder Lesezugriff filtert den gecachten Snapshot zusätzlich live im RAM gegen `get_claimed_cleanup_scopes()`, sodass frisch gestartete oder eingereihte Jobs sofort herausfallen.
+- **Antwort (HTTP `200`):**
+  - `suggest` (`bool`): `true` ab `project_count >= 1`
+  - `project_count` (`int`), `file_count` (`int`), `reclaimable_bytes` (`int`)
+  - `outbox_project_count` (`int`), `inbox_project_count` (`int`)
+  - `nas_state` (`"connected" | "offline" | "unconfigured"`), `nas_message` (`string`), `cloud_targets_active` (`list[str]`), `updated_at` (`float`)
 
 ### `POST /api/paths-clean` · `POST /api/paths/clean`
 Verschiebt ausgewählte lokale Arbeitskopien aus Inbox und/oder Outbox über `trash.send_to_trash(..., force=False)` in die Quarantäne und räumt anschließend leere (oder nur noch harmlose OS-Metadateien wie `.DS_Store`, `Thumbs.db`, `desktop.ini`, `._*` enthaltende), ungesperrte Unterordner mit `followlinks=False` auf.
