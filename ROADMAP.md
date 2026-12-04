@@ -2646,7 +2646,7 @@ Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picke
 
 ## 107. Automatischer Aufräum-Vorschlag für synchronisierte Inbox-/Outbox-Bestände & Projekt-Darstellung
 
-- [ ] **Status:** Offen (Idee Alex, 2026-12-04; baut fachlich auf #45 auf)
+- [ ] **Status:** In Arbeit — Etappe E1 umgesetzt (2026-12-04: Symlink-/Confinement- & `force=False`-Härtung in `gui/core/trash.py` & `/api/paths/clean`, lock-freie Queue-Schnappschüsse & bidirektionale Inbox-/Outbox-Job-Sperren in `gui/core/jobs.py`, Live-NAS-Sync-Engine & echte Film-/Serien-/Staffel-Projektgruppierung inkl. F2/F4/F5 in `gui/core/cleanup.py` & `/api/paths/preview_clean`, natives `<dialog id="paths-clean-dialog">` mit `<details>`-Projektbaum, 5-Theme-`.btn-warning`-Kontrast und F4-Zweistufen-Schutz); Etappe E2 (Sync-Ledger & Startseiten-Vorschlag) offen (baut fachlich auf #45 auf)
 
 **Einordnung / Priorität:** Mittel — Alltags-Komfort und Speicher-Hygiene für NAS-/Docker-Setups.
 

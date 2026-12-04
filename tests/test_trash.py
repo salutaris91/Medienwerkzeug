@@ -140,6 +140,33 @@ def test_symlink_resolution(mock_roots, mock_realpath, mock_exists):
         send_to_trash("/allowed/symlink_to_outside")
 
 
+def test_intact_and_broken_symlinks_inside_allowed_roots_are_blocked(tmp_path):
+    """Testfall 6b (ROADMAP #107 E1-AK1): Intakte & defekte Symlinks innerhalb erlaubter Zonen werden blockiert"""
+    inbox_dir = tmp_path / "inbox"
+    nas_dir = tmp_path / "nas"
+    inbox_dir.mkdir()
+    nas_dir.mkdir()
+
+    nas_file = nas_dir / "real_movie.mkv"
+    nas_file.write_bytes(b"nas-content")
+    intact_link = inbox_dir / "link_to_nas.mkv"
+    intact_link.symlink_to(nas_file)
+
+    broken_link = inbox_dir / "broken_offline_nas.mkv"
+    broken_link.symlink_to(nas_dir / "offline_missing.mkv")
+
+    allowed = [os.path.realpath(str(inbox_dir)), os.path.realpath(str(nas_dir))]
+    with patch("gui.core.trash.get_allowed_roots", return_value=allowed):
+        with pytest.raises(TrashError, match="Symlink-Quarantäne"):
+            send_to_trash(str(intact_link), force=False)
+        with pytest.raises(TrashError, match="Symlink-Quarantäne"):
+            send_to_trash(str(broken_link), force=False)
+
+    assert nas_file.exists(), "NAS target must remain untouched"
+    assert intact_link.is_symlink()
+    assert broken_link.is_symlink()
+
+
 @patch("gui.core.trash.os.path.exists")
 @patch("gui.core.trash.os.path.realpath", side_effect=lambda x: x)
 @patch("gui.core.trash.get_allowed_roots", return_value=["/allowed"])
