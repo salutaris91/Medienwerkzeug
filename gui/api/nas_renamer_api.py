@@ -1,9 +1,18 @@
 import os
 from flask import Blueprint, request, jsonify
 import gui.core.nas_renamer as nas_renamer
+from gui.core.helpers import log_message
 from gui.core.utils import load_settings
 
 nas_renamer_api = Blueprint('nas_renamer_api', __name__)
+
+
+def _invalidate_similar_titles_cache_safe(action_label: str) -> None:
+    try:
+        from gui.core.similar_titles import invalidate_similar_titles_cache
+        invalidate_similar_titles_cache()
+    except Exception as exc:
+        log_message(f"⚠️ Ähnliche-Titel-Cache konnte nach {action_label} nicht invalidiert werden: {exc}")
 
 def _get_nas_destination(destination_id, folder_name):
     settings = load_settings()
@@ -68,6 +77,7 @@ def handle_api_nas_renamer_apply():
     
     try:
         result = nas_renamer.apply_renames(target_folder, rename_plan)
+        _invalidate_similar_titles_cache_safe("NAS-Renamer Apply")
         return jsonify(result)
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -86,6 +96,7 @@ def handle_api_nas_renamer_rollback():
         
     try:
         result = nas_renamer.rollback_renames(transaction_id)
+        _invalidate_similar_titles_cache_safe("NAS-Renamer Rollback")
         return jsonify(result)
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

@@ -1,9 +1,9 @@
-import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=137';
-import { formatBytes } from './format.js?v=137';
+import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=138';
+import { formatBytes } from './format.js?v=138';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=137';
+} from './preview_render.js?v=138';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 
@@ -557,6 +557,7 @@ export function createFilmWizard(options = {}) {
     let searchRequestSeq = 0;
     let metadataRequestSeq = 0;
     let previewRequestSeq = 0;
+    let prefetchedPreview = null;
     let currentPreviewPayload = null;
     let hasValidPreview = false;
     let isExecutingProcess = false;
@@ -1416,16 +1417,196 @@ export function createFilmWizard(options = {}) {
         }
     }
 
-    async function loadStep4Preview() {
+    function buildPreviewRequestPayload(basePayload = buildMovieBasePayload()) {
+        const { artwork_overrides: _omitArtwork, ...previewBody } = basePayload || {};
+        return previewBody;
+    }
+
+    function computePreviewCacheKey(basePayload) {
+        const payload = basePayload || {};
+        const overrideYear = (payload.nfo_overrides && payload.nfo_overrides.movie && payload.nfo_overrides.movie.year) || "";
+        return JSON.stringify([
+            payload.media_type || "movie",
+            payload.project_name || "",
+            payload.movie_name || "",
+            String(payload.movie_id ?? ""),
+            String(payload.provider || ""),
+            Boolean(payload.copy_to_nas),
+            Boolean(payload.copy_to_pcloud),
+            String(payload.destination_id ?? ""),
+            String(payload.nas_destination_id ?? ""),
+            String(payload.pcloud_destination_id ?? ""),
+            String(overrideYear),
+        ]);
+    }
+
+    function prefetchStep4Preview() {
+        if (!fetchFn || !currentProjectName || !selectedMovie) return null;
+        const basePayload = buildMovieBasePayload();
+        const previewKey = computePreviewCacheKey(basePayload);
+        const reqBody = buildPreviewRequestPayload(basePayload);
+        const expectedSession = sessionSeq;
+
+        if (
+            prefetchedPreview &&
+            prefetchedPreview.session === expectedSession &&
+            prefetchedPreview.key === previewKey
+        ) {
+            return prefetchedPreview.promise;
+        }
+
+        const entry = {
+            session: expectedSession,
+            key: previewKey,
+            promise: null,
+            resolved: null,
+        };
+        prefetchedPreview = entry;
+
+        entry.promise = (async () => {
+            try {
+                const res = await fetchFn("/api/preview_process", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(reqBody),
+                });
+                if (!res || !res.ok) {
+                    let errorMsg = `HTTP ${res ? res.status : "Fehler"}`;
+                    if (res && typeof res.json === "function") {
+                        try {
+                            const errData = await res.json();
+                            if (errData && (errData.error || errData.message)) {
+                                errorMsg = errData.error || errData.message;
+                            }
+                        } catch (_) {}
+                    }
+                    if (prefetchedPreview === entry) prefetchedPreview = null;
+                    return { status: "error", error: new Error(errorMsg) };
+                }
+
+                const data = await res.json();
+                if (data && data.error) {
+                    if (prefetchedPreview === entry) prefetchedPreview = null;
+                    return { status: "error", error: new Error(data.error) };
+                }
+                if (
+                    !data ||
+                    typeof data !== "object" ||
+                    typeof data.destination !== "string" ||
+                    !Array.isArray(data.renames)
+                ) {
+                    if (prefetchedPreview === entry) prefetchedPreview = null;
+                    return { status: "invalid" };
+                }
+
+                if (prefetchedPreview === entry) {
+                    entry.resolved = data;
+                }
+                return { status: "ok", data };
+            } catch (err) {
+                if (prefetchedPreview === entry) prefetchedPreview = null;
+                return {
+                    status: "error",
+                    error: err instanceof Error ? err : new Error(String(err)),
+                };
+            }
+        })();
+
+        return entry.promise;
+    }
+
+    function applyLoadedStep4PreviewData(data, basePayload) {
+        const displayData = moveExistingNfoToJunk(data || {});
+        applyResultGroupState("renames", "Umbenennungen", displayData.renames);
+        applyResultGroupState("subs", "Untertitel & Extras", displayData.subs);
+        applyResultGroupState("junk", "Junk-Dateien", displayData.junk);
+
+        renderPreviewData(
+            {
+                similarBox: similarExistingBox,
+                similarText: similarExistingText,
+                dest: destEl,
+                listRenames,
+                listSubs,
+                listJunk,
+            },
+            displayData,
+            {
+                idPrefix: "mw-wizard-similar",
+                onLog: logFn,
+                isItemChecked: isPreviewItemChecked,
+            }
+        );
+        renderExistingNfoNote(displayData.movedNfoCount);
+
+        snapshotPreviewCheckboxState();
+        currentPreviewPayload = basePayload;
+        hasValidPreview = true;
+        if (queueActive && queueCurrentError === "Vorschau fehlgeschlagen") {
+            queueCurrentError = "";
+            renderQueueHeader();
+        }
+        updateExecuteButtonState();
+        lastPreviewVideoFiles = extractVideoFiles(displayData.renames);
+        refreshSizeEstimate();
+
+        return data;
+    }
+
+    async function loadStep4Preview({ force = false } = {}) {
         snapshotPreviewCheckboxState();
         const reqSeq = ++previewRequestSeq;
         const reqSession = sessionSeq;
         hideError();
         const basePayload = buildMovieBasePayload();
+        const previewKey = computePreviewCacheKey(basePayload);
+        const reqBody = buildPreviewRequestPayload(basePayload);
+
+        let matchedPrefetch = null;
+        if (force) {
+            prefetchedPreview = null;
+        } else if (
+            prefetchedPreview &&
+            prefetchedPreview.session === reqSession &&
+            prefetchedPreview.key === previewKey
+        ) {
+            matchedPrefetch = prefetchedPreview;
+            prefetchedPreview = null;
+        } else if (prefetchedPreview) {
+            prefetchedPreview = null;
+        }
+
         hasValidPreview = false;
         currentPreviewPayload = null;
-        updateExecuteButtonState();
         resetSizeEstimate();
+
+        if (matchedPrefetch && matchedPrefetch.resolved) {
+            try {
+                return applyLoadedStep4PreviewData(matchedPrefetch.resolved, basePayload);
+            } catch (err) {
+                if (reqSeq !== previewRequestSeq || reqSession !== sessionSeq || currentStep !== 4) return null;
+                hasValidPreview = false;
+                currentPreviewPayload = null;
+                updateExecuteButtonState();
+                const msg = err && err.message ? err.message : String(err);
+                if (destEl) destEl.textContent = "Vorschau konnte nicht geladen werden.";
+                if (listRenames) listRenames.innerHTML = "";
+                if (queueActive && !queueCurrentError) {
+                    queueCurrentError = "Vorschau fehlgeschlagen";
+                    if (queueItems[queueIndex]) queueItems[queueIndex].hadError = true;
+                    renderQueueHeader();
+                }
+                showError(`Vorschau fehlgeschlagen: ${msg}`, () => loadStep4Preview({ force: true }));
+                if (logFn) {
+                    try {
+                        logFn(`[System]: Vorschau fehlgeschlagen: ${msg}`);
+                    } catch (_) {}
+                }
+                return null;
+            }
+        }
+
+        updateExecuteButtonState();
 
         if (similarExistingBox && similarExistingBox.classList) {
             similarExistingBox.classList.add("hidden");
@@ -1445,10 +1626,21 @@ export function createFilmWizard(options = {}) {
         if (!fetchFn) return null;
 
         try {
+            if (matchedPrefetch && matchedPrefetch.promise) {
+                const outcome = await matchedPrefetch.promise;
+                if (reqSeq !== previewRequestSeq || reqSession !== sessionSeq || currentStep !== 4) return null;
+                if (outcome && outcome.status === "ok") {
+                    return applyLoadedStep4PreviewData(outcome.data, basePayload);
+                }
+                if (outcome && outcome.status === "error") {
+                    throw outcome.error || new Error("Vorschau fehlgeschlagen");
+                }
+            }
+
             const res = await fetchFn("/api/preview_process", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(basePayload),
+                body: JSON.stringify(reqBody),
             });
             if (reqSeq !== previewRequestSeq || reqSession !== sessionSeq || currentStep !== 4) return null;
 
@@ -1471,41 +1663,7 @@ export function createFilmWizard(options = {}) {
                 throw new Error(data.error);
             }
 
-            const displayData = moveExistingNfoToJunk(data || {});
-            applyResultGroupState("renames", "Umbenennungen", displayData.renames);
-            applyResultGroupState("subs", "Untertitel & Extras", displayData.subs);
-            applyResultGroupState("junk", "Junk-Dateien", displayData.junk);
-
-            renderPreviewData(
-                {
-                    similarBox: similarExistingBox,
-                    similarText: similarExistingText,
-                    dest: destEl,
-                    listRenames,
-                    listSubs,
-                    listJunk,
-                },
-                displayData,
-                {
-                    idPrefix: "mw-wizard-similar",
-                    onLog: logFn,
-                    isItemChecked: isPreviewItemChecked,
-                }
-            );
-            renderExistingNfoNote(displayData.movedNfoCount);
-
-            snapshotPreviewCheckboxState();
-            currentPreviewPayload = basePayload;
-            hasValidPreview = true;
-            if (queueActive && queueCurrentError === "Vorschau fehlgeschlagen") {
-                queueCurrentError = "";
-                renderQueueHeader();
-            }
-            updateExecuteButtonState();
-            lastPreviewVideoFiles = extractVideoFiles(displayData.renames);
-            refreshSizeEstimate();
-
-            return data;
+            return applyLoadedStep4PreviewData(data, basePayload);
         } catch (err) {
             if (reqSeq !== previewRequestSeq || reqSession !== sessionSeq || currentStep !== 4) return null;
             hasValidPreview = false;
@@ -1519,7 +1677,7 @@ export function createFilmWizard(options = {}) {
                 if (queueItems[queueIndex]) queueItems[queueIndex].hadError = true;
                 renderQueueHeader();
             }
-            showError(`Vorschau fehlgeschlagen: ${msg}`, () => loadStep4Preview());
+            showError(`Vorschau fehlgeschlagen: ${msg}`, () => loadStep4Preview({ force: true }));
             if (logFn) {
                 try {
                     logFn(`[System]: Vorschau fehlgeschlagen: ${msg}`);
@@ -2365,6 +2523,7 @@ export function createFilmWizard(options = {}) {
         if (currentStep === 4 && nextStepNum !== 4) {
             snapshotPreviewCheckboxState();
             previewRequestSeq += 1;
+            prefetchedPreview = null;
             hasValidPreview = false;
             currentPreviewPayload = null;
         }
@@ -2398,6 +2557,7 @@ export function createFilmWizard(options = {}) {
         if (currentStep === 3) {
             artworkSkipped = false;
             ensureArtworkCandidatesForStep3();
+            prefetchStep4Preview();
         }
         if (currentStep === 4) {
             renderSummary();
@@ -2605,6 +2765,7 @@ export function createFilmWizard(options = {}) {
         abortActiveSearch();
         lastExecutedSearchQuery = "";
         searchRequestSeq += 1;
+        prefetchedPreview = null;
         const reqSeq = ++metadataRequestSeq;
         selectedMovie = {
             id: String(movie.id || "manual"),
@@ -2838,6 +2999,7 @@ export function createFilmWizard(options = {}) {
         searchRequestSeq += 1;
         metadataRequestSeq += 1;
         previewRequestSeq += 1;
+        prefetchedPreview = null;
         hasValidPreview = false;
         currentPreviewPayload = null;
         clearPreviewCheckboxState();
@@ -2855,6 +3017,7 @@ export function createFilmWizard(options = {}) {
 
     function loadQueueItemAt(idx, { autoSearch = true } = {}) {
         if (!queueActive || idx < 0 || idx >= queueItems.length) return false;
+        prefetchedPreview = null;
         queueIndex = idx;
         queueCurrentError = "";
         userTouchedConvert = false;
@@ -2952,6 +3115,7 @@ export function createFilmWizard(options = {}) {
 
     function open(openOptions = {}) {
         sessionSeq += 1;
+        prefetchedPreview = null;
         if (openOptions.onProcessSuccess) onProcessSuccessCallback = openOptions.onProcessSuccess;
         if (openOptions.onClosed) onClosedCallback = openOptions.onClosed;
         if (openOptions.onPersistOptions) persistOptionsCallback = openOptions.onPersistOptions;
@@ -3023,6 +3187,7 @@ export function createFilmWizard(options = {}) {
         searchRequestSeq += 1;
         metadataRequestSeq += 1;
         previewRequestSeq += 1;
+        prefetchedPreview = null;
         artworkRequestSeq += 1;
         artworkSessionSeq += 1;
         uploadSeqByRole.poster += 1;
@@ -3253,28 +3418,28 @@ export function createFilmWizard(options = {}) {
         optCopyNas.addEventListener("change", () => {
             updateOptionSubcontainers();
             syncOptionBackToContext(optCopyNas, "movie-option-copy-nas", "checked");
-            if (currentStep === 4) loadStep4Preview();
+            if (currentStep === 4) loadStep4Preview({ force: true });
         });
     }
     if (optCopyPcloud && typeof optCopyPcloud.addEventListener === "function") {
         optCopyPcloud.addEventListener("change", () => {
             updateOptionSubcontainers();
             syncOptionBackToContext(optCopyPcloud, "movie-option-copy-pcloud", "checked");
-            if (currentStep === 4) loadStep4Preview();
+            if (currentStep === 4) loadStep4Preview({ force: true });
         });
     }
     if (optNasDest && typeof optNasDest.addEventListener === "function") {
         optNasDest.addEventListener("change", () => {
             updateOptionsSummary();
             syncOptionBackToContext(optNasDest, "movie-nas-destination", "value");
-            if (currentStep === 4) loadStep4Preview();
+            if (currentStep === 4) loadStep4Preview({ force: true });
         });
     }
     if (optPcloudDest && typeof optPcloudDest.addEventListener === "function") {
         optPcloudDest.addEventListener("change", () => {
             updateOptionsSummary();
             syncOptionBackToContext(optPcloudDest, "movie-pcloud-destination", "value");
-            if (currentStep === 4) loadStep4Preview();
+            if (currentStep === 4) loadStep4Preview({ force: true });
         });
     }
 

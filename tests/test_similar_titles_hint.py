@@ -9,6 +9,7 @@ from unittest.mock import patch
 import gui.core.persistence as persistence
 import gui.core.utils as core_utils
 from gui.core.similar_titles import (
+    clear_similar_titles_cache,
     find_movie_folders_by_id,
     find_similar_movie_folders_by_name,
 )
@@ -21,6 +22,8 @@ def _write_nfo(folder_path: Path, content: str, filename: str = "movie.nfo") -> 
 
 class TestSimilarTitlesHint(unittest.TestCase):
     def setUp(self):
+        clear_similar_titles_cache()
+        self.addCleanup(clear_similar_titles_cache)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.tmp_path = Path(self.temp_dir.name)
@@ -112,6 +115,7 @@ class TestSimilarTitlesHint(unittest.TestCase):
         ]
         for provider, nfo_filename, with_video in cases:
             with self.subTest(provider=provider, nfo_filename=nfo_filename):
+                clear_similar_titles_cache()
                 nas_folder = self.movies_dir / "X-Men - Der Film"
                 for existing in list(nas_folder.glob("*")) if nas_folder.exists() else []:
                     existing.unlink()
