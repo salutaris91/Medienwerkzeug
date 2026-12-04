@@ -643,8 +643,10 @@ class TestCleanupProjectsE1(unittest.TestCase):
 
         empty_seasons = {s["title"]: s for s in by_title["EmptyShow"]["seasons"]}
         self.assertIn("Staffel 2", empty_seasons)
-        self.assertEqual(empty_seasons["Staffel 2"]["status"], "local_only")
-        self.assertFalse(empty_seasons["Staffel 2"]["preselected"])
+        self.assertEqual(empty_seasons["Staffel 2"]["status"], "empty_dir")
+        self.assertTrue(empty_seasons["Staffel 2"]["preselected"])
+        self.assertEqual(len(empty_seasons["Staffel 2"]["files"]), 1)
+        self.assertEqual(empty_seasons["Staffel 2"]["files"][0]["rel_path"], "Serien/EmptyShow/Staffel 2")
         self.assertFalse(by_title["EmptyShow"]["show_metadata"]["preselected"])
 
     def test_regression_queue_only_jobs_multi_nas_targets_and_health_cache(self):
@@ -699,6 +701,126 @@ class TestCleanupProjectsE1(unittest.TestCase):
             clear_cleanup_caches()
             build_cleanup_preview(settings=cfg_changed, scan_inbox=False, scan_output=False)
             self.assertEqual(mock_health.call_count, 3)
+
+    # ------------------------------------------------------------------
+    # #107b: Leere Ordnerhüllen (empty_dir) & Kategorie-Stammordner-Schutz
+    # ------------------------------------------------------------------
+    def test_107b_empty_dir_dragon_ball_and_category_root_protection(self):
+        cfg = self._base_settings(
+            sync_categories=[
+                {"id": "movies", "name": "Filme", "nas_sub": "/Filme", "type": "movie"},
+                {"id": "series", "name": "Serien", "nas_sub": "/Serien", "type": "series"},
+                {"id": "dokus", "name": "Dokus", "nas_sub": "/Dokus", "type": "movie"},
+                {"id": "dokus_single", "name": "Einzelne Dokus", "nas_sub": "/Dokus/Einzelne Dokus", "type": "movie"},
+            ]
+        )
+        self._set_mock_settings(cfg)
+
+        db_root = os.path.join(self.outbox, "Serien", "Dragon Ball (1986)")
+        db_s1 = os.path.join(db_root, "Staffel 1")
+        _write_file(os.path.join(db_s1, ".DS_Store"), b"ds1")
+        _write_file(os.path.join(db_root, ".DS_Store"), b"ds0")
+        _write_file(os.path.join(self.outbox, "Serien", "Leere Serie", ".DS_Store"), b"ds2")
+        os.makedirs(os.path.join(self.outbox, "Filme", "Leerer Film (2024)"), exist_ok=True)
+        filme_cat_ds = _write_file(os.path.join(self.outbox, "Filme", ".DS_Store"), b"dsf")
+        dokus_sub_ds = _write_file(os.path.join(self.outbox, "Dokus", "Einzelne Dokus", ".DS_Store"), b"dsd")
+        inbox_empty = os.path.join(self.inbox, "LeererOrdner")
+        os.makedirs(inbox_empty, exist_ok=True)
+
+        with patch.dict(os.environ, {"MW_RUNTIME": "docker"}):
+            preview = build_cleanup_preview(settings=cfg)
+
+        out_titles = {p["title"]: p for p in preview["outbox_projects"]}
+        for protected in ("Filme", "Dokus", "Einzelne Dokus", "Serien"):
+            self.assertNotIn(protected, out_titles)
+
+        db = out_titles["Dragon Ball (1986)"]
+        self.assertEqual(db["status"], "empty_dir")
+        self.assertTrue(db["preselected"])
+        self.assertEqual(len(db["seasons"]), 1)
+        s1 = db["seasons"][0]
+        self.assertEqual(s1["status"], "empty_dir")
+        self.assertTrue(s1["preselected"])
+        self.assertEqual(s1["files"][0]["rel_path"], "Serien/Dragon Ball (1986)/Staffel 1")
+        self.assertTrue(s1["files"][0]["is_dir"])
+
+        empty_series = out_titles["Leere Serie"]
+        self.assertEqual(empty_series["status"], "empty_dir")
+        self.assertTrue(empty_series["preselected"])
+        self.assertEqual(empty_series["files"][0]["rel_path"], "Serien/Leere Serie")
+
+        empty_movie = out_titles["Leerer Film (2024)"]
+        self.assertEqual(empty_movie["status"], "empty_dir")
+        self.assertTrue(empty_movie["preselected"])
+        self.assertEqual(empty_movie["files"][0]["rel_path"], "Filme/Leerer Film (2024)")
+
+        in_titles = {p["title"]: p for p in preview["inbox_projects"]}
+        self.assertEqual(in_titles["LeererOrdner"]["status"], "empty_dir")
+        self.assertTrue(in_titles["LeererOrdner"]["preselected"])
+        self.assertEqual(in_titles["LeererOrdner"]["files"][0]["rel_path"], "LeererOrdner")
+
+        # Offline NAS still classifies empty_dir as empty_dir & preselected=True
+        offline_preview = build_cleanup_preview(
+            settings=cfg,
+            nas_health_fn=lambda _s: {"status": "offline", "has_root": True},
+        )
+        off_out = {p["title"]: p for p in offline_preview["outbox_projects"]}
+        self.assertEqual(off_out["Dragon Ball (1986)"]["status"], "empty_dir")
+        self.assertTrue(off_out["Dragon Ball (1986)"]["preselected"])
+        self.assertEqual(off_out["Leere Serie"]["status"], "empty_dir")
+        self.assertEqual(off_out["Leerer Film (2024)"]["status"], "empty_dir")
+
+        with patch.dict(os.environ, {"MW_RUNTIME": "docker"}), \
+             patch("gui.core.trash._get_mount_point", return_value=self.root):
+            resp = self.client.post("/api/paths/clean", json={
+                "inbox_files": ["LeererOrdner"],
+                "output_files": ["Serien/Dragon Ball (1986)/Staffel 1"],
+                "require_synced": True,
+            })
+
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        body = resp.get_json()
+        self.assertEqual(body["deleted_files"], [])
+        self.assertIn("inbox/LeererOrdner", body["deleted_dirs"])
+        self.assertIn("output/Serien/Dragon Ball (1986)/Staffel 1", body["deleted_dirs"])
+        self.assertIn("output/Serien/Dragon Ball (1986)", body["deleted_dirs"])
+        self.assertFalse(os.path.exists(db_s1))
+        self.assertFalse(os.path.exists(db_root))
+        self.assertFalse(os.path.exists(inbox_empty))
+        self.assertTrue(os.path.isdir(os.path.join(self.outbox, "Serien")))
+        self.assertTrue(os.path.exists(filme_cat_ds))
+        self.assertTrue(os.path.exists(dokus_sub_ds))
+
+    def test_107b_category_root_rejected_400_and_toctou_nonempty_dir_blocked_409(self):
+        cfg = self._base_settings(
+            sync_categories=[
+                {"id": "movies", "name": "Filme", "nas_sub": "/Filme", "type": "movie"},
+                {"id": "series", "name": "Serien", "nas_sub": "/Serien", "type": "series"},
+                {"id": "dokus", "name": "Dokus", "nas_sub": "/Dokus", "type": "movie"},
+                {"id": "dokus_single", "name": "Einzelne Dokus", "nas_sub": "/Dokus/Einzelne Dokus", "type": "movie"},
+            ]
+        )
+        self._set_mock_settings(cfg)
+        os.makedirs(os.path.join(self.outbox, "Filme"), exist_ok=True)
+        os.makedirs(os.path.join(self.outbox, "Dokus", "Einzelne Dokus"), exist_ok=True)
+
+        for cat_rel in ("Filme", "Dokus", "Dokus/Einzelne Dokus"):
+            resp_cat = self.client.post("/api/paths/clean", json={"output_files": [cat_rel], "require_synced": False})
+            self.assertEqual(resp_cat.status_code, 400)
+            self.assertIn("Kategorie-Stammordner", resp_cat.get_json()["error"])
+
+        s1_dir = os.path.join(self.outbox, "Serien", "Dragon Ball (1986)", "Staffel 1")
+        _write_file(os.path.join(s1_dir, ".DS_Store"), b"ds")
+        new_vid = _write_file(os.path.join(s1_dir, "Ep01.mkv"), b"real-video")
+
+        with patch.dict(os.environ, {"MW_RUNTIME": "docker"}):
+            resp_409 = self.client.post("/api/paths/clean", json={
+                "output_files": ["Serien/Dragon Ball (1986)/Staffel 1"],
+                "require_synced": False,
+            })
+        self.assertEqual(resp_409.status_code, 409)
+        self.assertIn("nicht mehr leer", resp_409.get_json()["error"])
+        self.assertTrue(os.path.exists(new_vid))
 
 
 if __name__ == "__main__":

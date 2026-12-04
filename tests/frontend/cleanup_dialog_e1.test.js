@@ -528,3 +528,187 @@ test('E1-AK8: Cache-busting version >= 139 is synchronous across index.html, app
     assert.equal(wizImports.length, 3, 'film_wizard.js must have 3 relative imports');
     wizImports.forEach((m) => assert.equal(m[1], v));
 });
+
+test('107b: empty_dir series/season/seasonless UI, Nur Junk preset, dir-only success message & local_only manual two-step confirm', async () => {
+    const emptyDirPreview = {
+        nas_state: 'connected',
+        nas_message: '',
+        cloud_targets_active: [],
+        inbox_files: [],
+        output_files: [],
+        outbox_projects: [
+            {
+                project_id: 'outbox:Serien/Dragon Ball (1986)',
+                kind: 'series',
+                category: 'Serien',
+                title: 'Dragon Ball (1986)',
+                rel_path: 'Serien/Dragon Ball (1986)',
+                size_bytes: 0,
+                status: 'empty_dir',
+                locked: false,
+                preselected: true,
+                files: [],
+                seasons: [
+                    {
+                        season_id: 'outbox:Serien/Dragon Ball (1986)/Staffel 1',
+                        title: 'Staffel 1',
+                        rel_path: 'Serien/Dragon Ball (1986)/Staffel 1',
+                        episode_count: 0,
+                        size_bytes: 0,
+                        status: 'empty_dir',
+                        locked: false,
+                        preselected: true,
+                        files: [
+                            { rel_path: 'Serien/Dragon Ball (1986)/Staffel 1', display_name: 'Leere Ordnerhülle', size_bytes: 0, is_video: false, is_dir: true, preselected: true },
+                        ],
+                    },
+                ],
+                show_metadata: null,
+            },
+            {
+                project_id: 'outbox:Serien/Leere Serie',
+                kind: 'series',
+                category: 'Serien',
+                title: 'Leere Serie',
+                rel_path: 'Serien/Leere Serie',
+                size_bytes: 0,
+                status: 'empty_dir',
+                locked: false,
+                preselected: true,
+                files: [
+                    { rel_path: 'Serien/Leere Serie', display_name: 'Leere Ordnerhülle', size_bytes: 0, is_video: false, is_dir: true, preselected: true },
+                ],
+                seasons: [],
+                show_metadata: null,
+            },
+            {
+                project_id: 'outbox:Serien/DupShow',
+                kind: 'series',
+                category: 'Serien',
+                title: 'DupShow',
+                rel_path: 'Serien/DupShow',
+                size_bytes: 4096,
+                status: 'local_only',
+                locked: false,
+                preselected: false,
+                files: [],
+                seasons: [
+                    {
+                        season_id: 'outbox:Serien/DupShow/Staffel 1',
+                        title: 'Staffel 1',
+                        rel_path: 'Serien/DupShow/Staffel 1',
+                        episode_count: 1,
+                        size_bytes: 4096,
+                        status: 'local_only',
+                        locked: false,
+                        preselected: false,
+                        files: [
+                            { rel_path: 'Serien/DupShow/Staffel 1/Ep1.mkv', display_name: 'Ep1.mkv', size_bytes: 4096, is_video: true, preselected: false },
+                        ],
+                    },
+                ],
+                show_metadata: null,
+            },
+        ],
+        inbox_projects: [],
+        summary: { preselected_projects: 2, preselected_files: 2, preselected_bytes: 0, outbox_preselected_projects: 2, inbox_preselected_projects: 0 },
+    };
+
+    const env = buildCleanupEnv({
+        fetchImpl: async (url) => {
+            if (url === '/api/paths/preview_clean') return { ok: true, json: async () => emptyDirPreview };
+            return {
+                ok: true,
+                json: async () => ({
+                    status: 'ok',
+                    deleted_files: [],
+                    deleted_dirs: ['output/Serien/Dragon Ball (1986)/Staffel 1', 'output/Serien/Dragon Ball (1986)'],
+                }),
+            };
+        },
+    });
+
+    await env.sandbox.runPathsCleanScan();
+
+    let dbNode = null;
+    let emptySeriesNode = null;
+    let dupNode = null;
+    walkTree(env.list, (n) => {
+        if (n.getAttribute?.('data-project-id') === 'outbox:Serien/Dragon Ball (1986)') dbNode = n;
+        if (n.getAttribute?.('data-project-id') === 'outbox:Serien/Leere Serie') emptySeriesNode = n;
+        if (n.getAttribute?.('data-project-id') === 'outbox:Serien/DupShow') dupNode = n;
+    });
+    assert.ok(dbNode && emptySeriesNode && dupNode);
+
+    const badges = [];
+    walkTree(dbNode, (n) => {
+        if (n.classList.contains('mw-clean-status-badge')) badges.push(n.textContent);
+    });
+    assert.ok(badges.includes('Leerer Ordner (Rest)'));
+
+    const dbCbs = [];
+    walkTree(dbNode, (n) => {
+        if (n.tagName === 'INPUT' && n.type === 'checkbox') dbCbs.push(n);
+    });
+    assert.equal(dbCbs.length, 3, 'Series, Season, and Item checkboxes must exist');
+    dbCbs.forEach((cb) => {
+        assert.equal(cb.disabled, false);
+        assert.equal(cb.checked, true);
+    });
+
+    const emptySeriesCbs = [];
+    walkTree(emptySeriesNode, (n) => {
+        if (n.tagName === 'INPUT' && n.type === 'checkbox') emptySeriesCbs.push(n);
+    });
+    assert.equal(emptySeriesCbs.length, 2, 'Seasonless empty series must render series & item checkboxes');
+    emptySeriesCbs.forEach((cb) => {
+        assert.equal(cb.disabled, false);
+        assert.equal(cb.checked, true);
+    });
+
+    // "Nur Synchronisierte" deselects empty_dir; "Nur Junk" reselects empty_dir
+    env.sandbox.selectPathsCleanPreset('synced');
+    assert.equal(env.execBtn.disabled, true);
+    env.sandbox.selectPathsCleanPreset('junk');
+    assert.equal(env.execBtn.disabled, false);
+    assert.equal(env.unverifiedWarn.classList.contains('hidden'), true);
+
+    await env.sandbox.executePathsClean({ confirmedUnverified: false });
+    const cleanDirCall = env.fetchCalls.find((c) => c.url === '/api/paths/clean');
+    assert.ok(cleanDirCall);
+    assert.equal(cleanDirCall.body.require_synced, true);
+    assert.deepEqual(cleanDirCall.body.output_files.sort(), [
+        'Serien/Dragon Ball (1986)/Staffel 1',
+        'Serien/Leere Serie',
+    ]);
+    assert.equal(env.inlineMsg.textContent, '2 leere Ordner wurden in die Quarantäne verschoben.');
+
+    // Unsynced local_only series project (duplicate) has active checkboxes & requires two-step yellow confirm
+    env.sandbox.selectPathsCleanPreset('none');
+    const dupCbs = [];
+    walkTree(dupNode, (n) => {
+        if (n.tagName === 'INPUT' && n.type === 'checkbox') dupCbs.push(n);
+    });
+    assert.equal(dupCbs.length, 3);
+    dupCbs.forEach((cb) => {
+        assert.equal(cb.disabled, false);
+        assert.equal(cb.checked, false);
+    });
+
+    const dupItemCb = dupCbs.find((c) => c.classList.contains('paths-clean-cb-item'));
+    dupItemCb.checked = true;
+    dupItemCb.dispatch('change');
+    assert.equal(env.unverifiedWarn.classList.contains('hidden'), false);
+    assert.equal(env.execBtn.classList.contains('btn-warning'), true);
+
+    const callsBefore = env.fetchCalls.filter((c) => c.url === '/api/paths/clean').length;
+    await env.sandbox.executePathsClean({ confirmedUnverified: false });
+    assert.equal(env.fetchCalls.filter((c) => c.url === '/api/paths/clean').length, callsBefore);
+    assert.equal(env.unverifiedConfirm.classList.contains('hidden'), false);
+
+    await env.sandbox.executePathsClean({ confirmedUnverified: true });
+    const cleanDupCalls = env.fetchCalls.filter((c) => c.url === '/api/paths/clean');
+    assert.equal(cleanDupCalls.length, callsBefore + 1);
+    assert.equal(cleanDupCalls[cleanDupCalls.length - 1].body.require_synced, false);
+    assert.deepEqual(cleanDupCalls[cleanDupCalls.length - 1].body.output_files, ['Serien/DupShow/Staffel 1/Ep1.mkv']);
+});
