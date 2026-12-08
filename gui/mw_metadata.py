@@ -182,7 +182,16 @@ def make_tmdb_request(url, headers=None):
     return urllib.request.Request(url, headers=headers)
 
 
-def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=None, backoff_base=1.0, jitter=0.0):
+MAX_HTML_RESPONSE_BYTES = 1_572_864  # 1.5 MiB
+MAX_JSON_RESPONSE_BYTES = 5_242_880  # 5 MiB
+MEDIATHEK_URL_DOMAINS = (
+    "ardmediathek.de", "daserste.de", "zdf.de", "3sat.de", "arte.tv", "phoenix.de",
+    "kika.de", "br.de", "ndr.de", "wdr.de", "swr.de", "mdr.de",
+    "hr-fernsehen.de", "rbb-online.de", "sr-mediathek.de", "orf.at", "srf.ch", "mediathekviewweb.de",
+)
+
+
+def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=None, backoff_base=1.0, jitter=0.0, max_bytes=None):
     """Read a metadata endpoint as bytes, retrying transient stalls.
 
     Read timeouts on a busy NAS are usually transient, so network-level
@@ -200,6 +209,14 @@ def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=N
             request = build_request()
             open_call = opener.open if opener is not None else urllib.request.urlopen
             with open_call(request, timeout=timeout) as response:
+                if max_bytes is not None and max_bytes > 0:
+                    try:
+                        raw = response.read(max_bytes + 1)
+                    except TypeError:
+                        raw = response.read()
+                    if len(raw) > max_bytes:
+                        raise ValueError(f"Antwort überschreitet Größenlimit ({len(raw)} > {max_bytes} Bytes)")
+                    return raw
                 return response.read()
         except urllib.error.HTTPError:
             raise
@@ -215,7 +232,7 @@ def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=N
     raise last_error
 
 
-def fetch_json_with_retry(build_request, timeout=15, attempts=3, context="", backoff_base=1.0, jitter=0.0):
+def fetch_json_with_retry(build_request, timeout=15, attempts=3, context="", backoff_base=1.0, jitter=0.0, max_bytes=MAX_JSON_RESPONSE_BYTES):
     """JSON variant of _open_with_retry (TMDB/TVDB APIs)."""
     return json.loads(
         _open_with_retry(
@@ -225,11 +242,12 @@ def fetch_json_with_retry(build_request, timeout=15, attempts=3, context="", bac
             context=context,
             backoff_base=backoff_base,
             jitter=jitter,
+            max_bytes=max_bytes,
         ).decode()
     )
 
 
-def fetch_html_with_retry(build_request, timeout=15, attempts=3, context="", opener=None, backoff_base=1.0, jitter=0.0):
+def fetch_html_with_retry(build_request, timeout=15, attempts=3, context="", opener=None, backoff_base=1.0, jitter=0.0, max_bytes=MAX_HTML_RESPONSE_BYTES):
     """HTML variant of _open_with_retry (scraped sources like OFDb)."""
     return _open_with_retry(
         build_request,
@@ -239,6 +257,7 @@ def fetch_html_with_retry(build_request, timeout=15, attempts=3, context="", ope
         opener=opener,
         backoff_base=backoff_base,
         jitter=jitter,
+        max_bytes=max_bytes,
     ).decode('utf-8', errors='ignore')
 
 def _handle_metadata_error(e, context=""):
@@ -1027,9 +1046,11 @@ def search_ofdb(query):
     return results
 
 def _ofdb_film_url(ofdb_full_id):
-    """Turn an internal 'ofdb_<id>_<urlpart>' id into the film page URL."""
+    """Turn an internal 'ofdb_<id>_<urlpart>' or 'ofdb_<id>' id into the film page URL."""
     parts = str(ofdb_full_id).split('_', 2)
-    if len(parts) != 3:
+    if len(parts) == 2 and parts[0] == "ofdb" and parts[1].isdigit():
+        return f"https://www.ofdb.de/film/{parts[1]},/"
+    if len(parts) != 3 or parts[0] != "ofdb" or not parts[1].isdigit():
         return None
     slug = urllib.parse.quote(urllib.parse.unquote(parts[2].rstrip('/')), safe='-_.~')
     return f"https://www.ofdb.de/film/{parts[1]},{slug}/"
@@ -1658,72 +1679,98 @@ def generate_movie_nfo(
     )
     needs_banner = validator.supports_banners and not any(os.path.exists(os.path.join(folder_path, f"banner{ext}")) or os.path.exists(os.path.join(folder_path, f"{filename_base}-banner{ext}")) for ext in (".jpg", ".png", ".webp"))
 
-    if isinstance(tmdb_id, str) and tmdb_id.startswith("url_mediathek:"):
+    def _write_local_movie_nfo(provider_label, base_fields, unique_id_type=None, unique_id_val="", msg=""):
         if needs_nfo:
-            title = tmdb_id.split("url_mediathek:", 1)[1]
-            plot = ""
-            year = ""
-            if nfo_overrides:
-                if nfo_overrides.get("title"): title = nfo_overrides["title"]
-                if nfo_overrides.get("plot"): plot = nfo_overrides["plot"]
-                if nfo_overrides.get("year"): year = nfo_overrides["year"]
+            from gui.core.nfo_mutation import normalize_fsk
+            title = str(base_fields.get("title") or filename_base).strip()
+            plot = str(base_fields.get("plot") or "").strip()
+            year = str(base_fields.get("year") or "").strip()
+            premiered = str(base_fields.get("release_date") or "").strip()
+            studio = str(base_fields.get("studio") or base_fields.get("channel") or "").strip()
+            raw_g = base_fields.get("genres")
+            genres = [str(g).strip() for g in raw_g if str(g).strip()] if isinstance(raw_g, (list, tuple)) else []
+            fsk = normalize_fsk(base_fields.get("fsk") or "") if base_fields.get("fsk") else ""
 
-            xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-            xml += '<movie>\n  <lockdata>true</lockdata>\n'
-            xml += f"  <title>{escape_xml(title)}</title>\n"
-            if plot:
-                xml += f"  <plot>{escape_xml(plot)}</plot>\n"
-            if year:
-                xml += f"  <year>{escape_xml(year)}</year>\n"
-            xml += "  <mw_provider>mediathek</mw_provider>\n"
-            xml += '</movie>\n'
+            if isinstance(nfo_overrides, dict):
+                if "title" in nfo_overrides: title = str(nfo_overrides.get("title") or "").strip()
+                if "plot" in nfo_overrides: plot = str(nfo_overrides.get("plot") or "").strip()
+                if "year" in nfo_overrides: year = str(nfo_overrides.get("year") or "").strip()
+                if "fsk" in nfo_overrides: fsk = normalize_fsk(nfo_overrides.get("fsk") or "")
+                if "studio" in nfo_overrides: studio = str(nfo_overrides.get("studio") or "").strip()
+                if "genres" in nfo_overrides:
+                    ov_g = nfo_overrides.get("genres")
+                    if isinstance(ov_g, (list, tuple)):
+                        genres = [str(g).strip() for g in ov_g if str(g).strip()]
+                    elif isinstance(ov_g, str):
+                        genres = [g.strip() for g in ov_g.split(",") if g.strip()]
+                    else:
+                        genres = []
+
+            lines = [
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+                '<movie>',
+                '  <lockdata>true</lockdata>',
+                f'  <title>{escape_xml(title)}</title>',
+            ]
+            if plot: lines.append(f'  <plot>{escape_xml(plot)}</plot>')
+            if year: lines.append(f'  <year>{escape_xml(year)}</year>')
+            if premiered: lines.append(f'  <premiered>{escape_xml(premiered)}</premiered>')
+            if fsk: lines.append(f'  <mpaa>{escape_xml(fsk)}</mpaa>')
+            if studio: lines.append(f'  <studio>{escape_xml(studio)}</studio>')
+            for genre_name in genres:
+                lines.append(f'  <genre>{escape_xml(genre_name)}</genre>')
+            if unique_id_type and unique_id_val:
+                lines.append(f'  <uniqueid type="{escape_xml(unique_id_type)}" default="true">{escape_xml(unique_id_val)}</uniqueid>')
+            lines.append(f'  <mw_provider>{escape_xml(provider_label)}</mw_provider>')
+            lines.append('</movie>')
             with open(nfo_path, 'w', encoding='utf-8') as f:
-                f.write(xml)
-                log_message(f"[NFO] {nfo_path}: created (provider='mediathek')")
+                f.write('\n'.join(lines) + '\n')
+                log_message(f"[NFO] {nfo_path}: created (provider='{provider_label}')")
         art_res = apply_movie_artwork_overrides(folder_path, filename_base, artwork_overrides, settings=settings) if artwork_overrides else {}
         return {
             "nfo": needs_nfo,
             "poster": bool(art_res.get("poster", {}).get("path")),
             "fanart": bool(art_res.get("backdrop", {}).get("path")),
             "logo": bool(art_res.get("logo", {}).get("path")),
-            "msg": "Mediathek Film NFO erstellt",
+            "msg": msg,
         }
 
-    if tmdb_id == "manual" or (isinstance(tmdb_id, str) and tmdb_id.startswith("{")):
+    is_mediathek_movie = provider == "mediathek" or (
+        isinstance(tmdb_id, str) and (tmdb_id.startswith("mediathek_item:") or tmdb_id.startswith("url_mediathek:"))
+    )
+    if is_mediathek_movie:
+        base = {"title": filename_base, "genres": ["Dokumentarfilm"]}
         if needs_nfo:
+            if isinstance(tmdb_id, str) and tmdb_id.startswith("mediathek_item:"):
+                resolved_item, _ = _resolve_mediathek_item(tmdb_id)
+                if resolved_item:
+                    base.update(resolved_item)
+                    if not base.get("genres"):
+                        base["genres"] = ["Dokumentarfilm"]
+                else:
+                    fb = _fallback_info_from_mediathek_id(tmdb_id)
+                    base.update({k: v for k, v in fb.items() if v})
+                    if fb.get("release_date"):
+                        base["year"] = fb["release_date"][:4]
+            elif isinstance(tmdb_id, str) and tmdb_id.startswith("url_mediathek:"):
+                base["title"] = tmdb_id.split("url_mediathek:", 1)[1].strip() or filename_base
+            elif tmdb_id:
+                base["title"] = str(tmdb_id).strip() or filename_base
+        return _write_local_movie_nfo(
+            "mediathek", base, unique_id_type="mediathek", unique_id_val=str(tmdb_id or "").strip(), msg="Mediathek Film NFO erstellt"
+        )
+
+    if provider in ("manual", "local_info") or tmdb_id in ("manual", "local_info") or (isinstance(tmdb_id, str) and tmdb_id.startswith("{")):
+        eff_manual_provider = "local_info" if (provider == "local_info" or tmdb_id == "local_info") else "manual"
+        meta = {"title": filename_base, "year": "", "plot": ""}
+        if isinstance(tmdb_id, dict):
+            meta = tmdb_id
+        elif isinstance(tmdb_id, str) and tmdb_id.startswith("{"):
             try:
-                meta = json.loads(tmdb_id) if isinstance(tmdb_id, str) else tmdb_id
+                meta = json.loads(tmdb_id)
             except Exception as e:
                 print(f"[Movie NFO Error] Manuelle Metadaten unlesbar, nutze Fallback '{filename_base}': {e}", file=sys.stderr)
-                meta = {"title": filename_base, "year": "", "plot": ""}
-            title = meta.get("title", filename_base)
-            year = meta.get("year", "")
-            plot = meta.get("plot", "")
-            if nfo_overrides:
-                if nfo_overrides.get("title"): title = nfo_overrides["title"]
-                if nfo_overrides.get("plot"): plot = nfo_overrides["plot"]
-                if nfo_overrides.get("year"): year = nfo_overrides["year"]
-
-            xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-            xml += '<movie>\n  <lockdata>true</lockdata>\n'
-            xml += f"  <title>{escape_xml(title)}</title>\n"
-            if plot:
-                xml += f"  <plot>{escape_xml(plot)}</plot>\n"
-            if year:
-                xml += f"  <year>{escape_xml(year)}</year>\n"
-            xml += "  <mw_provider>manual</mw_provider>\n"
-            xml += '</movie>\n'
-            with open(nfo_path, 'w', encoding='utf-8') as f:
-                f.write(xml)
-                log_message(f"[NFO] {nfo_path}: created (provider='manual')")
-        art_res = apply_movie_artwork_overrides(folder_path, filename_base, artwork_overrides, settings=settings) if artwork_overrides else {}
-        return {
-            "nfo": needs_nfo,
-            "poster": bool(art_res.get("poster", {}).get("path")),
-            "fanart": bool(art_res.get("backdrop", {}).get("path")),
-            "logo": bool(art_res.get("logo", {}).get("path")),
-            "msg": "Manuelle Film NFO erstellt",
-        }
+        return _write_local_movie_nfo(eff_manual_provider, meta, msg="Manuelle Film NFO erstellt")
 
     if (
         provider in ("ytdlp", "youtube", "ytdlp_movie")
@@ -2024,12 +2071,21 @@ def fetch_show_nfo_data(provider, show_id):
 def fetch_movie_nfo_data(provider, movie_id):
     from gui.core.nfo_mutation import normalize_fsk
 
-    if provider == "manual" or (isinstance(movie_id, str) and movie_id.startswith("{")):
-        try:
-            meta = json.loads(movie_id) if isinstance(movie_id, str) else movie_id
-        except Exception as e:
-            print(f"[Movie NFO Error] Manuelle Film-Metadaten unlesbar, nutze Fallback: {e}", file=sys.stderr)
-            meta = {"title": "Manueller Film", "year": "", "plot": ""}
+    if (
+        provider in ("manual", "local_info")
+        or movie_id in ("manual", "local_info")
+        or (isinstance(movie_id, str) and movie_id.startswith("{"))
+    ):
+        if isinstance(movie_id, dict):
+            meta = movie_id
+        elif isinstance(movie_id, str) and movie_id.startswith("{"):
+            try:
+                meta = json.loads(movie_id)
+            except Exception as e:
+                print(f"[Movie NFO Error] Manuelle Film-Metadaten unlesbar, nutze Fallback: {e}", file=sys.stderr)
+                meta = {"title": "Manueller Film", "year": "", "plot": ""}
+        else:
+            meta = {"title": "", "year": "", "plot": ""}
         return {
             "title": meta.get("title", ""),
             "plot": meta.get("plot", ""),
@@ -2037,24 +2093,66 @@ def fetch_movie_nfo_data(provider, movie_id):
             "fsk": normalize_fsk(meta.get("fsk", "")).replace("FSK ", ""),
             "genres": meta.get("genres", []),
         }
-    elif provider == "mediathek" or (isinstance(movie_id, str) and movie_id.startswith("url_mediathek:")):
-        title = movie_id
-        if isinstance(title, str) and title.startswith("url_mediathek:"):
-            title = title.split("url_mediathek:", 1)[1]
-        plot = ""
-        year = ""
-        try:
-            eps = fetch_mediathek_episodes(movie_id)
-            if eps and "1" in eps:
-                first_item = eps["1"]
-                title = first_item.get("title", title)
-                plot = first_item.get("plot", "")
-                date_str = first_item.get("date", "")
-                if date_str and len(date_str) >= 4:
-                    year = date_str[:4]
-        except Exception as e:
-            print(f"[fetch_movie_nfo_data mediathek error] {e}")
-        return {"title": title, "plot": plot, "year": year, "fsk": "", "genres": []}
+    elif (
+        provider == "mediathek"
+        or (
+            isinstance(movie_id, str)
+            and (movie_id.startswith("mediathek_item:") or movie_id.startswith("url_mediathek:"))
+        )
+    ):
+        if isinstance(movie_id, str) and movie_id.startswith("mediathek_item:"):
+            item, err_msg = _resolve_mediathek_item(movie_id)
+            if not item:
+                return {
+                    "title": "",
+                    "plot": "",
+                    "year": "",
+                    "fsk": "",
+                    "genres": [],
+                    "channel": "",
+                    "duration_seconds": None,
+                    "error": err_msg or f"Mediathek-Eintrag konnte nicht geladen werden: {movie_id}",
+                }
+            genres = list(item.get("genres") or ["Dokumentarfilm"])
+            return {
+                "title": item.get("title", ""),
+                "plot": item.get("plot", ""),
+                "year": item.get("year", ""),
+                "release_date": item.get("release_date", ""),
+                "fsk": "",
+                "genres": genres,
+                "channel": item.get("channel", ""),
+                "duration_seconds": item.get("duration_seconds"),
+            }
+
+        topic = str(movie_id or "")
+        if topic.startswith("url_mediathek:"):
+            topic = topic.split("url_mediathek:", 1)[1].strip()
+        if topic:
+            matches = search_mediathek_items(topic)
+            if matches:
+                first_id = matches[0]["id"]
+                resolved_item, _ = _resolve_mediathek_item(first_id)
+                if resolved_item:
+                    return {
+                        "title": resolved_item.get("title", topic),
+                        "plot": resolved_item.get("plot", ""),
+                        "year": resolved_item.get("year", ""),
+                        "release_date": resolved_item.get("release_date", ""),
+                        "fsk": "",
+                        "genres": list(resolved_item.get("genres") or ["Dokumentarfilm"]),
+                        "channel": resolved_item.get("channel", ""),
+                        "duration_seconds": resolved_item.get("duration_seconds"),
+                    }
+        return {
+            "title": topic,
+            "plot": "",
+            "year": "",
+            "fsk": "",
+            "genres": ["Dokumentarfilm"],
+            "channel": "",
+            "duration_seconds": None,
+        }
     elif provider in ("ytdlp", "youtube", "ytdlp_movie") or (
         isinstance(movie_id, str) and (movie_id.startswith("http://") or movie_id.startswith("https://"))
     ):
@@ -2179,7 +2277,7 @@ def fetch_movie_comparison_data(providers_spec):
                 }
             raw_genres = data.get("genres")
             genres_list = [str(g).strip() for g in raw_genres if str(g).strip()] if isinstance(raw_genres, (list, tuple)) else []
-            return prov, {
+            entry = {
                 "provider": prov,
                 "movie_id": movie_id,
                 "status": "ok",
@@ -2192,6 +2290,13 @@ def fetch_movie_comparison_data(providers_spec):
                     "genres": genres_list,
                 },
             }
+            if data.get("channel"):
+                entry["channel"] = str(data.get("channel")).strip()
+            if data.get("release_date"):
+                entry["release_date"] = str(data.get("release_date")).strip()
+            if data.get("duration_seconds") is not None:
+                entry["duration_seconds"] = data.get("duration_seconds")
+            return prov, entry
         except Exception as exc:
             log_message(f"⚠️ [Provider-Vergleich] Abruf für {prov} ({movie_id}) fehlgeschlagen: {exc}")
             return prov, {
@@ -3278,6 +3383,98 @@ def calculate_match_score(query, result_name):
 
 # --- Mediathek Integration ---
 
+import base64 as _base64
+import collections as _collections
+import datetime as _datetime
+import html as _html
+import ipaddress as _ipaddress
+import socket as _socket
+import threading as _threading
+
+_BLOCKED_IPV4_NETS = tuple(_ipaddress.ip_network(cidr) for cidr in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+))
+_BLOCKED_IPV6_NETS = tuple(_ipaddress.ip_network(cidr) for cidr in (
+    "::/128", "::1/128", "64:ff9b::/96", "64:ff9b:1::/48", "fc00::/7", "fe80::/10", "ff00::/8",
+))
+_MEDIATHEK_DOMAIN_CHANNEL_MAP = {
+    "ardmediathek.de": "ARD", "daserste.de": "Das Erste", "zdf.de": "ZDF", "3sat.de": "3sat",
+    "arte.tv": "ARTE", "phoenix.de": "PHOENIX", "kika.de": "KiKA", "br.de": "BR",
+    "ndr.de": "NDR", "wdr.de": "WDR", "swr.de": "SWR", "mdr.de": "MDR",
+    "hr-fernsehen.de": "hr", "rbb-online.de": "rbb", "sr-mediathek.de": "SR",
+    "orf.at": "ORF", "srf.ch": "SRF", "mediathekviewweb.de": "Mediathek",
+}
+_MEDIATHEK_ITEM_CACHE_MAX = 300
+_MEDIATHEK_ITEM_CACHE_TTL = 1800
+_MEDIATHEK_ITEM_CACHE = _collections.OrderedDict()
+_MEDIATHEK_ITEM_CACHE_LOCK = _threading.Lock()
+
+
+def _is_supported_mediathek_url(url):
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except Exception:
+        return False
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    return parsed.scheme.lower() in ("http", "https") and bool(hostname) and any(
+        hostname == d or hostname.endswith("." + d) for d in MEDIATHEK_URL_DOMAINS
+    )
+
+
+def _is_public_global_ip(ip_str):
+    if not isinstance(ip_str, str):
+        return False
+    cleaned = ip_str.strip()
+    if not cleaned or "%" in cleaned:
+        return False
+    try:
+        ip = _ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(ip, _ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None or ip.sixtofour is not None or ip.teredo is not None:
+            return False
+        if any(ip in net for net in _BLOCKED_IPV6_NETS):
+            return False
+    elif any(ip in net for net in _BLOCKED_IPV4_NETS):
+        return False
+    return bool(
+        ip.is_global and not (
+            ip.is_loopback or ip.is_private or ip.is_link_local
+            or ip.is_multicast or ip.is_unspecified or ip.is_reserved
+        )
+    )
+
+
+def _validate_mediathek_url_target(url):
+    """Validate http/https scheme, Mediathek domain whitelist, and all DNS-resolved IPs."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Leere oder ungültige URL.")
+    val = url.strip()
+    parsed = urllib.parse.urlparse(val)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Ungültiges URL-Schema für Mediathek-Abruf: {scheme or '(leer)'}")
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not hostname or not _is_supported_mediathek_url(val):
+        raise ValueError(f"Domain nicht auf der Mediathek-Whitelist: {hostname or val}")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        addrinfo = _socket.getaddrinfo(hostname, port)
+    except OSError as exc:
+        raise ValueError(f"DNS-Auflösung für '{hostname}' fehlgeschlagen: {exc}") from exc
+    if not addrinfo:
+        raise ValueError(f"Keine Ziel-IPs für '{hostname}' gefunden.")
+    for entry in addrinfo:
+        ip_str = entry[4][0] if len(entry) > 4 and entry[4] else ""
+        if not _is_public_global_ip(ip_str):
+            raise ValueError(f"Nicht-öffentliche Ziel-IP blockiert ({hostname} -> {ip_str}).")
+    return val
+
+
 class SmartRedirectHandler(urllib.request.HTTPRedirectHandler):
     def http_error_308(self, req, fp, code, msg, headers):
         newurl = headers.get('location') or headers.get('Location')
@@ -3287,6 +3484,526 @@ class SmartRedirectHandler(urllib.request.HTTPRedirectHandler):
         new_req = self.redirect_request(req, fp, 307, msg, headers, newurl)
         return self.parent.open(new_req)
 
+
+class SafeMediathekRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler enforcing http/https, domain whitelist, public IP check, and hop limit on every hop."""
+
+    def __init__(self, max_redirects=3):
+        super().__init__()
+        self.max_redirects = max_redirects
+        self.max_redirections = max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_url = urllib.parse.urljoin(req.full_url, newurl)
+        hop_count = getattr(req, "_mw_redirect_count", 0) + 1
+        if hop_count > self.max_redirects:
+            raise ValueError(f"Zu viele Weiterleitungen (max. {self.max_redirects}): {resolved_url}")
+        _validate_mediathek_url_target(resolved_url)
+        new_req = super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, resolved_url)
+        if new_req is not None:
+            new_req._mw_redirect_count = hop_count
+        return new_req
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        newurl = None
+        if headers is not None and hasattr(headers, "get"):
+            for k in ("location", "Location", "LOCATION", "uri", "URI"):
+                if headers.get(k):
+                    newurl = headers.get(k)
+                    break
+        if not newurl:
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+        new_req = self.redirect_request(req, fp, code, msg, headers, urllib.parse.urljoin(req.full_url, newurl))
+        if new_req is None:
+            return None
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
+        req_timeout = getattr(req, "timeout", None)
+        return self.parent.open(new_req, timeout=req_timeout) if req_timeout is not None else self.parent.open(new_req)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _fetch_mediathek_html_safe(url, max_bytes=MAX_HTML_RESPONSE_BYTES, max_redirects=3, timeout=5):
+    """Fetch HTML from a whitelisted Mediathek URL with strict SSRF, redirect, and size bounds."""
+    validated_url = _validate_mediathek_url_target(url)
+    opener = urllib.request.build_opener(SafeMediathekRedirectHandler(max_redirects=max_redirects))
+    return fetch_html_with_retry(
+        lambda: urllib.request.Request(
+            validated_url,
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"},
+        ),
+        timeout=timeout,
+        context=f"Mediathek URL-Auflösung {validated_url}",
+        opener=opener,
+        max_bytes=max_bytes,
+    )
+
+
+def _infer_mediathek_channel_from_url(url):
+    try:
+        hostname = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
+    except Exception:
+        return ""
+    for domain, label in _MEDIATHEK_DOMAIN_CHANNEL_MAP.items():
+        if hostname == domain or hostname.endswith("." + domain):
+            return label
+    return ""
+
+
+_MEDIATHEK_TRAILING_SUFFIX_RE = re.compile(
+    r"(?:\s*(?:[-–—|•:])\s*|\s*\(\s*)"
+    r"(?:ARD\s+Mediathek|Das\s+Erste|ARD|ZDFmediathek|ZDF\s+Mediathek|ZDF|ARTE\s+Mediathek|ARTE|"
+    r"3sat[\s-]+Mediathek|3sat|Phoenix|KiKA|BR\s+Mediathek|BR|NDR|WDR|SWR|MDR|hr-fernsehen|rbb|"
+    r"SR\s+Mediathek|ORF\s+ON|ORF-TVthek|ORF|Play\s+SRF|SRF|MediathekViewWeb|"
+    r"Sendung\s+verpasst\??|hier\s+anschauen|ganze\s+Folge|ganze\s+Doku|Die\s+ganze\s+Doku|"
+    r"im\s+Livestream|Livestream|Stream|Video)\s*\)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _clean_mediathek_single_title(raw_title):
+    """Strip broadcaster/platform suffixes while preserving genuine subtitles (ROADMAP #47)."""
+    if not raw_title:
+        return ""
+    title = re.sub(r"^Vorschau:\s*", "", re.sub(r"\s+", " ", _html.unescape(str(raw_title))).strip(), flags=re.IGNORECASE).strip()
+    for _ in range(5):
+        updated = _MEDIATHEK_TRAILING_SUFFIX_RE.sub("", title).strip()
+        if not updated or updated == title:
+            break
+        title = updated
+    return title.strip(" -–—|•")
+
+
+def _parse_iso8601_duration(value):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value) if value > 0 else None
+    text = str(value).strip().upper()
+    if text.isdigit():
+        return int(text) if int(text) > 0 else None
+    match = re.match(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$", text)
+    if not match:
+        return None
+    total = int(round(
+        int(match.group(1) or 0) * 86400 + int(match.group(2) or 0) * 3600
+        + int(match.group(3) or 0) * 60 + float(match.group(4) or 0.0)
+    ))
+    return total if total > 0 else None
+
+
+def _extract_iso_date(raw_date):
+    if not raw_date:
+        return "", ""
+    text = str(raw_date).strip()
+    iso_m = re.search(r"(?<!\d)((?:19|20)\d{2})-(\d{2})-(\d{2})(?!\d)", text)
+    if iso_m:
+        return f"{iso_m.group(1)}-{iso_m.group(2)}-{iso_m.group(3)}", iso_m.group(1)
+    de_m = re.search(r"(?<!\d)(\d{2})\.(\d{2})\.((?:19|20)\d{2})(?!\d)", text)
+    if de_m:
+        return f"{de_m.group(3)}-{de_m.group(2)}-{de_m.group(1)}", de_m.group(3)
+    yr_m = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", text)
+    return ("", yr_m.group(1)) if yr_m else ("", "")
+
+
+def _extract_meta_tag_content(html_text, attr_names):
+    wanted = {n.lower() for n in attr_names}
+    for tag_m in re.finditer(r"<meta\b[^>]*>", html_text or "", re.IGNORECASE | re.DOTALL):
+        tag = tag_m.group(0)
+        key_m = re.search(r"""\b(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.IGNORECASE)
+        if not key_m:
+            continue
+        key_val = (key_m.group(1) if key_m.group(1) is not None else key_m.group(2) or "").strip().lower()
+        if key_val not in wanted:
+            continue
+        cnt_m = re.search(r"""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.IGNORECASE | re.DOTALL)
+        if cnt_m:
+            raw_val = cnt_m.group(1) if cnt_m.group(1) is not None else cnt_m.group(2)
+            cleaned = re.sub(r"\s+", " ", _html.unescape(raw_val or "")).strip()
+            if cleaned:
+                return cleaned
+    return ""
+
+
+def _extract_jsonld_video_info(html_text, max_depth=6):
+    """Fault-tolerantly parse application/ld+json blocks for VideoObject/Movie/TVEpisode (depth <= 6)."""
+    target_types = {"videoobject", "movie", "tvepisode"}
+    found = {}
+
+    def _matches_type(raw_type):
+        if isinstance(raw_type, str):
+            return raw_type.strip().lower() in target_types
+        return isinstance(raw_type, list) and any(isinstance(t, str) and t.strip().lower() in target_types for t in raw_type)
+
+    def _extract_name(val):
+        if isinstance(val, str):
+            return val.strip()
+        if isinstance(val, dict):
+            return str(val.get("name") or "").strip()
+        if isinstance(val, list):
+            return next((n for n in (_extract_name(e) for e in val) if n), "")
+        return ""
+
+    def _walk(node, depth):
+        if depth > max_depth or node is None:
+            return
+        if isinstance(node, list):
+            for item in node:
+                _walk(item, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        if _matches_type(node.get("@type")):
+            if not found.get("title") and isinstance(node.get("name") or node.get("headline"), str):
+                found["title"] = (node.get("name") or node.get("headline")).strip()
+            if not found.get("plot") and isinstance(node.get("description"), str) and node["description"].strip():
+                found["plot"] = re.sub(r"\s+", " ", _html.unescape(node["description"])).strip()
+            if not found.get("release_date") and not found.get("year"):
+                for dk in ("uploadDate", "datePublished", "dateCreated", "releaseDate"):
+                    rel_d, yr = _extract_iso_date(node.get(dk))
+                    if rel_d or yr:
+                        found["release_date"], found["year"] = rel_d, yr
+                        break
+            if found.get("duration_seconds") is None and node.get("duration") is not None:
+                dur = _parse_iso8601_duration(node.get("duration"))
+                if dur is not None:
+                    found["duration_seconds"] = dur
+            if not found.get("channel"):
+                for pk in ("publisher", "provider", "author"):
+                    pub = _extract_name(node.get(pk))
+                    if pub:
+                        found["channel"] = pub
+                        break
+            if not found.get("genres") and node.get("genre"):
+                rg = node["genre"]
+                genres = [rg.strip()] if isinstance(rg, str) and rg.strip() else (
+                    [str(g).strip() for g in rg if isinstance(g, str) and g.strip()] if isinstance(rg, list) else []
+                )
+                if genres:
+                    found["genres"] = genres
+        if "@graph" in node:
+            _walk(node["@graph"], depth + 1)
+        for k, v in node.items():
+            if k != "@graph" and isinstance(v, (dict, list)):
+                _walk(v, depth + 1)
+
+    for match in re.finditer(r"""<script\b[^>]*type\s*=\s*(?:"application/ld\+json"|'application/ld\+json')[^>]*>(.*?)</script>""", html_text or "", re.IGNORECASE | re.DOTALL):
+        try:
+            _walk(json.loads((match.group(1) or "").strip()), 0)
+        except Exception:
+            continue
+    return found
+
+
+def _mediathek_url_path_heuristic(val):
+    try:
+        parsed = urllib.parse.urlparse(val)
+        path_parts = [p for p in parsed.path.split('/') if p]
+        if path_parts:
+            if "ardmediathek.de" in parsed.netloc and "sendung" in path_parts:
+                idx = path_parts.index("sendung")
+                if idx + 1 < len(path_parts):
+                    return path_parts[idx + 1].replace("-", " ").title()
+            last_part = path_parts[-1]
+            if len(path_parts) > 1 and (last_part.isdigit() or len(last_part) > 30):
+                last_part = path_parts[-2]
+            return re.sub(r'-\d+$', '', last_part).replace("-", " ").title()
+    except Exception as e:
+        print(f"[resolve_mediathek_url_topic] Heuristics failed for {val}: {e}", file=sys.stderr)
+    return None
+
+
+def resolve_mediathek_url_metadata(url):
+    """Resolve rich metadata (subtitle-preserving title, plot, date, channel, duration) from a Mediathek URL."""
+    if not isinstance(url, str) or not _is_supported_mediathek_url(url):
+        return None
+    val = url.strip()
+    try:
+        html_text = _fetch_mediathek_html_safe(val, max_bytes=MAX_HTML_RESPONSE_BYTES, max_redirects=3, timeout=5)
+    except ValueError as exc:
+        log_message(f"⚠️ [Mediathek URL] Abruf blockiert ({val}): {exc}")
+        return None
+    except Exception as exc:
+        log_message(f"⚠️ [Mediathek URL] Abruf fehlgeschlagen ({val}): {exc}")
+        fb = _mediathek_url_path_heuristic(val)
+        return {
+            "url": val, "title": fb, "plot": "", "year": "", "release_date": "",
+            "channel": _infer_mediathek_channel_from_url(val), "duration_seconds": None, "genres": ["Dokumentarfilm"],
+        } if fb else None
+
+    jsonld = _extract_jsonld_video_info(html_text, max_depth=6)
+    og_title = _clean_mediathek_single_title(_extract_meta_tag_content(html_text, ("og:title", "twitter:title")))
+    jsonld_title = _clean_mediathek_single_title(jsonld.get("title", ""))
+    t_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
+    html_title = _clean_mediathek_single_title(t_match.group(1)) if t_match else ""
+    title = og_title or jsonld_title or html_title or _mediathek_url_path_heuristic(val) or ""
+    if not title:
+        return None
+
+    og_desc = _extract_meta_tag_content(html_text, ("og:description", "twitter:description"))
+    jsonld_plot = str(jsonld.get("plot") or "").strip()
+    plot = jsonld_plot if (jsonld_plot and len(jsonld_plot) >= len(og_desc)) else (
+        og_desc or jsonld_plot or _extract_meta_tag_content(html_text, ("description",))
+    )
+    channel = (
+        str(jsonld.get("channel") or "").strip()
+        or _extract_meta_tag_content(html_text, ("og:site_name",))
+        or _infer_mediathek_channel_from_url(val)
+    )
+    if channel.lower() in ("zdfmediathek", "ard mediathek", "arte mediathek", "3sat-mediathek"):
+        channel = _infer_mediathek_channel_from_url(val) or channel
+    release_date = str(jsonld.get("release_date") or "").strip()
+    year = str(jsonld.get("year") or "").strip() or (release_date[:4] if len(release_date) >= 4 else "")
+    return {
+        "url": val, "title": title, "plot": plot, "year": year, "release_date": release_date,
+        "channel": channel, "duration_seconds": jsonld.get("duration_seconds"),
+        "genres": list(jsonld.get("genres") or ["Dokumentarfilm"]),
+    }
+
+
+def _cache_put_mediathek_item(item_id, item_data):
+    if not item_id or not isinstance(item_data, dict):
+        return
+    now = time.monotonic()
+    with _MEDIATHEK_ITEM_CACHE_LOCK:
+        _MEDIATHEK_ITEM_CACHE[item_id] = (now, dict(item_data))
+        _MEDIATHEK_ITEM_CACHE.move_to_end(item_id)
+        while len(_MEDIATHEK_ITEM_CACHE) > _MEDIATHEK_ITEM_CACHE_MAX:
+            _MEDIATHEK_ITEM_CACHE.popitem(last=False)
+
+
+def _cache_get_mediathek_item(item_id):
+    if not item_id:
+        return None
+    now = time.monotonic()
+    with _MEDIATHEK_ITEM_CACHE_LOCK:
+        entry = _MEDIATHEK_ITEM_CACHE.get(item_id)
+        if entry is None:
+            return None
+        ts, data = entry
+        if (now - ts) > _MEDIATHEK_ITEM_CACHE_TTL:
+            _MEDIATHEK_ITEM_CACHE.pop(item_id, None)
+            return None
+        _MEDIATHEK_ITEM_CACHE.move_to_end(item_id)
+        return dict(data)
+
+
+def _b64url_encode(raw_bytes):
+    return _base64.urlsafe_b64encode(raw_bytes).decode("ascii").rstrip("=")
+
+
+def _b64url_decode(token):
+    return _base64.urlsafe_b64decode((token + "=" * (-len(token) % 4)).encode("ascii"))
+
+
+def _encode_mediathek_url_id(url):
+    return f"mediathek_item:url:{_b64url_encode(url.strip().encode('utf-8'))}"
+
+
+def _decode_mediathek_url_id(item_id):
+    if not isinstance(item_id, str) or not item_id.startswith("mediathek_item:url:"):
+        return None
+    token = item_id[len("mediathek_item:url:"):]
+    try:
+        return _b64url_decode(token).decode("utf-8") if token else None
+    except Exception:
+        return None
+
+
+def _encode_mediathek_api_id(channel, topic, title, release_date=""):
+    payload = [
+        str(channel or "").strip(),
+        str(topic or "").strip(),
+        str(title or "").strip(),
+        str(release_date or "").strip(),
+    ]
+    return f"mediathek_item:api:{_b64url_encode(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))}"
+
+
+def _decode_mediathek_api_id(item_id):
+    if not isinstance(item_id, str) or not item_id.startswith("mediathek_item:api:"):
+        return None
+    token = item_id[len("mediathek_item:api:"):]
+    try:
+        data = json.loads(_b64url_decode(token).decode("utf-8")) if token else None
+        if isinstance(data, list) and len(data) >= 3:
+            return {"channel": str(data[0] or "").strip(), "topic": str(data[1] or "").strip(), "title": str(data[2] or "").strip(), "release_date": str(data[3] or "").strip() if len(data) > 3 else ""}
+        if isinstance(data, dict):
+            return {"channel": str(data.get("channel") or data.get("c") or "").strip(), "topic": str(data.get("topic") or data.get("t") or "").strip(), "title": str(data.get("title") or data.get("n") or "").strip(), "release_date": str(data.get("release_date") or data.get("d") or "").strip()}
+    except Exception:
+        return None
+    return None
+
+
+def register_mediathek_url_item(url, metadata):
+    item_id = _encode_mediathek_url_id(url)
+    item = dict(metadata or {})
+    item.update({"id": item_id, "url": url.strip()})
+    item.setdefault("genres", ["Dokumentarfilm"])
+    _cache_put_mediathek_item(item_id, item)
+    return item_id
+
+
+def _fallback_info_from_mediathek_id(item_id):
+    decoded = _decode_mediathek_api_id(item_id) if isinstance(item_id, str) else None
+    if not decoded:
+        return {}
+    topic, raw_title = decoded.get("topic", ""), decoded.get("title", "")
+    title = f"{topic} – {raw_title}" if (topic and raw_title and topic.lower() != raw_title.lower()) else (raw_title or topic)
+    return {"title": title, "channel": decoded.get("channel", ""), "release_date": decoded.get("release_date", "")}
+
+
+def _normalize_mediathek_dedup_key(text):
+    return re.sub(r"\s+", " ", str(text or "").strip().lower())
+
+
+def _query_mediathekviewweb(queries, size=50, context=""):
+    payload = {"queries": queries, "sortBy": "timestamp", "sortOrder": "desc", "future": True, "offset": 0, "size": size}
+    return fetch_json_with_retry(
+        lambda: urllib.request.Request(
+            "https://mediathekviewweb.de/api/query",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"},
+            method="POST",
+        ),
+        timeout=10,
+        context=context,
+    )
+
+
+def _build_mediathek_item_record(raw_item):
+    channel = str(raw_item.get("channel") or "Mediathek").strip()
+    topic = str(raw_item.get("topic") or "").strip()
+    raw_title = str(raw_item.get("title") or topic).strip()
+    if not raw_title:
+        return None
+    release_date, year = "", ""
+    if raw_item.get("timestamp") is not None:
+        try:
+            release_date = _datetime.datetime.fromtimestamp(int(raw_item["timestamp"]), tz=_datetime.timezone.utc).strftime("%Y-%m-%d")
+            year = release_date[:4]
+        except Exception:
+            pass
+    duration_seconds = None
+    if raw_item.get("duration") is not None:
+        try:
+            dur_val = int(round(float(raw_item["duration"])))
+            duration_seconds = dur_val if dur_val > 0 else None
+        except (ValueError, TypeError):
+            pass
+    full_title = f"{topic} – {raw_title}" if (topic and topic.lower() != raw_title.lower()) else raw_title
+    item_id = _encode_mediathek_api_id(channel, topic, raw_title, release_date)
+    return {
+        "id": item_id, "name": f"{full_title} [{channel}]", "title": full_title,
+        "topic": topic, "raw_title": raw_title, "plot": str(raw_item.get("description") or "").strip(),
+        "channel": channel, "release_date": release_date, "year": year,
+        "duration_seconds": duration_seconds, "url_website": str(raw_item.get("url_website") or "").strip(),
+        "genres": ["Dokumentarfilm"],
+    }
+
+
+def search_mediathek_items(query):
+    """Search MediathekViewWeb on individual broadcast item level (for Dokus/Movies)."""
+    query_clean = str(query or "").strip()
+    if not query_clean:
+        return []
+    try:
+        res_data = _query_mediathekviewweb([{"fields": ["title", "topic"], "query": query_clean}], size=50, context=f"Mediathek Einzelsendungen '{query_clean}'")
+    except Exception as exc:
+        log_message(f"⚠️ [Mediathek Einzelsendungen] Suche fehlgeschlagen ('{query_clean}'): {exc}")
+        return []
+
+    results, dedup_map = [], {}
+    for raw_item in res_data.get("result", {}).get("results", []):
+        rec = _build_mediathek_item_record(raw_item)
+        if not rec:
+            continue
+        key = (rec["channel"].lower(), _normalize_mediathek_dedup_key(rec["topic"]), _normalize_mediathek_dedup_key(rec["raw_title"]), rec["release_date"])
+        if key in dedup_map:
+            existing = dedup_map[key]
+            changed = False
+            if len(rec["plot"]) > len(existing["plot"]):
+                existing["plot"] = rec["plot"]
+                changed = True
+            if existing["duration_seconds"] is None and rec["duration_seconds"] is not None:
+                existing["duration_seconds"] = rec["duration_seconds"]
+                changed = True
+            if changed:
+                _cache_put_mediathek_item(existing["id"], existing)
+            continue
+        dedup_map[key] = rec
+        _cache_put_mediathek_item(rec["id"], rec)
+        results.append({
+            "id": rec["id"], "name": rec["name"], "provider": "mediathek",
+            "channel": rec["channel"], "release_date": rec["release_date"],
+            "year": rec["year"], "duration_seconds": rec["duration_seconds"],
+        })
+    return results
+
+
+def _resolve_mediathek_item(item_id):
+    """Resolve a mediathek_item:url:... or mediathek_item:api:... ID via cache or deterministic re-lookup."""
+    cached = _cache_get_mediathek_item(item_id)
+    if cached is not None:
+        return cached, None
+    if isinstance(item_id, str) and item_id.startswith("mediathek_item:url:"):
+        url = _decode_mediathek_url_id(item_id)
+        if not url or not _is_supported_mediathek_url(url):
+            return None, f"Ungültige oder nicht erlaubte Mediathek-URL-ID: {item_id}"
+        resolved = resolve_mediathek_url_metadata(url)
+        if not resolved:
+            return None, f"Mediathek-URL konnte nicht erneut aufgelöst werden: {url}"
+        resolved["id"] = item_id
+        _cache_put_mediathek_item(item_id, resolved)
+        return resolved, None
+    if isinstance(item_id, str) and item_id.startswith("mediathek_item:api:"):
+        decoded = _decode_mediathek_api_id(item_id)
+        if not decoded or not (decoded.get("title") or decoded.get("topic")):
+            return None, f"Ungültige Mediathek-Item-ID: {item_id}"
+        ch, tp, ti, rd = decoded["channel"], decoded["topic"], decoded["title"], decoded["release_date"]
+        queries = []
+        if ti: queries.append({"fields": ["title"], "query": ti})
+        if tp and tp.lower() != ti.lower(): queries.append({"fields": ["topic"], "query": tp})
+        if ch: queries.append({"fields": ["channel"], "query": ch})
+        try:
+            res_data = _query_mediathekviewweb(queries, size=25, context=f"Mediathek Re-Lookup '{ti or tp}'")
+        except Exception as exc:
+            log_message(f"⚠️ [Mediathek Re-Lookup] Abruf fehlgeschlagen ({item_id}): {exc}")
+            return None, f"Mediathek-API nicht erreichbar: {exc}"
+        matched_rec = None
+        n_ch = ch.lower()
+        n_tp = _normalize_mediathek_dedup_key(tp)
+        n_ti = _normalize_mediathek_dedup_key(ti)
+        for cand in res_data.get("result", {}).get("results", []):
+            rec = _build_mediathek_item_record(cand)
+            if not rec:
+                continue
+            if (
+                (n_ch and rec["channel"].lower() != n_ch)
+                or _normalize_mediathek_dedup_key(rec["topic"]) != n_tp
+                or _normalize_mediathek_dedup_key(rec["raw_title"]) != n_ti
+                or rec["release_date"] != rd
+            ):
+                continue
+            if matched_rec is None:
+                matched_rec = rec
+            else:
+                if len(rec["plot"]) > len(matched_rec["plot"]):
+                    matched_rec["plot"] = rec["plot"]
+                if matched_rec["duration_seconds"] is None and rec["duration_seconds"] is not None:
+                    matched_rec["duration_seconds"] = rec["duration_seconds"]
+        if matched_rec is None:
+            return None, f"Mediathek-Sendung nicht mehr gefunden ({ti or tp})"
+        matched_rec["id"] = item_id
+        _cache_put_mediathek_item(item_id, matched_rec)
+        return matched_rec, None
+    return None, f"Unbekanntes Mediathek-ID-Format: {item_id}"
+
+
 def resolve_mediathek_url_topic(url_or_topic):
     if not isinstance(url_or_topic, str):
         return url_or_topic
@@ -3295,23 +4012,18 @@ def resolve_mediathek_url_topic(url_or_topic):
     if not (val.startswith("http://") or val.startswith("https://")):
         return val
 
-    # Resolve URL to topic
-    # 1. Try Scraping using a local SmartRedirectHandler
+    # 1. Try Scraping using strict SSRF-/redirect-/size-bounded helper (only for whitelisted domains & public IPs)
     try:
-        opener = urllib.request.build_opener(SmartRedirectHandler)
-        html = fetch_html_with_retry(
-            lambda: urllib.request.Request(
-                val,
-                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"}
-            ),
+        html = _fetch_mediathek_html_safe(
+            val,
+            max_bytes=MAX_HTML_RESPONSE_BYTES,
+            max_redirects=3,
             timeout=5,
-            context=f"Mediathek URL-Auflösung {val}",
-            opener=opener,
         )
 
-        title_match = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE)
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
         if title_match:
-            raw_title = title_match.group(1).strip()
+            raw_title = re.sub(r"\s+", " ", _html.unescape(title_match.group(1))).strip()
 
             # Apply title cleanup logic
             # Remove "Vorschau:" prefix
@@ -3333,29 +4045,9 @@ def resolve_mediathek_url_topic(url_or_topic):
         print(f"[resolve_mediathek_url_topic] Scraping failed for {val}: {e}", file=sys.stderr)
 
     # 2. Heuristics fallback (URL path parsing)
-    try:
-        parsed = urllib.parse.urlparse(val)
-        path_parts = [p for p in parsed.path.split('/') if p]
-        if path_parts:
-            # ARD Mediathek check: /sendung/topic-name/id
-            if "ardmediathek.de" in parsed.netloc:
-                if "sendung" in path_parts:
-                    idx = path_parts.index("sendung")
-                    if idx + 1 < len(path_parts):
-                        topic = path_parts[idx + 1]
-                        return topic.replace("-", " ").title()
-
-            # ZDF/Arte check or generic fallback:
-            last_part = path_parts[-1]
-            # If the last part looks like a numerical ID or long hash, use the penultimate part
-            if len(path_parts) > 1 and (last_part.isdigit() or len(last_part) > 30):
-                last_part = path_parts[-2]
-
-            # Remove trailing numbers/version identifiers like heute-show-104 -> heute-show
-            last_part = re.sub(r'-\d+$', '', last_part)
-            return last_part.replace("-", " ").title()
-    except Exception as e:
-        print(f"[resolve_mediathek_url_topic] Heuristics failed for {val}: {e}", file=sys.stderr)
+    heuristic_title = _mediathek_url_path_heuristic(val)
+    if heuristic_title:
+        return heuristic_title
 
     if val.startswith("http://") or val.startswith("https://"):
         return None

@@ -2502,7 +2502,18 @@ class TestMediawerkzeugLogic(unittest.TestCase):
         import tempfile
         
         original_resolve = mw_metadata.resolve_mediathek_url_topic
+        original_resolve_meta = mw_metadata.resolve_mediathek_url_metadata
         mw_metadata.resolve_mediathek_url_topic = lambda url: "Wildkatzen und Wildhunde"
+        mw_metadata.resolve_mediathek_url_metadata = lambda url: {
+            "url": url,
+            "title": "Wildkatzen und Wildhunde",
+            "plot": "Naturdokumentation",
+            "year": "2024",
+            "release_date": "2024-06-01",
+            "channel": "ARTE",
+            "duration_seconds": 2600,
+            "genres": ["Dokumentarfilm"],
+        }
         
         class DummyHandler:
             def __init__(self):
@@ -2523,8 +2534,9 @@ class TestMediawerkzeugLogic(unittest.TestCase):
             self.assertEqual(len(res_tv), 1)
             self.assertEqual(res_tv[0]["media_type"], "tv")
             self.assertEqual(res_tv[0]["provider"], "mediathek")
+            self.assertEqual(res_tv[0]["id"], "url_mediathek:Wildkatzen und Wildhunde")
             
-            # 2. Test search with type="doku" -> should classify as doku
+            # 2. Test search with type="doku" -> should classify as doku with mediathek_item:url:
             query_doku = {
                 "q": ["https://www.arte.tv/de/videos/094408-002-F/wildkatzen-und-wildhunde/"],
                 "type": ["doku"]
@@ -2533,8 +2545,10 @@ class TestMediawerkzeugLogic(unittest.TestCase):
             res_doku = dummy.sent_json
             self.assertEqual(len(res_doku), 1)
             self.assertEqual(res_doku[0]["media_type"], "doku")
+            self.assertTrue(res_doku[0]["id"].startswith("mediathek_item:url:"))
+            self.assertIn("Mediathek Einzeldoku aus URL", res_doku[0]["name"])
             
-            # 3. Test search with type="movie" -> should classify as movie
+            # 3. Test search with type="movie" -> should classify as movie with mediathek_item:url:
             query_movie = {
                 "q": ["https://www.arte.tv/de/videos/094408-002-F/wildkatzen-und-wildhunde/"],
                 "type": ["movie"]
@@ -2543,6 +2557,8 @@ class TestMediawerkzeugLogic(unittest.TestCase):
             res_movie = dummy.sent_json
             self.assertEqual(len(res_movie), 1)
             self.assertEqual(res_movie[0]["media_type"], "movie")
+            self.assertTrue(res_movie[0]["id"].startswith("mediathek_item:url:"))
+            self.assertIn("Mediathek Film aus URL", res_movie[0]["name"])
             
             # 4. Test search with fernsehserien.de URL -> should always classify as tv
             query_fs = {
@@ -2584,6 +2600,7 @@ class TestMediawerkzeugLogic(unittest.TestCase):
             
         finally:
             mw_metadata.resolve_mediathek_url_topic = original_resolve
+            mw_metadata.resolve_mediathek_url_metadata = original_resolve_meta
 
     def test_normalize_title_and_episode_naming(self):
         # 1. Test basic normalization

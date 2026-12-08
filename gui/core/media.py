@@ -312,6 +312,249 @@ def get_media_info(filepath):
     return info
 
 
+_MAX_MEDIATHEKVIEW_TXT_BYTES = 65_536  # 64 KiB
+_MV_CORE_HEADERS = {"sender", "thema", "titel", "datum"}
+_MV_HEADER_RE = re.compile(
+    r"^(Sender|Thema|Titel|Datum|Zeit|Dauer|Größe|Groesse|Website|URL|Beschreibung)\s*:\s*(.*)$",
+    re.IGNORECASE,
+)
+
+
+def _parse_local_date(raw_date):
+    text = str(raw_date or "").strip()
+    if not text:
+        return "", ""
+    iso_m = re.search(r"(?<!\d)((?:19|20)\d{2})-(\d{2})-(\d{2})(?!\d)", text)
+    if iso_m:
+        return f"{iso_m.group(1)}-{iso_m.group(2)}-{iso_m.group(3)}", iso_m.group(1)
+    de_m = re.search(r"(?<!\d)(\d{2})\.(\d{2})\.((?:19|20)\d{2})(?!\d)", text)
+    if de_m:
+        return f"{de_m.group(3)}-{de_m.group(2)}-{de_m.group(1)}", de_m.group(3)
+    yr_m = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", text)
+    return ("", yr_m.group(1)) if yr_m else ("", "")
+
+
+def _parse_hms_duration(raw_duration):
+    parts = str(raw_duration or "").strip().split(":")
+    try:
+        if len(parts) == 3:
+            total = int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+        elif len(parts) == 2:
+            total = int(parts[0]) * 60 + int(parts[1])
+        else:
+            return None
+        return total if total > 0 else None
+    except ValueError:
+        return None
+
+
+def _parse_mediathekview_txt(file_path):
+    """Parse a MediathekView companion .txt file (<= 64 KiB, >= 2 core headers)."""
+    try:
+        if os.path.getsize(file_path) > _MAX_MEDIATHEKVIEW_TXT_BYTES:
+            return None
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as fh:
+            raw_text = fh.read(_MAX_MEDIATHEKVIEW_TXT_BYTES + 1)
+    except OSError:
+        return None
+    if not raw_text or len(raw_text.encode("utf-8", errors="ignore")) > _MAX_MEDIATHEKVIEW_TXT_BYTES:
+        return None
+
+    headers, core_hits, body_lines = {}, set(), []
+    in_desc = seen_header = False
+    for raw_line in raw_text.splitlines():
+        stripped = raw_line.strip()
+        hm = _MV_HEADER_RE.match(stripped)
+        if hm:
+            key, val = hm.group(1).lower(), hm.group(2).strip()
+            seen_header = True
+            if key in _MV_CORE_HEADERS:
+                core_hits.add(key)
+            in_desc = key == "beschreibung"
+            if in_desc and val:
+                body_lines.append(val)
+            elif not in_desc and val and key not in headers:
+                headers[key] = val
+        elif in_desc and stripped:
+            body_lines.append(stripped)
+        elif seen_header and len(core_hits) >= 2 and stripped and not re.match(r"^https?://", stripped, re.IGNORECASE):
+            body_lines.append(stripped)
+
+    if len(core_hits) < 2:
+        return None
+    channel, topic, raw_title = headers.get("sender", ""), headers.get("thema", ""), headers.get("titel", "")
+    title = (
+        f"{topic} – {raw_title}"
+        if topic and raw_title and topic.lower() != raw_title.lower() and not raw_title.lower().startswith(topic.lower())
+        else (raw_title or topic)
+    )
+    release_date, year = _parse_local_date(headers.get("datum", ""))
+    plot = " ".join(body_lines).strip()
+    if not any((title, plot, year, release_date, channel)):
+        return None
+    return {
+        "title": title, "plot": plot, "year": year, "release_date": release_date,
+        "channel": channel, "duration_seconds": _parse_hms_duration(headers.get("dauer", "")),
+    }
+
+
+def _is_confined_path(candidate_path, root_real, is_path_allowed_fn):
+    try:
+        real_c = os.path.realpath(candidate_path)
+        return is_path_allowed_fn(real_c) and os.path.commonpath([real_c, root_real]) == root_real
+    except (OSError, ValueError):
+        return False
+
+
+def extract_local_project_metadata(target_dir, is_single_file=False):
+    """Extract duration & embedded container tags via ffprobe plus optional MediathekView .txt metadata."""
+    from .helpers import GROUP_VIDEO_EXTENSIONS, find_sample_video_files, is_path_allowed, log_message
+
+    empty = {"local_metadata": None, "file_duration_seconds": None}
+    if not target_dir or not os.path.exists(target_dir):
+        return empty
+    abs_target = os.path.abspath(target_dir)
+    real_target = os.path.realpath(abs_target)
+    if not is_path_allowed(real_target):
+        return empty
+
+    single_mode = bool(is_single_file or os.path.isfile(abs_target))
+    primary_video = None
+    if single_mode:
+        project_root_real = os.path.realpath(os.path.dirname(abs_target))
+        if not _is_confined_path(abs_target, project_root_real, is_path_allowed):
+            return empty
+        if os.path.isfile(real_target) and os.path.splitext(real_target)[1].lower() in GROUP_VIDEO_EXTENSIONS:
+            primary_video = real_target
+    else:
+        if not os.path.isdir(real_target):
+            return empty
+        project_root_real = real_target
+        candidates, rel_to_real = [], {}
+        for walk_root, dirs, files in os.walk(project_root_real, followlinks=False):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(walk_root, d))]
+            for fname in files:
+                if fname.startswith(".") or os.path.splitext(fname)[1].lower() not in GROUP_VIDEO_EXTENSIONS:
+                    continue
+                full_p = os.path.join(walk_root, fname)
+                if not _is_confined_path(full_p, project_root_real, is_path_allowed):
+                    continue
+                real_f = os.path.realpath(full_p)
+                if not os.path.isfile(real_f):
+                    continue
+                try:
+                    fsize = os.path.getsize(real_f)
+                except OSError:
+                    fsize = 0
+                rel_p = os.path.relpath(full_p, project_root_real).replace("\\", "/")
+                candidates.append((rel_p, fsize))
+                rel_to_real[rel_p] = (real_f, fsize)
+        if not candidates:
+            return empty
+        samples = find_sample_video_files(candidates)
+        pool = [(rp, *rel_to_real[rp]) for rp, _ in candidates if rp not in samples] or [(rp, *rel_to_real[rp]) for rp, _ in candidates]
+        pool.sort(key=lambda item: (-item[2], item[0].lower()))
+        primary_video = pool[0][1]
+
+    if not primary_video:
+        return empty
+
+    file_duration_seconds = None
+    p_title = p_plot = p_year = p_date = p_channel = ""
+    sources = []
+    try:
+        out = subprocess.check_output(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", primary_video], text=True, timeout=10)
+        fmt = (json.loads(out) or {}).get("format") or {}
+        if fmt.get("duration") is not None:
+            try:
+                dur_val = float(fmt["duration"])
+                file_duration_seconds = int(round(dur_val)) if dur_val > 0 else None
+            except (ValueError, TypeError):
+                pass
+        raw_tags = fmt.get("tags") or {}
+        if isinstance(raw_tags, dict):
+            tags = {str(k).strip().lower(): str(v).strip() for k, v in raw_tags.items() if v is not None and str(v).strip()}
+            p_title = tags.get("title", "")
+            p_plot = tags.get("synopsis") or tags.get("description") or tags.get("comment") or ""
+            p_date, p_year = _parse_local_date(tags.get("date") or tags.get("year") or tags.get("creation_time") or "")
+            p_channel = tags.get("network") or tags.get("publisher") or tags.get("artist") or ""
+            if any((p_title, p_plot, p_year, p_date, p_channel)):
+                sources.append("ffprobe")
+    except Exception as exc:
+        log_message(f"⚠️ [Lokale Metadaten] ffprobe für '{os.path.basename(primary_video)}' fehlgeschlagen: {exc}")
+
+    txt_meta = None
+    video_dir = os.path.dirname(primary_video)
+    v_base = os.path.basename(primary_video)
+    expected_txts = {f"{os.path.splitext(v_base)[0]}.txt".lower(), f"{v_base}.txt".lower()}
+    try:
+        entries = sorted(os.listdir(video_dir))
+    except OSError:
+        entries = []
+    matched_txts, other_txts = [], []
+    for entry in entries:
+        if entry.startswith(".") or not entry.lower().endswith(".txt"):
+            continue
+        cand_txt = os.path.join(video_dir, entry)
+        if not _is_confined_path(cand_txt, project_root_real, is_path_allowed):
+            continue
+        real_txt = os.path.realpath(cand_txt)
+        if os.path.isfile(real_txt):
+            (matched_txts if entry.lower() in expected_txts else other_txts).append(real_txt)
+    for tp in matched_txts:
+        txt_meta = _parse_mediathekview_txt(tp)
+        if txt_meta:
+            break
+    can_use_unique_other_txt = not single_mode
+    if single_mode and txt_meta is None and other_txts:
+        dir_videos = []
+        for entry in entries:
+            if entry.startswith(".") or os.path.splitext(entry)[1].lower() not in GROUP_VIDEO_EXTENSIONS:
+                continue
+            cand_v = os.path.join(video_dir, entry)
+            if not _is_confined_path(cand_v, project_root_real, is_path_allowed):
+                continue
+            real_v = os.path.realpath(cand_v)
+            if os.path.isfile(real_v):
+                try:
+                    vsize = os.path.getsize(real_v)
+                except OSError:
+                    vsize = 0
+                dir_videos.append((entry, vsize))
+        dir_samples = find_sample_video_files(dir_videos)
+        non_sample_dir_videos = [name for name, _ in dir_videos if name not in dir_samples] or [name for name, _ in dir_videos]
+        can_use_unique_other_txt = (
+            len(non_sample_dir_videos) == 1
+            and os.path.realpath(os.path.join(video_dir, non_sample_dir_videos[0])) == primary_video
+        )
+    if txt_meta is None and can_use_unique_other_txt and other_txts:
+        valid_others = [m for m in (_parse_mediathekview_txt(tp) for tp in other_txts) if m]
+        if len(valid_others) == 1:
+            txt_meta = valid_others[0]
+    if txt_meta:
+        sources.append("mediathekview_txt")
+
+    title = p_title or (txt_meta.get("title", "") if txt_meta else "")
+    txt_plot = txt_meta.get("plot", "") if txt_meta else ""
+    plot = txt_plot if len(txt_plot) > len(p_plot) else (p_plot or txt_plot)
+    release_date = p_date or (txt_meta.get("release_date", "") if txt_meta else "")
+    year = p_year or (txt_meta.get("year", "") if txt_meta else "") or (release_date[:4] if len(release_date) >= 4 else "")
+    channel = p_channel or (txt_meta.get("channel", "") if txt_meta else "")
+    local_metadata = None
+    if any((title, plot, year, release_date, channel)):
+        local_metadata = {
+            "title": title,
+            "plot": plot,
+            "year": year,
+            "release_date": release_date,
+            "channel": channel,
+            "sources": sources,
+        }
+        if txt_meta and txt_meta.get("duration_seconds"):
+            local_metadata["duration_seconds"] = txt_meta["duration_seconds"]
+    return {"local_metadata": local_metadata, "file_duration_seconds": file_duration_seconds}
+
+
 def get_conversion_recommendations():
     import statistics
     history = utils.load_konv_history()

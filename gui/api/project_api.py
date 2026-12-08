@@ -43,6 +43,53 @@ def get_clean_search_name(folder_name):
     return cleaned
 
 
+_DOKU_QUERY_PATTERN = re.compile(r'(?i)(doku|documentary|dokumentation)')
+_DOKU_MARKER_WORD_RE = re.compile(
+    r'(?i)\b(?:doku|dokumentation|documentary|dokureihe|dokumentarfilm)\b'
+)
+_DOKU_TRAILING_YEAR_RE = re.compile(r'(?:\(\s*(?:19|20)\d{2}\s*\)|\b(?:19|20)\d{2})\s*$')
+_DOKU_LEADING_CHANNEL_RE = re.compile(
+    r'(?i)^(?:arte|zdf|ard|daserste|3sat|phoenix|kika|swr|ndr|wdr|br|mdr|rbb|hr|sr|orf|srf)\b\s+'
+)
+_DOKU_VIDEO_EXTENSIONS = set(GROUP_VIDEO_EXTENSIONS) | {".m4v"}
+
+
+def _has_min_alnum(text: str, minimum: int = 2) -> bool:
+    return sum(1 for ch in text if ch.isalnum()) >= minimum
+
+
+def _clean_doku_suggested_query(raw_query: str) -> str:
+    """Bereinigt Doku-Dateinamen/-Ordner zu einem Suchbegriff ohne Abschneiden am Wort 'Doku'."""
+    text = str(raw_query or "").strip()
+    if not text:
+        return ""
+    stem, ext = os.path.splitext(text)
+    if ext.lower() in _DOKU_VIDEO_EXTENSIONS and stem.strip():
+        text = stem
+
+    normalized = re.sub(r'[._-]+', ' ', text)
+    normalized = re.sub(r'\s+', ' ', normalized).strip()
+    if not normalized:
+        return ""
+
+    without_markers = _DOKU_MARKER_WORD_RE.sub(' ', normalized)
+    without_markers = re.sub(r'\(\s*\)', ' ', without_markers)
+    without_markers = re.sub(r'\[\s*\]', ' ', without_markers)
+    without_markers = re.sub(r'\s+', ' ', without_markers).strip()
+    if _has_min_alnum(without_markers, 2):
+        normalized = without_markers
+
+    without_year = _DOKU_TRAILING_YEAR_RE.sub('', normalized).strip()
+    if without_year != normalized and _has_min_alnum(without_year, 2):
+        normalized = without_year
+
+    without_channel = _DOKU_LEADING_CHANNEL_RE.sub('', normalized).strip()
+    if without_channel != normalized and _has_min_alnum(without_channel, 2):
+        normalized = without_channel
+
+    return normalized
+
+
 def _resolve_project_media_type(settings, target_dir, all_files):
     """Resolve the NFO Agent media type from configured library ownership first.
 
@@ -403,35 +450,45 @@ def handle_api_scan_project():
         video_base_no_ext = os.path.splitext(video_base)[0]
         suggested_query = get_cleaner_suggested_query(folder_base, video_base_no_ext)
 
-    # Clean up suggested_query from episode / season suffix patterns
+    # Clean up suggested_query from episode / season suffix patterns (or doku markers)
     if suggested_query:
         # Replace underscores and dots with spaces for robust matching, and normalize hyphens
         normalized = suggested_query.replace("_", " ").replace(".", " ")
         normalized = re.sub(r'\s*-\s*', ' - ', normalized)
         # Collapse multiple spaces
         normalized = re.sub(r'\s+', ' ', normalized).strip()
-        
-        # S01E01 etc.
-        match = re.search(r'(?i)\s+s\d+e\d+', normalized)
-        if match:
-            suggested_query = normalized[:match.start()].strip()
+
+        is_doku_scan = bool(is_doku or (project and _DOKU_QUERY_PATTERN.search(project)))
+        has_episode_pattern = bool(
+            re.search(r'(?i)\bs\d+e\d+', normalized)
+            or re.search(r'(?i)\b(?:folge|staffel|episode)\s+\d+', normalized)
+        )
+        if is_doku_scan and not has_episode_pattern:
+            cleaned_doku = _clean_doku_suggested_query(suggested_query)
+            if cleaned_doku:
+                suggested_query = cleaned_doku
         else:
-            # " - " separators
-            parts = re.split(r'\s+-\s+', normalized)
-            if len(parts) > 1:
-                suggested_query = parts[0].strip()
+            # S01E01 etc.
+            match = re.search(r'(?i)\s+s\d+e\d+', normalized)
+            if match:
+                suggested_query = normalized[:match.start()].strip()
             else:
-                # Episode in parentheses like (587)
-                match2 = re.search(r'\s+\(\d+\)', normalized)
-                if match2:
-                    suggested_query = normalized[:match2.start()].strip()
+                # " - " separators
+                parts = re.split(r'\s+-\s+', normalized)
+                if len(parts) > 1:
+                    suggested_query = parts[0].strip()
                 else:
-                    # "Folge 1" or "Staffel 1"
-                    match3 = re.search(r'(?i)\s+(folge|staffel|episode)\s+\d+', normalized)
-                    if match3:
-                        suggested_query = normalized[:match3.start()].strip()
+                    # Episode in parentheses like (587)
+                    match2 = re.search(r'\s+\(\d+\)', normalized)
+                    if match2:
+                        suggested_query = normalized[:match2.start()].strip()
                     else:
-                        suggested_query = normalized
+                        # "Folge 1" or "Staffel 1"
+                        match3 = re.search(r'(?i)\s+(folge|staffel|episode)\s+\d+', normalized)
+                        if match3:
+                            suggested_query = normalized[:match3.start()].strip()
+                        else:
+                            suggested_query = normalized
     
     # Parse tvshow.nfo or movie NFO for existing metadata
     metadata_provider = None
@@ -669,6 +726,20 @@ def handle_api_scan_project():
             status["relative_path"] = relative_path
             season_nfo_statuses.append(status)
             
+    local_metadata = None
+    file_duration_seconds = None
+    if project and not is_recursive_inbox:
+        try:
+            local_info_res = media.extract_local_project_metadata(
+                target_dir,
+                is_single_file=is_single_file,
+            )
+            if isinstance(local_info_res, dict):
+                local_metadata = local_info_res.get("local_metadata")
+                file_duration_seconds = local_info_res.get("file_duration_seconds")
+        except Exception as exc:
+            log_message(f"⚠️ [Scan-Project] Lokale Datei-Metadaten nicht ermittelbar ({project}): {exc}")
+
     return jsonify({
         "current_dir": target_dir,
         "files": file_list,
@@ -697,6 +768,8 @@ def handle_api_scan_project():
         "movie_nfo_status": movie_nfo_status,
         "season_nfo_status": season_nfo_status,
         "season_nfo_statuses": season_nfo_statuses,
+        "local_metadata": local_metadata,
+        "file_duration_seconds": file_duration_seconds,
     })
 
 
@@ -1903,11 +1976,9 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
         elif doku_pattern.search(item) or is_doku:
             media_type = "doku"
             confidence = "medium"
-            match = doku_pattern.search(query_source_item)
-            if match:
-                sliced = query_source_item[:match.start()].strip(' ._-')
-                if sliced:
-                    suggested_query = sliced
+            cleaned_doku = _clean_doku_suggested_query(suggested_query)
+            if cleaned_doku:
+                suggested_query = cleaned_doku
         elif year_pattern.search(query_source_item):
             media_type = "movie"
             confidence = "medium"

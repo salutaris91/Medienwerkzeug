@@ -601,7 +601,6 @@ globalThis.updateGroupBannerUI = updateGroupBannerUI;
 globalThis.updateBulkActionsBarUI = updateBulkActionsBarUI;
 globalThis.startSeriesGroupWorkflow = startSeriesGroupWorkflow;
 globalThis.selectedInboxProjects = selectedInboxProjects;
-globalThis.unlockedMovieProjects = unlockedMovieProjects;
 globalThis.appliedInboxGroups = appliedInboxGroups;
 globalThis.expandedInboxGroups = expandedInboxGroups;
 globalThis.activeSeriesGroupFiles = activeSeriesGroupFiles;
@@ -915,10 +914,12 @@ test('AK3 & AK13: Film entries show "Als Serie / Folge behandeln" link without r
     assert.strictEqual(items.length, 2);
     for (const item of items) {
         assert.strictEqual(item.innerHTML.includes('Film (für Serie gesperrt)'), false);
-        const unlockLink = item.querySelector('.btn-unlock-movie-series');
-        assert.ok(unlockLink, 'Must provide unlock link');
-        assert.ok(unlockLink.innerHTML.includes('Als Serie / Folge behandeln'), 'Must show "Als Serie / Folge behandeln"');
-        assert.strictEqual(unlockLink.innerHTML.includes('Trotzdem als Serie freigeben'), false, 'Must not show "Trotzdem als Serie freigeben"');
+        const typeBtn = item.querySelector('.inbox-type-badge-btn');
+        assert.ok(typeBtn, 'Must provide compact dropdown type badge button');
+        assert.strictEqual(typeBtn.tagName, 'BUTTON');
+        const tvOpt = item.querySelector('.inbox-type-menu-option[data-type="tv"]');
+        assert.ok(tvOpt, 'Dropdown menu must offer Serie option');
+        assert.strictEqual(item.innerHTML.includes('Trotzdem als Serie freigeben'), false, 'Must not show "Trotzdem als Serie freigeben"');
     }
 });
 
@@ -946,30 +947,33 @@ test('AK13: Film exception works per entry, makes entry checkable, does not auto
 
     globalThis.renderSmartInboxList(suggestions, new Set());
 
-    // Initially neither movie has a checkable checkbox
+    // Initially neither movie has a checkable series checkbox
     let checkboxes = env.smartInboxList.querySelectorAll('.smart-inbox-cb');
     assert.strictEqual(checkboxes.length, 0);
 
-    // Click unlock on first movie
-    const unlockLinkFirst = env.smartInboxList.querySelector('[data-project="The Rock (1996).mkv"] .btn-unlock-movie-series');
-    assert.ok(unlockLinkFirst);
-    unlockLinkFirst.click();
+    // Switch first movie to Serie via compact dropdown badge
+    const firstRow = env.smartInboxList.querySelector('[data-project="The Rock (1996).mkv"]');
+    assert.ok(firstRow);
+    firstRow.querySelector('.inbox-type-badge-btn').click();
+    firstRow.querySelector('.inbox-type-menu-option[data-type="tv"]').click();
 
-    // Now first movie is unlocked, second remains locked
+    // Now first movie is overridden to Serie, second remains movie
     const rockItem = env.smartInboxList.querySelector('[data-project="The Rock (1996).mkv"]');
-    assert.ok(rockItem.innerHTML.includes('Als Serie freigegeben'));
+    const rockTypeBtn = rockItem.querySelector('.inbox-type-badge-btn');
+    assert.ok(rockTypeBtn && rockTypeBtn.classList.contains('is-tv') && rockTypeBtn.classList.contains('is-overridden'));
     const rockCb = rockItem.querySelector('.smart-inbox-cb');
-    assert.ok(rockCb, 'Unlocked movie must render checkbox');
+    assert.ok(rockCb, 'Movie overridden to Serie must render series checkbox');
 
     const matrixItem = env.smartInboxList.querySelector('[data-project="Matrix (1999).mkv"]');
-    assert.ok(!matrixItem.innerHTML.includes('Als Serie freigegeben'), 'Second movie must remain locked');
+    const matrixTypeBtn = matrixItem.querySelector('.inbox-type-badge-btn');
+    assert.strictEqual(matrixTypeBtn.classList.contains('is-overridden'), false, 'Second movie must remain un-overridden');
     assert.strictEqual(matrixItem.querySelector('.smart-inbox-cb'), null);
 
-    // Unlocking must NOT trigger auto-grouping
+    // Switching type must NOT trigger auto-grouping
     const groups = env.smartInboxList.querySelectorAll('.smart-inbox-group-row');
     assert.strictEqual(groups.length, 0);
 
-    // Check unlocked movie and verify handover
+    // Check switched movie and verify handover
     rockCb.checked = true;
     rockCb.dispatchEvent({ type: 'change', target: rockCb });
 
@@ -992,7 +996,10 @@ test('AK13: Unlocked movie that isProcessing has checkbox disabled', () => {
         }
     ];
 
-    globalThis.unlockedMovieProjects.add('The Rock (1996).mkv');
+    globalThis.renderSmartInboxList(suggestions, new Set());
+    const row = env.smartInboxList.querySelector('[data-project="The Rock (1996).mkv"]');
+    row.querySelector('.inbox-type-badge-btn').click();
+    row.querySelector('.inbox-type-menu-option[data-type="tv"]').click();
     const processingSet = new Set(['The Rock (1996).mkv']);
     globalThis.renderSmartInboxList(suggestions, processingSet);
 
@@ -1024,8 +1031,10 @@ test('AK12: Checkboxes only appear on valid candidates (tv single files), not on
     assert.strictEqual(folderItem.querySelector('.smart-inbox-cb'), null, 'Folders must not have checkboxes');
 
     const dokuItem = env.smartInboxList.querySelector('[data-project="DokuFile.mkv"]');
-    assert.strictEqual(dokuItem.querySelector('.smart-inbox-cb'), null, 'Dokus must not have checkboxes');
-    assert.strictEqual(dokuItem.querySelector('.btn-unlock-movie-series'), null, 'Dokus must not have unlock link');
+    assert.strictEqual(dokuItem.querySelector('.smart-inbox-cb'), null, 'Dokus must not have series checkboxes');
+    assert.ok(dokuItem.querySelector('.smart-inbox-movie-cb'), 'Dokus use the shared wizard pre-queue checkbox (.smart-inbox-movie-cb)');
+    const dokuTypeBtn = dokuItem.querySelector('.inbox-type-badge-btn');
+    assert.ok(dokuTypeBtn && dokuTypeBtn.classList.contains('is-doku'), 'Dokus provide the compact Film/Doku/Serie type switcher');
 
     const procItem = env.smartInboxList.querySelector('[data-project="ProcessingShow.S01E02.mkv"]');
     const procCb = procItem.querySelector('.smart-inbox-cb');
@@ -1481,13 +1490,13 @@ test('F2: Beschriftungen - Gruppenzeile "Alle verarbeiten", Banner "Als Serie gr
     assert.ok(bulkBtn.innerHTML.includes('Ausgewählte Folgen als Serie verarbeiten'), 'Bulk button must have text "Ausgewählte Folgen als Serie verarbeiten"');
     assert.strictEqual(bulkBtn.innerHTML.includes('Ausgewählte als Serie gruppieren'), false, 'Bulk button must NOT have old text "Ausgewählte als Serie gruppieren"');
 
-    // (a) Link 'Als Serie / Folge behandeln' bei gesperrten Filmen
+    // (a) Typ-Umschalter bei Filmen bietet Direktwahl Serie ohne Legacy-Text
     const movieItem = env.smartInboxList.querySelector('[data-project="LockedMovie.mkv"]');
     assert.ok(movieItem);
-    const unlockLink = movieItem.querySelector('.btn-unlock-movie-series');
-    assert.ok(unlockLink);
-    assert.ok(unlockLink.innerHTML.includes('Als Serie / Folge behandeln'), 'Locked movie link must be "Als Serie / Folge behandeln"');
-    assert.strictEqual(unlockLink.innerHTML.includes('Trotzdem als Serie freigeben'), false, 'Locked movie link must NOT be "Trotzdem als Serie freigeben"');
+    const typeBtn = movieItem.querySelector('.inbox-type-badge-btn');
+    assert.ok(typeBtn && typeBtn.classList.contains('is-movie'));
+    assert.ok(movieItem.querySelector('.inbox-type-menu-option[data-type="tv"]'), 'Movie type menu must offer Serie');
+    assert.strictEqual(movieItem.innerHTML.includes('Trotzdem als Serie freigeben'), false, 'Must NOT show old text "Trotzdem als Serie freigeben"');
 });
 
 // --------------------------------------------------------------------------

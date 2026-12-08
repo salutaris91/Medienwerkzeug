@@ -125,9 +125,17 @@ def handle_api_preview_process():
     if media_type == "movie":
         movie_name = params.get("movie_name", "Unbekannter Film")
         if movie_name:
+            movie_overrides = nfo_overrides.get("movie") if nfo_overrides else None
+            override_title = (
+                str(movie_overrides.get("title") or "").strip()
+                if isinstance(movie_overrides, dict)
+                else ""
+            )
+            has_explicit_bracketed_override = bool(override_title and "[" in override_title)
             movie_name = re.sub(r"\s*\(Mediathek.*?\)", "", movie_name)
             movie_name = re.sub(r"\s*\(Freie Mediathek.*?\)", "", movie_name).strip()
-            movie_overrides = nfo_overrides.get("movie") if nfo_overrides else None
+            if not has_explicit_bracketed_override:
+                movie_name = re.sub(r"\s*\[[^\[\]]+\](?=\s*(?:\(\d{4}\))?\s*$)", "", movie_name).strip()
             if movie_overrides and movie_overrides.get("year"):
                 year = str(movie_overrides.get("year")).strip()
                 if year.isdigit() and len(year) == 4:

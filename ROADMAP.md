@@ -53,7 +53,7 @@ die aktive After-Release-Roadmap übernommen.
 | 44 | VAAPI-High-Quality-Modus bis QP 18 | erledigt | klein |
 | 45 | Startseite: Inbox/Outbox aufräumen, Speicherbelegung & Quarantäne-Onboarding | geplant | klein–mittel |
 | 46 | Profile-Dropdown: Frisch erstellte Serien-Profile sofort in der UI zur Verfügung stellen (ohne Page-Reload) | geplant | klein |
-| 47 | Mediathek-URL-Auflösung: Untertitel / Trennstrich-Titel mit übernehmen | geplant | klein |
+| 47 | Mediathek-URL-Auflösung: Untertitel / Trennstrich-Titel mit übernehmen | erledigt (2026-12-08) | klein |
 | 48 | Health-Scan: Qualitäts-, Bitrate- & Audiospur-Prüfung definieren und markieren | geplant | mittel |
 | 49 | Bibliotheks-Scan: Teilscan ohne Medienserver & dynamische Kategorieauswahl | erledigt | klein–mittel |
 | 50 | NFO-Agent: Mapping- und Review-Editor extrahieren (Ansatz C) | geplant | mittel |
@@ -1431,6 +1431,8 @@ Klein: Aufruf der bestehenden Funktion `populateLocalProfilesDropdown()` nach de
 
 ## 47. Mediathek-URL-Auflösung: Untertitel / Trennstrich-Titel mit übernehmen
 
+- [x] **Status:** erledigt (2026-12-08, `docs/sessions/2026-12-08-doku-assistent-93/` — gehärteter Mediathek-HTML-Abruf `_fetch_mediathek_html_safe` mit 18-Sender-Whitelist, IP-/Tailscale-Prüfung je Redirect-Hop, max. 3 Redirects, 5-s-Timeout und 1,5-MiB-Limit sowie strukturierter Metadaten-Resolver `resolve_mediathek_url_metadata` mit JSON-LD/`og:title`/`og:description`-Auswertung unter Erhalt von Untertiteln und Bereinigung bekannter Sender-Suffixe; Integration in `/api/search` inkl. TMDb-/OFDb-Direkt-Links und Schritt 1 des Film-/Doku-Assistenten)
+
 **Einordnung / Priorität:** UX/Metadaten-Verbesserung bei der URL-Einspeisung.
 
 **Problem:**
@@ -2445,7 +2447,7 @@ Groß; nur in Etappen. Planung zuerst (Kreativteam, direkt am Code), danach je E
 
 ## 93. Geführten Assistenten auf Doku und Serien ausweiten
 
-- [ ] **Status:** Offen (Entscheidung Alex im E3-Handtest, 2026-11-10: nach Abschluss der Film-Assistent-Kette #92 angehen)
+- [ ] **Status:** teilweise erledigt (2026-12-08 — **Stufe 1 Doku-Assistent erledigt**, `docs/sessions/2026-12-08-doku-assistent-93/`: Einzeldokus laufen vollständig im geführten 4-Schritte-Assistenten `#modal-film-wizard` im Doku-Modus inkl. `/Dokus/Einzelne Dokus`-Zielvorbelegung, `Film · Doku · Serie`-Aufklapp-Umschalter in `Deine Projekte`, verlustfreiem `Film | Doku`-Umschalter im Assistenten-Header + Serien-Ausweg, sichtbarer Direkt-Link-Eingabe für Mediathek/TMDb/OFDb, Mediathek-Einzelsendungen `mediathek_item:`, lokaler `ffprobe`/`.txt`-`Datei-Info` und Laufzeit-Abgleich; `#context-movie` bleibt bis nach Stufe 2 als versteckte DOM-Brücke erhalten; **Stufe 2 Serien-Assistent** weiterhin offen; Schritt-3-Artwork-Fallback siehe `#108`, weitere Online-Metadatenquellen siehe `#109`)
 
 **Einordnung / Priorität:** Mittel. Während Filme seit #92 direkt im geführten 4-Schritte-Assistenten (`#modal-film-wizard`) verarbeitet werden, laufen **Doku** (`#context-movie` + `#preview-modal`) und **Serien** (`#context-series` + `#preview-modal`) weiterhin über die lange Scroll-Ansicht mit anschließendem Vorschau-Modal. Im E3-Handtest wurden die dringendsten Theme-/Kontrast-Altlasten an `.mode-card` und `#preview-modal` bereits über CSS-Variablen behoben; mittelfristig sollen auch Doku und Serie in das geführte Assistenten-Muster überführt werden, damit `#context-movie`, `#context-series` und `#preview-modal` vollständig entfallen können.
 
@@ -2667,3 +2669,39 @@ Klein bis mittel (Backend `/api/list-subfolders` + Frontend `#modal-folder-picke
 
 ### Aufwand (grob)
 Mittel (Backend-Projektgruppierung & Sync-Abgleich + Startseiten-Hinweis + Umbau `#paths-clean-modal` + Tests; vorab kurze Kreativteam-/ADR-Runde für die genaue Definition von „bereits synchronisiert“ bei NAS vs. Cloud sinnvoll).
+
+---
+
+## 108. Schritt-3-Artwork-Fallback: Lokale `ffmpeg`-Standbilder & Mediathek-Vorschaubild
+
+- [ ] **Status:** Offen (ausgegliedert aus `ROADMAP #93` Stufe 1 als Folge-Kette 2, FP2-Entscheidung Alex vom 2026-12-08)
+
+**Einordnung / Priorität:** Mittel — wertet den Doku-Assistenten für öffentlich-rechtliche Mediathek-Sendungen und Nischen-Dokus ohne TMDb-Eintrag in Schritt 3 gezielt auf.
+
+**Problem:**
+Bei Einzeldokus aus öffentlich-rechtlichen Mediatheken oder lokalen Aufnahmen existiert oft kein TMDb-Eintrag. In Schritt 3 („Artwork“) bleiben Poster und Hintergrundbild dann ohne automatischen Vorschlag, sofern nicht manuell ein eigener Bild-Upload oder eine alternative TMDb-Titelsuche genutzt wird.
+
+**Ziel:**
+1. **Lokale `ffmpeg`-Standbilder:** On-Demand-Extraktion von 3–4 repräsentativen Szenen-Standbildern (z. B. bei 15 %, 35 %, 60 %, 80 % der Laufzeit) als direkt auswählbare Hintergrundbild-/Poster-Kandidaten in Schritt 3 — mit strikter Pfad-/Symlink-Confinement-Prüfung, Timeout und Größenlimit.
+2. **Serverseitig geladenes Mediathek-Vorschaubild (`og:image`):** Gehärteter Backend-Bildabruf (Whitelist + SSRF-/IP-Sperre je Redirect-Hop + Content-Type- und Byte-Limit), sodass das Vorschaubild einer Mediathek-Sendung ohne Dritt-CDN-Leaks im Browser als Artwork-Kandidat angeboten werden kann.
+
+### Aufwand (grob)
+Klein bis mittel (eigene schlanke Kette 2 im Anschluss an `#93` Stufe 1).
+
+---
+
+## 109. Weitere Online-Metadatenquellen: TheTVDB v4 `/movies` & Wikipedia/Wikidata (inkl. FSK `P1981`)
+
+- [ ] **Status:** Offen (aufgenommen gemäß FP1/FP2-Entscheidung Alex vom 2026-12-08 als späterer Ausbau nach `#93` Stufe 1)
+
+**Einordnung / Priorität:** Niedrig bis mittel — optionale Ergänzung für deutschsprachige Dokus, TV-Filme und historische Produktionen, die weder bei TMDb noch in aktuellen Mediatheken gelistet sind.
+
+**Problem:**
+Depublizierte öffentlich-rechtliche Dokumentationen, ältere Fernsehfilme und Nischenproduktionen fehlen häufig in TMDb, OFDb und der MediathekViewWeb-API, obwohl sie bei TheTVDB (`/v4/movies`) oder in der deutschsprachigen Wikipedia bzw. Wikidata (inkl. FSK-Eigenschaft `P1981`) vollständig dokumentiert sind.
+
+**Ziel:**
+1. **TheTVDB v4 `/movies`:** Einbindung als zusätzlicher Film-/Doku-Metadaten-Provider im Multi-Provider-Vergleich (`fetch_movie_comparison_data`), sofern ein TVDB-API-Key konfiguriert ist.
+2. **Wikipedia (DE) / Wikidata (`P1981`):** Strukturierter Fallback-Abruf für Titel, Kurzbeschreibung, Erscheinungsjahr und FSK-Freigabe (`P1981`) mit klarem Quellen-Badge im Metadaten-Editor.
+
+### Aufwand (grob)
+Mittel (Provider-Anbindung inkl. Retry-/Timeout-Härtung, Mapping auf das bestehende Vergleichs-Schema und Frontend-Quellen-Badges).

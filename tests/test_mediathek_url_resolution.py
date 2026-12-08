@@ -29,8 +29,10 @@ def test_resolve_mediathek_url_topic_scraping_success():
 
     mock_response = MagicMock()
     mock_response.read.return_value = html_content.encode('utf-8')
+    public_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 443))]
 
-    with patch('urllib.request.build_opener') as mock_build:
+    with patch('socket.getaddrinfo', return_value=public_addrinfo), \
+         patch('urllib.request.build_opener') as mock_build:
         mock_opener = MagicMock()
         mock_opener.open.return_value.__enter__.return_value = mock_response
         mock_build.return_value = mock_opener
@@ -47,18 +49,20 @@ def test_resolve_mediathek_url_topic_title_cleanups():
         ("Serengeti • Das Abenteuer - ARD", "Serengeti"),
         ("Ein Film - Doku - ZDF", "Ein Film")
     ]
+    public_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 443))]
 
     for raw_title, cleaned in titles:
         html = f"<html><title>{raw_title}</title></html>"
         mock_resp = MagicMock()
         mock_resp.read.return_value = html.encode('utf-8')
 
-        with patch('urllib.request.build_opener') as mock_build:
+        with patch('socket.getaddrinfo', return_value=public_addrinfo), \
+             patch('urllib.request.build_opener') as mock_build:
             mock_opener = MagicMock()
             mock_opener.open.return_value.__enter__.return_value = mock_resp
             mock_build.return_value = mock_opener
 
-            res = resolve_mediathek_url_topic("https://example.com/show")
+            res = resolve_mediathek_url_topic("https://www.zdf.de/show")
             assert res == cleaned
 
 def test_resolve_mediathek_url_topic_heuristics_fallback():

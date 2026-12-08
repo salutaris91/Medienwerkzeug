@@ -2546,9 +2546,17 @@ def _process_worker_body(params):
 
         movie_name = params.get("movie_name")
         if movie_name:
+            movie_overrides = nfo_overrides.get("movie") if nfo_overrides else None
+            override_title = (
+                str(movie_overrides.get("title") or "").strip()
+                if isinstance(movie_overrides, dict)
+                else ""
+            )
+            has_explicit_bracketed_override = bool(override_title and "[" in override_title)
             movie_name = re.sub(r"\s*\(Mediathek.*?\)", "", movie_name)
             movie_name = re.sub(r"\s*\(Freie Mediathek.*?\)", "", movie_name).strip()
-            movie_overrides = nfo_overrides.get("movie") if nfo_overrides else None
+            if not has_explicit_bracketed_override:
+                movie_name = re.sub(r"\s*\[[^\[\]]+\](?=\s*(?:\(\d{4}\))?\s*$)", "", movie_name).strip()
             if movie_overrides and movie_overrides.get("year"):
                 year = str(movie_overrides.get("year")).strip()
                 if year.isdigit() and len(year) == 4:
@@ -2950,6 +2958,8 @@ def _process_worker_body(params):
                                         }
                                         if artwork_overrides is not None:
                                             nfo_kwargs["artwork_overrides"] = artwork_overrides
+                                        if provider and provider not in ("tmdb", "tmdb_movie"):
+                                            nfo_kwargs["provider"] = provider
                                         res = mw_metadata.generate_movie_nfo(
                                             movie_id,
                                             current_dir,
@@ -3041,6 +3051,8 @@ def _process_worker_body(params):
                                     }
                                     if artwork_overrides is not None:
                                         nfo_kwargs["artwork_overrides"] = artwork_overrides
+                                    if provider and provider not in ("tmdb", "tmdb_movie"):
+                                        nfo_kwargs["provider"] = provider
                                     res = mw_metadata.generate_movie_nfo(
                                         movie_id,
                                         current_dir,
@@ -3733,18 +3745,18 @@ def _process_worker_body(params):
                                 current_dir,
                                 os.path.splitext(os.path.basename(target_nfo_path))[0],
                             )
-                    elif provider in ("ytdlp", "youtube", "ytdlp_movie"):
-                        res_movie = mw_metadata.generate_movie_nfo(
-                            movie_id, current_dir, os.path.splitext(os.path.basename(target_nfo_path))[0],
-                            nfo_overrides=movie_overrides,
-                            overwrite=should_overwrite_movie,
-                            provider=provider,
-                        )
                     else:
+                        agent_nfo_kwargs = {
+                            "nfo_overrides": movie_overrides,
+                            "overwrite": should_overwrite_movie,
+                        }
+                        if provider and provider not in ("tmdb", "tmdb_movie"):
+                            agent_nfo_kwargs["provider"] = provider
                         res_movie = mw_metadata.generate_movie_nfo(
-                            movie_id, current_dir, os.path.splitext(os.path.basename(target_nfo_path))[0],
-                            nfo_overrides=movie_overrides,
-                            overwrite=should_overwrite_movie
+                            movie_id,
+                            current_dir,
+                            os.path.splitext(os.path.basename(target_nfo_path))[0],
+                            **agent_nfo_kwargs,
                         )
                     log_message(f"Movie NFO Generierungs-Ergebnis: {res_movie}")
                     if requires_provider_nfo:
