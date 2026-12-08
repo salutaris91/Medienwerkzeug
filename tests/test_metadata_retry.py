@@ -18,6 +18,7 @@ class _FakeResponse:
         self._raw_bytes = raw_bytes
         self._read_exc = read_exc
         self.headers = headers or {}
+        self._cursor = 0
 
     def __enter__(self):
         return self
@@ -25,9 +26,7 @@ class _FakeResponse:
     def __exit__(self, *args):
         return False
 
-    def read(self):
-        if self._read_exc is not None:
-            raise self._read_exc
+    def _get_bytes(self):
         if self._raw_bytes is not None:
             return self._raw_bytes
         if isinstance(self._payload, bytes):
@@ -35,6 +34,18 @@ class _FakeResponse:
         if isinstance(self._payload, str):
             return self._payload.encode("utf-8")
         return json.dumps(self._payload).encode("utf-8")
+
+    def read(self, amt=None):
+        if self._read_exc is not None:
+            raise self._read_exc
+        data = self._get_bytes()
+        if amt is None or amt < 0:
+            chunk = data[self._cursor:]
+            self._cursor = len(data)
+            return chunk
+        chunk = data[self._cursor:self._cursor + amt]
+        self._cursor += len(chunk)
+        return chunk
 
 
 def _build_request():
@@ -308,7 +319,9 @@ class TestMetadataRetry(unittest.TestCase):
                     raise TimeoutError("Mediathek redirect stall")
                 return _FakeResponse("<html><head><title>Vorschau: Terra X - Die Erde | ZDFmediathek</title></head></html>")
 
-        with patch.object(urllib.request, "build_opener", return_value=_FakeOpener()), \
+        public_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 443))]
+        with patch.object(mw_metadata._socket, "getaddrinfo", return_value=public_addrinfo), \
+             patch.object(urllib.request, "build_opener", return_value=_FakeOpener()), \
              patch.object(mw_metadata.time, "sleep", lambda seconds: None), \
              patch.object(mw_metadata, "log_message", lambda msg: None):
             topic = mw_metadata.resolve_mediathek_url_topic("https://www.zdf.de/dokumentation/terra-x/folge-1.html")
@@ -323,7 +336,8 @@ class TestMetadataRetry(unittest.TestCase):
                 opener_404_calls.append(request.full_url)
                 raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
 
-        with patch.object(urllib.request, "build_opener", return_value=_FakeOpener404()), \
+        with patch.object(mw_metadata._socket, "getaddrinfo", return_value=public_addrinfo), \
+             patch.object(urllib.request, "build_opener", return_value=_FakeOpener404()), \
              patch.object(mw_metadata.time, "sleep", lambda seconds: None):
             fallback_topic = mw_metadata.resolve_mediathek_url_topic("https://www.ardmediathek.de/sendung/terra-x/12345")
         self.assertEqual(fallback_topic, "Terra X")

@@ -405,36 +405,53 @@ def handle_api_toggle_visibility():
 
 
 
-MEDIATHEK_URL_DOMAINS = (
-    "ardmediathek.de",
-    "daserste.de",
-    "zdf.de",
-    "3sat.de",
-    "arte.tv",
-    "phoenix.de",
-    "kika.de",
-    "br.de",
-    "ndr.de",
-    "wdr.de",
-    "swr.de",
-    "mdr.de",
-    "hr-fernsehen.de",
-    "rbb-online.de",
-    "sr-mediathek.de",
-    "orf.at",
-    "srf.ch",
-    "mediathekviewweb.de",
-)
+MEDIATHEK_URL_DOMAINS = mw_metadata.MEDIATHEK_URL_DOMAINS
 
 
 def _is_supported_mediathek_url(url: str) -> bool:
+    return mw_metadata._is_supported_mediathek_url(url)
+
+
+def _extract_tmdb_movie_id_from_url(url: str):
+    """Extract numeric TMDb movie ID from a themoviedb.org/movie/<id>... URL purely via urllib.parse."""
     try:
-        hostname = (urllib.parse.urlparse(url).hostname or "").lower()
+        parsed = urllib.parse.urlparse(url.strip())
     except Exception:
-        return False
-    if not hostname:
-        return False
-    return any(hostname == domain or hostname.endswith("." + domain) for domain in MEDIATHEK_URL_DOMAINS)
+        return None
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not (hostname == "themoviedb.org" or hostname.endswith(".themoviedb.org")):
+        return None
+    match = re.match(r"^/(?:[a-z]{2}(?:-[a-z]{2})?/)?movie/(\d+)(?:[-/]|$)", parsed.path or "", re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def _extract_ofdb_movie_from_url(url: str):
+    """Extract (film_id, slug) from an ofdb.de/film/<id>,... or view.php?page=film&fid=<id> URL."""
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except Exception:
+        return None
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not (hostname == "ofdb.de" or hostname.endswith(".ofdb.de")):
+        return None
+    path = parsed.path or ""
+    film_match = re.match(r"^/film/(\d+)(?:,([^/]*))?/?$", path, re.IGNORECASE)
+    if film_match:
+        film_id = film_match.group(1)
+        raw_slug = film_match.group(2) or ""
+        slug = urllib.parse.unquote(raw_slug).replace("-", " ").replace("_", " ").strip()
+        return film_id, slug
+    if path.rstrip("/").lower().endswith("/view.php") or path.lower() == "/view.php":
+        qs = urllib.parse.parse_qs(parsed.query)
+        pages = [p.lower() for p in qs.get("page", [])]
+        fids = [f.strip() for f in qs.get("fid", []) if f.strip().isdigit()]
+        if "film" in pages and fids:
+            return fids[0], ""
+    return None
 
 
 @search_api.route('/search', methods=['GET', 'POST'])
@@ -454,6 +471,8 @@ def handle_api_search():
     try:
         if is_url_query:
             try:
+                tmdb_url_id = _extract_tmdb_movie_id_from_url(q)
+                ofdb_url_info = _extract_ofdb_movie_from_url(q)
                 if "fernsehserien.de" in q:
                     slug = q.rstrip("/").split("/")[-1]
                     results = [{
@@ -462,17 +481,47 @@ def handle_api_search():
                         "provider": "fernsehserien",
                         "media_type": "tv"
                     }]
+                elif tmdb_url_id:
+                    tmdb_res = mw_metadata.search_tmdb_movie(f"tmdb:{tmdb_url_id}")
+                    for r in tmdb_res:
+                        r["provider"] = "tmdb"
+                        r["media_type"] = "movie"
+                    results.extend(tmdb_res)
+                elif ofdb_url_info:
+                    ofdb_id, ofdb_slug = ofdb_url_info
+                    display_name = f"{ofdb_slug} (OFDb URL)" if ofdb_slug else f"OFDb #{ofdb_id} (OFDb URL)"
+                    results = [{
+                        "id": f"ofdb_{ofdb_id}",
+                        "name": display_name,
+                        "provider": "ofdb",
+                        "media_type": "movie",
+                    }]
                 elif _is_supported_mediathek_url(q):
-                    resolved = mw_metadata.resolve_mediathek_url_topic(q)
-                    if resolved:
-                        res_type = media_type if media_type in ("tv", "doku") else "movie"
-                        name_suffix = "Serie aus URL" if res_type != "movie" else "Film aus URL"
-                        results = [{
-                            "id": f"url_mediathek:{resolved}",
-                            "name": f"{resolved} (Mediathek {name_suffix})",
-                            "provider": "mediathek",
-                            "media_type": res_type
-                        }]
+                    if media_type in ("movie", "doku"):
+                        meta = mw_metadata.resolve_mediathek_url_metadata(q)
+                        if meta and meta.get("title"):
+                            item_id = mw_metadata.register_mediathek_url_item(q, meta)
+                            res_type = "doku" if media_type == "doku" else "movie"
+                            name_suffix = "Einzeldoku aus URL" if res_type == "doku" else "Film aus URL"
+                            results = [{
+                                "id": item_id,
+                                "name": f"{meta['title']} (Mediathek {name_suffix})",
+                                "provider": "mediathek",
+                                "media_type": res_type,
+                                "channel": meta.get("channel", ""),
+                                "release_date": meta.get("release_date", ""),
+                                "year": meta.get("year", ""),
+                                "duration_seconds": meta.get("duration_seconds"),
+                            }]
+                    else:
+                        resolved = mw_metadata.resolve_mediathek_url_topic(q)
+                        if resolved:
+                            results = [{
+                                "id": f"url_mediathek:{resolved}",
+                                "name": f"{resolved} (Mediathek Serie aus URL)",
+                                "provider": "mediathek",
+                                "media_type": "tv"
+                            }]
             except Exception as e:
                 errors.append(e)
         elif media_type == "tv":
@@ -518,37 +567,43 @@ def handle_api_search():
             if results:
                 results.sort(key=lambda r: mw_metadata.calculate_match_score(q, r['name']), reverse=True)
         elif media_type == "doku":
-            # Parallel-ish search for Dokus (TV, Movies, Mediathek)
-            # 1. TV Series
-            try:
-                tv_res = mw_metadata.search_all_db(q)
-                for r in tv_res:
-                    r["media_type"] = "tv"
-                results.extend(tv_res)
-            except Exception as e:
-                errors.append(e)
-            
-            # 2. Movie search
-            try:
-                tmdb_res = mw_metadata.search_tmdb_movie(q)
-                for r in tmdb_res:
-                    r['provider'] = 'tmdb'
-                    r["media_type"] = "movie"
-                results.extend(tmdb_res)
-            except Exception as e:
-                errors.append(e)
-            
-            # 3. Mediathek search
-            try:
-                mediathek_res = mw_metadata.search_mediathek(q)
-                for r in mediathek_res:
-                    r["media_type"] = "tv"
-                    r["provider"] = "mediathek"
-                results.extend(mediathek_res)
-            except Exception as e:
-                errors.append(e)
-            
-            # Sort combined results
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                fut_tmdb = pool.submit(mw_metadata.search_tmdb_movie, q)
+                fut_ofdb = pool.submit(mw_metadata.search_ofdb, q)
+                fut_mediathek = pool.submit(mw_metadata.search_mediathek_items, q)
+
+                try:
+                    tmdb_res = fut_tmdb.result()
+                    for r in tmdb_res:
+                        r['provider'] = 'tmdb'
+                        r["media_type"] = "movie"
+                    results.extend(tmdb_res)
+                except Exception as e:
+                    errors.append(e)
+
+                try:
+                    ofdb_res = fut_ofdb.result()
+                    for r in ofdb_res:
+                        results.append({
+                            "id": r["id"],
+                            "name": f"{r['title']} ({r['year']})",
+                            "provider": "ofdb",
+                            "media_type": "movie"
+                        })
+                except Exception as e:
+                    errors.append(e)
+
+                try:
+                    mediathek_res = fut_mediathek.result()
+                    for r in mediathek_res:
+                        item_copy = dict(r)
+                        item_copy["provider"] = "mediathek"
+                        item_copy["media_type"] = "doku"
+                        results.append(item_copy)
+                except Exception as e:
+                    errors.append(e)
+
             if results:
                 results.sort(key=lambda r: mw_metadata.calculate_match_score(q, r['name']), reverse=True)
     except Exception as e:
@@ -916,12 +971,12 @@ def handle_api_metadata_fetch():
 
     result = {}
     try:
-        if providers and isinstance(providers, (list, tuple, dict)) and (not media_type or media_type == "movie"):
+        if providers and isinstance(providers, (list, tuple, dict)) and (not media_type or media_type in ("movie", "doku")):
             result = mw_metadata.fetch_movie_comparison_data(providers)
         elif media_type == "tv":
             show_id = query.get("show_id", "") or str(params.get("show_id", "") or "")
             result = mw_metadata.fetch_show_nfo_data(provider, show_id)
-        elif media_type == "movie":
+        elif media_type in ("movie", "doku"):
             movie_id = query.get("movie_id", "") or str(params.get("movie_id", "") or "")
             result = mw_metadata.fetch_movie_nfo_data(provider, movie_id)
         elif media_type == "episode":

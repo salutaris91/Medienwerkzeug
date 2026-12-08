@@ -121,7 +121,13 @@ mindestens ein ineffizienter Codec erkannt wurde oder alle geprüften Hauptvideo
 Codec geliefert haben; `false` bei `ffprobe`-Fehlern). Bei Ordnern (`is_single_file: false`)
 werden über `find_sample_video_files` erkannte Sample-Dateien von der Codec-Prüfung
 ausgeschlossen (bis zu 10 Nicht-Sample-Hauptvideos; eingebettete Cover-Streams `attached_pic`
-werden ignoriert). Liest den Parameter aus der **Query** (GET).
+werden ignoriert). Zusätzlich ermittelt der Scan pfad-confined über `extract_local_project_metadata`
+die Felder `file_duration_seconds` (`int | null`, ausschließlich per `ffprobe` gemessene `format.duration` des primären Nicht-Sample-Videos; bleibt `null` bei `ffprobe`-Fehler)
+und `local_metadata` (`object | null` mit `title`, `plot`, `year`, `release_date`, `channel`, `sources` sowie optional `duration_seconds` als nominelle Laufzeit aus der `.txt`-Begleitdatei
+aus eingebetteten `ffprobe`-Container-Tags sowie optional einer passenden oder im Ordner eindeutigen
+MediathekView-`.txt`-Infodatei `<= 64 KiB` mit mindestens 2 Kopfzeilen aus `Sender:`, `Thema:`,
+`Titel:`, `Datum:`; Symlinks außerhalb des Projektordners und reguläre Release-READMEs werden ignoriert).
+Liest den Parameter aus der **Query** (GET).
 
 ### `GET /api/inbox/analyze` *(Feature 1 — Smart Inbox)*
 Analysiert alle Inbox-Projekte im 2-Phasen-Modus (`?phase=structure|full`, Default `full`; `?force=1|true` zum Umgehen von In-Memory- und Disk-Codec-Cache) und liefert Vorschläge mit Typ, Profil-Match, Codec-Status, Begründungs-Chips (`reasons`), Änderungsdatum, Gesamtgröße, Verzeichnis-Status sowie Server-Zeitstempel (`updated_at`) und Codec-Vollständigkeit (`codecs_complete`). Temporäre Konvertierungsdateien auf `*_neu.mkv` sowie Symlinks (`followlinks=False`, `os.path.islink`) werden beim Scan ignoriert; die Video-Zählung erfolgt einheitlich über `GROUP_VIDEO_EXTENSIONS` (10 Endungen). Bei internen Ausnahmefehlern antwortet der Endpunkt mit HTTP `500` und `{"error": "...", "suggestions": []}`.
@@ -293,8 +299,19 @@ registrierte Hinweisarten aus `health_issue_registry.py`); jedes Issue trägt
 
 ## search_api — Metadaten
 
-### `GET|POST /api/search?type=<movie|tv>&q=<Begriff>`
-Sucht Filme/Serien (TMDB/TVDB/TVmaze/Mediathek).
+### `GET|POST /api/search?type=<movie|doku|tv>&q=<Begriff|URL>`
+Sucht Filme, Einzeldokus und Serien über TMDb, OFDb, TVDB, TVmaze und MediathekViewWeb sowie über Direkt-Links:
+- **`type=movie`:** Parallele Suche über TMDb-Filme (`provider: "tmdb"`) und OFDb (`provider: "ofdb"`).
+- **`type=doku`:** Parallele Suche über TMDb-Filme (`provider: "tmdb"`, `media_type: "movie"`), OFDb (`provider: "ofdb"`, `media_type: "movie"`) und Mediathek-Einzelsendungen (`provider: "mediathek"`, `media_type: "doku"`, ID `mediathek_item:api:<token>` inkl. `channel`, `release_date`, `year`, `duration_seconds` und Dubletten-Zusammenfassung).
+- **`type=tv`:** Serien-Suche über TVDB/TMDb/TVmaze + freie Mediathek-Suche (`url_mediathek:<query>`).
+- **Direkt-Links (`http(s)://`):**
+  - `themoviedb.org/movie/<id>...` (inkl. Sprachpräfix `/de/` oder Slug) → reine URL-ID-Extraktion ohne Scraping, liefert TMDb-Treffer (`provider: "tmdb"`, `media_type: "movie"`).
+  - `ofdb.de/film/<id>,...` und `ofdb.de/view.php?page=film&fid=<id>` → liefert `ofdb_<id>` (`provider: "ofdb"`, `media_type: "movie"`).
+  - Whitelist-Mediathek-URLs (18 öffentlich-rechtliche Sender-Domains, SSRF-/IP-/Redirect-geprüft mit max. 3 Hops, 5 s Timeout und 1,5 MiB HTML-Limit): bei `type=doku` bzw. `type=movie` über `resolve_mediathek_url_metadata` mit vollständig erhaltenen Untertiteln (`ROADMAP #47`), ID `mediathek_item:url:<token>` und Suffix `(Mediathek Einzeldoku aus URL)` bzw. `(Mediathek Film aus URL)`; bei `type=tv` weiterhin `url_mediathek:<topic>` (`(Mediathek Serie aus URL)`).
+  - `fernsehserien.de` → `provider: "fernsehserien"`, `media_type: "tv"`. Nicht gelistete Domains (z. B. `example.com`) liefern `[]` (HTTP `200`).
+
+### `GET|POST /api/metadata/fetch`
+Lädt Detail-Metadaten für einen einzelnen Provider (`media_type` in `movie`, `doku`, `tv`, `episode`; flache Antwort mit `title`, `plot`, `year`, `fsk`, `genres` sowie bei Mediathek-Einzelsendungen zusätzlich `channel`, `release_date`, `duration_seconds`) oder im ungemergten Provider-Vergleich (`providers` für `media_type` in `movie`, `doku` oder leer; je Provider `status`, `error`, `fields: {title, year, plot, fsk, genres}` sowie bei Mediathek-Einzelsendungen zusätzlich `channel`, `release_date`, `duration_seconds` auf Provider-Ebene). Unterstützt für `movie`/`doku` u. a. `tmdb`, `ofdb` (inkl. `ofdb_<id>`), `mediathek` (re-auflösbare `mediathek_item:url:...` und `mediathek_item:api:...`-IDs mit LRU-Cache `max 300` / `TTL 1800 s`), `manual` und `local_info`.
 
 ### `GET|POST /api/artwork/candidates`
 Liefert sortierte TMDb-Bildkandidaten (`posters`, `backdrops`, `logos`, Sprachreihenfolge `de` → sprachneutral → `en`) für Schritt 3 des Film-Assistenten. Akzeptiert `tmdb_id` (direkte numerische TMDb-ID) oder `query` (+ optional `year`) für die automatische TMDb-Titelsuche bei OFDb-/Manuell-Importen. Antwortet mit `tmdb_id`, `matched_title`, `matches` (`[{id, name}]`) sowie je Rolle Original-URL (`url`), Thumbnail-URL (`thumb_url`, `w185`/`w300`), Sprache (`lang`) und Abmessungen (`width`, `height`).

@@ -669,6 +669,20 @@ def handle_api_scan_project():
             status["relative_path"] = relative_path
             season_nfo_statuses.append(status)
             
+    local_metadata = None
+    file_duration_seconds = None
+    if project and not is_recursive_inbox:
+        try:
+            local_info_res = media.extract_local_project_metadata(
+                target_dir,
+                is_single_file=is_single_file,
+            )
+            if isinstance(local_info_res, dict):
+                local_metadata = local_info_res.get("local_metadata")
+                file_duration_seconds = local_info_res.get("file_duration_seconds")
+        except Exception as exc:
+            log_message(f"⚠️ [Scan-Project] Lokale Datei-Metadaten nicht ermittelbar ({project}): {exc}")
+
     return jsonify({
         "current_dir": target_dir,
         "files": file_list,
@@ -697,6 +711,8 @@ def handle_api_scan_project():
         "movie_nfo_status": movie_nfo_status,
         "season_nfo_status": season_nfo_status,
         "season_nfo_statuses": season_nfo_statuses,
+        "local_metadata": local_metadata,
+        "file_duration_seconds": file_duration_seconds,
     })
 
 

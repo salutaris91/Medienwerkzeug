@@ -216,19 +216,42 @@ class TestRemoveYoutubeE1(unittest.TestCase):
             self.assertNotIn("generate_youtube_nfo", content)
             self.assertNotIn("yt-dlp", content)
 
-        # Supported Mediathek URL -> calls resolve_mediathek_url_topic and returns HTTP 200
-        with patch.object(mw_metadata, "resolve_mediathek_url_topic", return_value="Serengeti") as mock_resolve:
-            for mtype, expected_suffix in (("tv", "Serie aus URL"), ("movie", "Film aus URL")):
-                resp = self.client.get(
-                    f"/api/search?q=https://www.arte.tv/de/videos/123/serengeti/&type={mtype}"
-                )
+        # Supported Mediathek URL -> tv uses resolve_mediathek_url_topic, movie/doku use resolve_mediathek_url_metadata
+        arte_url = "https://www.arte.tv/de/videos/123/serengeti/"
+        with patch.object(mw_metadata, "resolve_mediathek_url_topic", return_value="Serengeti") as mock_resolve, \
+             patch.object(
+                 mw_metadata,
+                 "resolve_mediathek_url_metadata",
+                 return_value={
+                     "url": arte_url,
+                     "title": "Serengeti",
+                     "plot": "Naturdoku",
+                     "year": "2024",
+                     "release_date": "2024-05-01",
+                     "channel": "ARTE",
+                     "duration_seconds": 2600,
+                     "genres": ["Dokumentarfilm"],
+                 },
+             ) as mock_resolve_meta:
+            resp_tv = self.client.get(f"/api/search?q={arte_url}&type=tv")
+            self.assertEqual(resp_tv.status_code, 200)
+            data_tv = resp_tv.get_json()
+            self.assertEqual(len(data_tv), 1)
+            self.assertEqual(data_tv[0]["id"], "url_mediathek:Serengeti")
+            self.assertEqual(data_tv[0]["provider"], "mediathek")
+            self.assertIn("Serie aus URL", data_tv[0]["name"])
+            mock_resolve.assert_called_once_with(arte_url)
+
+            for mtype, expected_suffix in (("movie", "Film aus URL"), ("doku", "Einzeldoku aus URL")):
+                resp = self.client.get(f"/api/search?q={arte_url}&type={mtype}")
                 self.assertEqual(resp.status_code, 200)
                 data = resp.get_json()
                 self.assertEqual(len(data), 1)
-                self.assertEqual(data[0]["id"], "url_mediathek:Serengeti")
+                self.assertTrue(data[0]["id"].startswith("mediathek_item:url:"))
                 self.assertEqual(data[0]["provider"], "mediathek")
+                self.assertEqual(data[0]["media_type"], mtype)
                 self.assertIn(expected_suffix, data[0]["name"])
-            self.assertEqual(mock_resolve.call_count, 2)
+            self.assertEqual(mock_resolve_meta.call_count, 2)
 
         # Unresolvable Mediathek homepage -> returns HTTP 200 with [] (no 500 error)
         with patch.object(mw_metadata, "resolve_mediathek_url_topic", return_value=None) as mock_resolve_none:
