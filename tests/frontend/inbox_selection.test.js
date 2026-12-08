@@ -622,7 +622,6 @@ globalThis.updateGroupBannerUI = updateGroupBannerUI;
 globalThis.updateBulkActionsBarUI = updateBulkActionsBarUI;
 globalThis.startSeriesGroupWorkflow = startSeriesGroupWorkflow;
 globalThis.selectedInboxProjects = selectedInboxProjects;
-globalThis.unlockedMovieProjects = unlockedMovieProjects;
 globalThis.appliedInboxGroups = appliedInboxGroups;
 globalThis.expandedInboxGroups = expandedInboxGroups;
 globalThis.activeSeriesGroupFiles = activeSeriesGroupFiles;
@@ -956,8 +955,11 @@ test('R1(c): Auswählbarkeit - Nicht auswählbare Einträge (gesperrter Film, Mu
     assert.strictEqual(globalThis.selectedInboxProjects.has('MultiVideoFolder'), false, 'Multi-video folder must be removed from selection');
     assert.strictEqual(globalThis.selectedInboxProjects.size, 1);
 
-    // Unlocking movie makes it eligible
-    globalThis.unlockedMovieProjects.add('LockedMovie.mkv');
+    // Switching movie to Serie via the dropdown type badge makes it eligible
+    const lockedRow = env.smartInboxList.querySelector('[data-project="LockedMovie.mkv"]');
+    assert.ok(lockedRow);
+    lockedRow.querySelector('.inbox-type-badge-btn').click();
+    lockedRow.querySelector('.inbox-type-menu-option[data-type="tv"]').click();
     globalThis.selectedInboxProjects.add('LockedMovie.mkv');
     globalThis.renderSmartInboxList(suggestions, new Set());
     assert.strictEqual(globalThis.selectedInboxProjects.has('LockedMovie.mkv'), true, 'Unlocked movie is eligible and remains selected');

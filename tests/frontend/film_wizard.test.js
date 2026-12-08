@@ -1767,7 +1767,7 @@ test('Review R3: closing while /api/process is still running is refused and does
     assert.equal(closedCalls, 1);
 });
 
-test('E3-AK3: #btn-open-film-wizard removed, #mode-movie keeps #context-movie hidden and opens Wizard for regular films while showing Doku view for Dokus, and scanProject only calls selectMovie for Dokus', async () => {
+test('E3-AK3 / #93 E2-AK1: #btn-open-film-wizard removed, #mode-movie keeps #context-movie hidden and opens Wizard for both regular films and Dokus, and scanProject never calls legacy selectMovie', async () => {
     const indexHtml = fs.readFileSync(path.join(__dirname, '../../gui/static/index.html'), 'utf8');
     assert.equal(indexHtml.includes('btn-open-film-wizard'), false, '#btn-open-film-wizard removed from index.html');
     assert.equal(indexHtml.includes('mw-wizard-context-bar'), false, '.mw-wizard-context-bar removed from index.html');
@@ -1880,7 +1880,7 @@ globalThis.__resetSelectedMovie = () => { selectedMovie = null; };
     assert.equal(searchMovieCalls.length, 0, 'searchMovie on #context-movie not called for regular movie');
     assert.equal(sandbox.__getSelectedMovie(), null, 'selectMovie not called for regular movie in scanProject');
 
-    // 2. Doku movie scanProject -> un-hides #context-movie, sets header to "Doku verarbeiten", calls searchMovie and selectMovie
+    // 2. Doku movie scanProject -> keeps #context-movie hidden, opens Wizard in doku mode, does NOT call legacy searchMovie/selectMovie (#93 Stufe 1)
     scanDataPayload = {
         type: 'movie',
         is_doku: true,
@@ -1892,15 +1892,18 @@ globalThis.__resetSelectedMovie = () => { selectedMovie = null; };
     };
     wizardCalls.length = 0;
     searchMovieCalls.length = 0;
+    sandbox.__resetSelectedMovie();
     await sandbox.__testScanProject('Planet.Erde.Doku');
     await new Promise((r) => setTimeout(r, 0));
 
-    assert.equal(contextMovie.classList.contains('hidden'), false, '#context-movie visible for Doku');
-    assert.equal(appDoc.getElementById('context-movie-header').textContent, 'Doku verarbeiten');
-    assert.equal(wizardCalls.length, 0, 'openFilmWizard not called for Doku');
-    assert.ok(searchMovieCalls.length >= 1, 'searchMovie called for Doku');
-    assert.ok(sandbox.__getSelectedMovie(), 'selectMovie called for Doku in scanProject');
-    assert.equal(sandbox.__getSelectedMovie().id, '999');
+    assert.equal(contextMovie.classList.contains('hidden'), true, '#context-movie stays hidden for Doku');
+    assert.equal(wizardCalls.length, 1, 'openFilmWizard called for Doku');
+    assert.equal(wizardCalls[0].mediaType, 'doku', 'openFilmWizard receives mediaType "doku"');
+    assert.equal(wizardCalls[0].projectName, 'Planet.Erde.Doku');
+    assert.equal(appDoc.getElementById('movie-nas-destination').value, '3', 'Doku NAS destination defaults to category 3');
+    assert.equal(appDoc.getElementById('movie-pcloud-destination').value, '3', 'Doku pCloud destination defaults to category 3');
+    assert.equal(searchMovieCalls.length, 0, 'legacy searchMovie not called for Doku');
+    assert.equal(sandbox.__getSelectedMovie(), null, 'legacy selectMovie never called for Doku in scanProject');
 });
 
 test('E4 (Option 1A & 2A): Manual comparison checkboxes in Step 1 pair providers via Weiter and buildMovieBasePayload prefers TMDb as base provider', async () => {

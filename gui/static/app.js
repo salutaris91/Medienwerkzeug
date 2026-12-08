@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=141';
-import { cleanSeriesName } from './js/utils.js?v=141';
-import { formatBytes } from './js/format.js?v=141';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=141';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=141';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=141';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=141';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=141';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=141';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=141';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=141';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=141';
+import { applyTheme } from './js/theme.js?v=142';
+import { cleanSeriesName } from './js/utils.js?v=142';
+import { formatBytes } from './js/format.js?v=142';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=142';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=142';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=142';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=142';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=142';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=142';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=142';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=142';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=142';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -231,6 +231,8 @@ let currentScannedIsSingleFile = false;
 let currentScannedVideoFilenames = [];
 let currentScannedHasInefficientVideo = false;
 let currentScannedCodecKnown = false;
+let currentScannedLocalMetadata = null;
+let currentScannedFileDurationSeconds = null;
 let currentProjectHasInefficientVideo = false;
 let currentProjectCodecKnown = false;
 let currentShowProfileAutoH265 = null;
@@ -1903,45 +1905,51 @@ function initViews() {
                     }
 
                     if (mode === "movie") {
-                        const isDoku = currentProjectIsDoku || (cleanedQuery && (cleanedQuery.toLowerCase().includes("doku") || cleanedQuery.toLowerCase().includes("dokumentation")));
-
-                        if (isDoku) {
-                            ctx.classList.remove("hidden");
-                            const headerEl = document.getElementById("context-movie-header");
-                            if (headerEl) {
-                                headerEl.textContent = "Doku verarbeiten";
-                                headerEl.innerText = "Doku verarbeiten";
-                            }
-                            document.getElementById("movie-nas-destination").value = getCatIdBySub("/Dokus/Einzelne Dokus", "3");
-                            document.getElementById("movie-pcloud-destination").value = getCatIdBySub("/Dokus/Einzelne Dokus", "3");
-                            document.getElementById("movie-search-query").value = cleanedQuery;
-                            searchMovie();
-                            updateSizeEstimation("movie");
-                            triggerQualityHintUpdates();
+                        const overrideType = currentProject ? inboxMediaTypeOverrides.get(currentProject) : "";
+                        let isDoku;
+                        if (overrideType === "doku") {
+                            isDoku = true;
+                        } else if (overrideType === "movie") {
+                            isDoku = false;
                         } else {
-                            ctx.classList.add("hidden");
-                            const nasDest = document.getElementById("movie-nas-destination");
-                            if (nasDest) nasDest.value = getCatIdBySub("/Filme", "1");
-                            const pcloudDest = document.getElementById("movie-pcloud-destination");
-                            if (pcloudDest) pcloudDest.value = getCatIdBySub("/Filme", "1");
-                            const searchQueryInput = document.getElementById("movie-search-query");
-                            if (searchQueryInput) searchQueryInput.value = cleanedQuery;
-                            if (typeof openFilmWizard === "function" && document.getElementById("modal-film-wizard")) {
-                                const projCtx = resolveWizardProjectContext(currentProject);
-                                openFilmWizard({
-                                    query: cleanedQuery,
-                                    projectName: currentProject,
-                                    isDir: projCtx.isDir,
-                                    videoFilenames: projCtx.videoFilenames,
-                                    hasInefficientCodec: projCtx.hasInefficientCodec,
-                                    codecChecked: projCtx.codecChecked,
-                                    smartConversionDefault: isSmartConversionEnabled(),
-                                    onProcessSuccess: () => connectLogStream(),
-                                    onPersistOptions: saveConversionSettings,
-                                    onClosed: () => { if (typeof window.goHome === "function") window.goHome(); },
-                                    onLog: appendConsoleLog
-                                });
-                            }
+                            isDoku = currentProjectIsDoku || Boolean(cleanedQuery && (cleanedQuery.toLowerCase().includes("doku") || cleanedQuery.toLowerCase().includes("dokumentation")));
+                        }
+
+                        ctx.classList.add("hidden");
+                        const defaultDestId = isDoku
+                            ? getCatIdBySub("/Dokus/Einzelne Dokus", "3")
+                            : getCatIdBySub("/Filme", "1");
+                        const nasDest = document.getElementById("movie-nas-destination");
+                        if (nasDest) nasDest.value = defaultDestId;
+                        const pcloudDest = document.getElementById("movie-pcloud-destination");
+                        if (pcloudDest) pcloudDest.value = defaultDestId;
+                        const searchQueryInput = document.getElementById("movie-search-query");
+                        if (searchQueryInput) searchQueryInput.value = cleanedQuery;
+                        if (typeof openFilmWizard === "function" && document.getElementById("modal-film-wizard")) {
+                            const projCtx = resolveWizardProjectContext(currentProject);
+                            openFilmWizard({
+                                mediaType: isDoku ? "doku" : "movie",
+                                query: cleanedQuery,
+                                projectName: currentProject,
+                                isDir: projCtx.isDir,
+                                videoFilenames: projCtx.videoFilenames,
+                                hasInefficientCodec: projCtx.hasInefficientCodec,
+                                codecChecked: projCtx.codecChecked,
+                                localMetadata: projCtx.localMetadata,
+                                fileDurationSeconds: projCtx.fileDurationSeconds,
+                                smartConversionDefault: isSmartConversionEnabled(),
+                                resolveDefaultDestinationId: (mt) => (
+                                    mt === "doku"
+                                        ? getCatIdBySub("/Dokus/Einzelne Dokus", "3")
+                                        : getCatIdBySub("/Filme", "1")
+                                ),
+                                onMediaTypeChange: handleWizardMediaTypeChange,
+                                onSwitchToSeries: switchWizardProjectToSeries,
+                                onProcessSuccess: () => connectLogStream(),
+                                onPersistOptions: saveConversionSettings,
+                                onClosed: () => { if (typeof window.goHome === "function") window.goHome(); },
+                                onLog: appendConsoleLog
+                            });
                         }
                     } else if (mode === "series") {
                         ctx.classList.remove("hidden");
@@ -3037,6 +3045,8 @@ async function scanProject(project) {
         currentScannedVideoFilenames = [];
         currentScannedHasInefficientVideo = false;
         currentScannedCodecKnown = false;
+        currentScannedLocalMetadata = null;
+        currentScannedFileDurationSeconds = null;
     }
     updateProjectProcessingStatus(activeProjectsProcessing);
     const title = document.getElementById("current-project-title");
@@ -3123,6 +3133,12 @@ async function scanProject(project) {
         const scanCodecKnown = hasExplicitScanCodec && data.codec_checked !== false;
         currentScannedCodecKnown = scanCodecKnown;
         currentScannedHasInefficientVideo = Boolean(data.has_inefficient_video);
+        currentScannedLocalMetadata = (data.local_metadata && typeof data.local_metadata === "object")
+            ? data.local_metadata
+            : null;
+        currentScannedFileDurationSeconds = (typeof data.file_duration_seconds === "number" && data.file_duration_seconds > 0)
+            ? Math.round(data.file_duration_seconds)
+            : null;
         if (scanCodecKnown) {
             applySmartConversionDefault(currentScannedHasInefficientVideo, { codecKnown: true });
         } else if (hasExplicitScanCodec && data.has_inefficient_video === true) {
@@ -3138,6 +3154,8 @@ async function scanProject(project) {
                     videoFilenames: currentScannedVideoFilenames,
                     hasInefficientVideo: currentScannedHasInefficientVideo,
                     codecChecked: scanCodecKnown,
+                    localMetadata: currentScannedLocalMetadata,
+                    fileDurationSeconds: currentScannedFileDurationSeconds,
                     smartConversionDefault: isSmartConversionEnabled(),
                 });
             }
@@ -3151,29 +3169,44 @@ async function scanProject(project) {
             globalThis.activeSeriesGroupName = "";
         }
         window.currentProjectFileNfoStatuses = data.file_nfo_statuses || {};
-        currentProjectIsDoku = data.is_doku || false;
+        const resolveLatestScanType = () => {
+            const latestOverride = inboxMediaTypeOverrides.get(project);
+            const effectiveIsDoku = latestOverride === "doku"
+                ? true
+                : (latestOverride === "movie" || latestOverride === "tv")
+                    ? false
+                    : Boolean(data.is_doku);
+            const nfoMediaType = (data.metadata_provider && (data.metadata_provider.startsWith("tmdb_movie") || data.metadata_provider === "ytdlp_movie"))
+                ? "movie"
+                : "series";
+            let effectiveMediaType = nfoMediaType;
+            if (latestOverride === "tv") {
+                effectiveMediaType = "series";
+            } else if (latestOverride === "movie" || latestOverride === "doku") {
+                effectiveMediaType = "movie";
+            }
+            return { latestOverride, effectiveIsDoku, nfoMediaType, effectiveMediaType };
+        };
+        const initialScanType = resolveLatestScanType();
+        currentProjectIsDoku = initialScanType.effectiveIsDoku;
         currentProjectSuggestedQuery = data.suggested_query || "";
 
         // Auto load existing metadata provider and id if found
         if (data.metadata_provider && data.metadata_id) {
-            const nfoMediaType = (data.metadata_provider.startsWith("tmdb_movie") || data.metadata_provider === "ytdlp_movie")
-                ? "movie"
-                : "series";
-            let mediaType = nfoMediaType;
-            if (unlockedMovieProjects.has(project)) {
-                mediaType = "series";
-            } else if (unlockedSeriesAsMovieProjects.has(project)) {
-                mediaType = "movie";
-            }
+            const startOverrideGen = inboxMediaTypeOverrideGen.get(project) || 0;
 
             setTimeout(() => {
                 if (isStaleScan()) return;
-                const modeCard = document.getElementById(mediaType === "series" ? "mode-series" : "mode-movie");
+                const latest = resolveLatestScanType();
+                currentProjectIsDoku = latest.effectiveIsDoku;
+                if ((inboxMediaTypeOverrideGen.get(project) || 0) !== startOverrideGen) return;
+
+                const modeCard = document.getElementById(latest.effectiveMediaType === "series" ? "mode-series" : "mode-movie");
                 if (modeCard) {
                     modeCard.click();
                 }
 
-                if (mediaType === nfoMediaType) {
+                if (latest.effectiveMediaType === "series" && latest.nfoMediaType === "series") {
                     const metaObj = {
                         id: data.metadata_id,
                         provider: data.metadata_provider,
@@ -3182,11 +3215,11 @@ async function scanProject(project) {
 
                     setTimeout(() => {
                         if (isStaleScan()) return;
-                        if (mediaType === "series") {
-                            selectShow(metaObj);
-                        } else if (mediaType === "movie" && currentProjectIsDoku) {
-                            selectMovie(metaObj);
-                        }
+                        if ((inboxMediaTypeOverrideGen.get(project) || 0) !== startOverrideGen) return;
+                        const latestBeforeShow = resolveLatestScanType();
+                        currentProjectIsDoku = latestBeforeShow.effectiveIsDoku;
+                        if (latestBeforeShow.effectiveMediaType !== "series") return;
+                        selectShow(metaObj);
                     }, 100);
                 }
             }, 100);
@@ -11285,8 +11318,11 @@ let currentSmartInboxRawSuggestions = [];
 let currentSmartInboxProcessingSet = new Set();
 let selectedInboxProjects = new Set();
 let selectedInboxMovieProjects = new Set();
-let unlockedMovieProjects = new Set();
-let unlockedSeriesAsMovieProjects = new Set();
+const VALID_INBOX_TYPE_OVERRIDES = new Set(["movie", "doku", "tv"]);
+const inboxMediaTypeOverrides = new Map();
+const inboxMediaTypeOverrideGen = new Map();
+let openInboxTypeMenuProject = null;
+let inboxTypeMenuOutsideListenerBound = false;
 let appliedInboxGroups = new Set();
 let expandedInboxGroups = new Set();
 const expandedInboxSplitProjects = new Set();
@@ -11326,13 +11362,106 @@ function inboxFilesEntryForItem(item) {
 
 function getEffectiveInboxMediaType(item) {
     if (!item) return "";
-    if (item.media_type === "movie" && unlockedMovieProjects.has(item.project)) {
-        return "tv";
-    }
-    if (item.media_type === "tv" && unlockedSeriesAsMovieProjects.has(item.project)) {
-        return "movie";
+    if (item.project && inboxMediaTypeOverrides.has(item.project)) {
+        return inboxMediaTypeOverrides.get(item.project);
     }
     return item.media_type || "";
+}
+
+function setInboxMediaTypeOverride(projectName, nextType) {
+    if (!projectName) return;
+    inboxMediaTypeOverrideGen.set(projectName, (inboxMediaTypeOverrideGen.get(projectName) || 0) + 1);
+    const rawSuggestions = Array.isArray(currentSmartInboxRawSuggestions) ? currentSmartInboxRawSuggestions : [];
+    const match = rawSuggestions.find((s) => s && !s.is_group && s.project === projectName);
+    const autoType = match ? (match.media_type || "") : "";
+    if (!nextType || nextType === "auto" || !VALID_INBOX_TYPE_OVERRIDES.has(nextType) || (autoType && nextType === autoType)) {
+        inboxMediaTypeOverrides.delete(projectName);
+    } else {
+        inboxMediaTypeOverrides.set(projectName, nextType);
+    }
+    const effective = inboxMediaTypeOverrides.get(projectName) || autoType;
+    if (typeof currentProject !== "undefined" && currentProject === projectName) {
+        currentProjectIsDoku = (effective === "doku");
+    }
+    if (effective === "tv") {
+        selectedInboxMovieProjects.delete(projectName);
+    } else if (effective === "movie" || effective === "doku") {
+        selectedInboxProjects.delete(projectName);
+    }
+}
+
+function handleWizardMediaTypeChange(projectName, newType) {
+    if (!projectName) return;
+    setInboxMediaTypeOverride(projectName, newType);
+    if (currentProject === projectName) {
+        currentProjectIsDoku = (newType === "doku");
+    }
+    if (Array.isArray(currentSmartInboxRawSuggestions) && currentSmartInboxRawSuggestions.length > 0) {
+        const liveProc = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing) ? activeProjectsProcessing : new Set();
+        renderSmartInboxList(currentSmartInboxRawSuggestions, liveProc);
+    }
+}
+
+function switchWizardProjectToSeries(projectName, query) {
+    const targetProject = String(projectName || currentProject || "").trim();
+    if (targetProject) {
+        setInboxMediaTypeOverride(targetProject, "tv");
+        if (Array.isArray(currentSmartInboxRawSuggestions) && currentSmartInboxRawSuggestions.length > 0) {
+            const liveProc = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing) ? activeProjectsProcessing : new Set();
+            renderSmartInboxList(currentSmartInboxRawSuggestions, liveProc);
+        }
+        if (currentProject !== targetProject && typeof selectProject === "function") {
+            selectProject(targetProject);
+        }
+    }
+    currentProjectIsDoku = false;
+    if (query) {
+        currentProjectSuggestedQuery = query;
+    }
+    const modeSeries = document.getElementById("mode-series");
+    if (modeSeries && typeof modeSeries.click === "function") {
+        modeSeries.click();
+    }
+}
+
+function closeOpenInboxTypeMenu({ restoreFocus = false } = {}) {
+    if (!openInboxTypeMenuProject) return;
+    const prevProj = openInboxTypeMenuProject;
+    openInboxTypeMenuProject = null;
+    const smartInboxList = document.getElementById("smart-inbox-list");
+    if (!smartInboxList || typeof smartInboxList.querySelectorAll !== "function") return;
+    smartInboxList.querySelectorAll(".inbox-type-picker").forEach((picker) => {
+        const trigger = picker.querySelector(".inbox-type-badge-btn");
+        const menu = picker.querySelector(".inbox-type-menu");
+        if (menu && menu.classList) menu.classList.add("hidden");
+        if (trigger) {
+            trigger.setAttribute("aria-expanded", "false");
+            const proj = (trigger.dataset && trigger.dataset.project !== undefined ? trigger.dataset.project : trigger.getAttribute("data-project")) || "";
+            if (restoreFocus && proj === prevProj && typeof trigger.focus === "function") {
+                trigger.focus();
+            }
+        }
+    });
+}
+
+function ensureInboxTypeMenuGlobalListeners() {
+    if (inboxTypeMenuOutsideListenerBound || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    inboxTypeMenuOutsideListenerBound = true;
+    document.addEventListener("click", (e) => {
+        if (!openInboxTypeMenuProject) return;
+        const target = e && e.target;
+        if (target && typeof target.closest === "function" && target.closest(".inbox-type-picker")) {
+            return;
+        }
+        closeOpenInboxTypeMenu({ restoreFocus: true });
+    });
+    document.addEventListener("keydown", (e) => {
+        if (!openInboxTypeMenuProject) return;
+        if (e && e.key === "Escape") {
+            if (typeof e.preventDefault === "function") e.preventDefault();
+            closeOpenInboxTypeMenu({ restoreFocus: true });
+        }
+    });
 }
 
 function isInboxProjectEligibleForSelection(item) {
@@ -11344,7 +11473,8 @@ function isInboxProjectEligibleForSelection(item) {
 
 function isInboxProjectEligibleForMovieQueue(item) {
     if (!item || item.is_group === true) return false;
-    return getEffectiveInboxMediaType(item) === "movie";
+    const effectiveType = getEffectiveInboxMediaType(item);
+    return effectiveType === "movie" || effectiveType === "doku";
 }
 
 function stripMediaExtension(name) {
@@ -11522,6 +11652,8 @@ function resolveWizardProjectContext(projectName) {
             videoFilenames: getInboxItemVideoFilenames(match),
             hasInefficientCodec,
             codecChecked,
+            localMetadata: (projectName && currentScannedProject === projectName) ? currentScannedLocalMetadata : undefined,
+            fileDurationSeconds: (projectName && currentScannedProject === projectName) ? currentScannedFileDurationSeconds : undefined,
         };
     }
     if (projectName && currentScannedProject === projectName) {
@@ -11530,6 +11662,8 @@ function resolveWizardProjectContext(projectName) {
             videoFilenames: currentScannedVideoFilenames.slice(),
             hasInefficientCodec: currentScannedCodecKnown ? currentScannedHasInefficientVideo : undefined,
             codecChecked: Boolean(currentScannedCodecKnown),
+            localMetadata: currentScannedLocalMetadata,
+            fileDurationSeconds: currentScannedFileDurationSeconds,
         };
     }
     return {
@@ -11537,6 +11671,8 @@ function resolveWizardProjectContext(projectName) {
         videoFilenames: [],
         hasInefficientCodec: undefined,
         codecChecked: false,
+        localMetadata: undefined,
+        fileDurationSeconds: undefined,
     };
 }
 
@@ -11558,8 +11694,7 @@ function detectInboxGroups(suggestions) {
     if (!Array.isArray(suggestions)) return {};
     const groups = {};
     suggestions.forEach(item => {
-        if (item.media_type !== "tv") return;
-        if (unlockedSeriesAsMovieProjects.has(item.project)) return;
+        if (getEffectiveInboxMediaType(item) !== "tv") return;
         if (item.is_dir === true && !item.single_video_relpath) return;
         const rawKey = item.is_dir === true ? item.single_video_query : item.suggested_query;
         const query = (rawKey || "").trim();
@@ -11991,6 +12126,22 @@ function detectManualGroupSeriesName(files, fallbackName) {
     return common || fallbackName || "";
 }
 
+function countSelectedMovieAndDokuProjects() {
+    const rawSuggestions = Array.isArray(currentSmartInboxRawSuggestions) ? currentSmartInboxRawSuggestions : [];
+    let onlyMovieCount = 0;
+    let onlyDokuCount = 0;
+    for (const proj of selectedInboxMovieProjects) {
+        const match = rawSuggestions.find((s) => s && !s.is_group && s.project === proj);
+        const eff = match ? getEffectiveInboxMediaType(match) : (inboxMediaTypeOverrides.get(proj) || "movie");
+        if (eff === "doku") {
+            onlyDokuCount += 1;
+        } else {
+            onlyMovieCount += 1;
+        }
+    }
+    return { onlyMovieCount, onlyDokuCount };
+}
+
 function formatBulkCountLabel(seriesCount, movieCount) {
     if (seriesCount === 0 && movieCount === 0) {
         return "0 ausgewählt";
@@ -11998,10 +12149,20 @@ function formatBulkCountLabel(seriesCount, movieCount) {
     if (seriesCount >= 1 && movieCount === 0) {
         return `${seriesCount} ausgewählt`;
     }
-    if (movieCount >= 1 && seriesCount === 0) {
-        return `${movieCount} ${movieCount === 1 ? "Film" : "Filme"} ausgewählt`;
+    const { onlyMovieCount, onlyDokuCount } = countSelectedMovieAndDokuProjects();
+    const parts = [];
+    if (onlyMovieCount > 0 && onlyDokuCount > 0) {
+        parts.push(`${onlyMovieCount} ${onlyMovieCount === 1 ? "Film" : "Filme"}`);
+        parts.push(`${onlyDokuCount} ${onlyDokuCount === 1 ? "Doku" : "Dokus"}`);
+    } else if (onlyDokuCount > 0 && onlyMovieCount === 0) {
+        parts.push(`${onlyDokuCount} ${onlyDokuCount === 1 ? "Doku" : "Dokus"}`);
+    } else {
+        parts.push(`${movieCount} ${movieCount === 1 ? "Film" : "Filme"}`);
     }
-    return `${movieCount} ${movieCount === 1 ? "Film" : "Filme"} · ${seriesCount} Folgen ausgewählt`;
+    if (seriesCount >= 1) {
+        parts.push(`${seriesCount} Folgen`);
+    }
+    return `${parts.join(" · ")} ausgewählt`;
 }
 
 function syncExclusiveCheckboxLocks() {
@@ -12064,9 +12225,19 @@ function updateBulkActionsBarUI() {
             ? `<div class="smart-inbox-group-banner-error" role="alert" aria-live="polite" style="width: 100%;">${escapeHTML(bulkStartError)}</div>`
             : "";
         const countLabel = formatBulkCountLabel(seriesCount, movieCount);
-        const movieBtnLabel = movieCount >= 2
-            ? `Als Filmreihe verarbeiten (${movieCount})`
-            : "Als Filmreihe verarbeiten";
+        const { onlyMovieCount, onlyDokuCount } = countSelectedMovieAndDokuProjects();
+        let movieBtnLabel;
+        if (onlyDokuCount > 0 && onlyMovieCount === 0) {
+            movieBtnLabel = movieCount >= 2
+                ? `Als Doku-Reihe verarbeiten (${movieCount})`
+                : "Im Doku-Assistenten verarbeiten";
+        } else if (onlyDokuCount > 0 && onlyMovieCount > 0) {
+            movieBtnLabel = `Im Assistenten verarbeiten (${movieCount})`;
+        } else {
+            movieBtnLabel = movieCount >= 2
+                ? `Als Filmreihe verarbeiten (${movieCount})`
+                : "Als Filmreihe verarbeiten";
+        }
         const seriesBtnLabel = seriesCount >= 2
             ? `Ausgewählte Folgen als Serie verarbeiten (${seriesCount})`
             : "Ausgewählte Folgen als Serie verarbeiten";
@@ -12166,6 +12337,7 @@ function updateBulkActionsBarUI() {
                 bulkStartError = null;
                 const queueItems = validMovies.map(item => ({
                     projectName: item.project,
+                    mediaType: getEffectiveInboxMediaType(item) === "doku" ? "doku" : "movie",
                     query: buildMovieQueryFromInboxItem(item),
                     isDir: Boolean(item.is_dir),
                     videoFilenames: getInboxItemVideoFilenames(item),
@@ -12175,11 +12347,15 @@ function updateBulkActionsBarUI() {
                         : (typeof item.has_inefficient_codec === "boolean" ? true : undefined),
                 }));
 
+                const firstIsDoku = queueItems.length > 0 && queueItems[0].mediaType === "doku";
                 if (typeof getCatIdBySub === "function") {
+                    const defaultDestId = firstIsDoku
+                        ? getCatIdBySub("/Dokus/Einzelne Dokus", "3")
+                        : getCatIdBySub("/Filme", "1");
                     const nasDest = document.getElementById("movie-nas-destination");
-                    if (nasDest) nasDest.value = getCatIdBySub("/Filme", "1");
+                    if (nasDest) nasDest.value = defaultDestId;
                     const pcloudDest = document.getElementById("movie-pcloud-destination");
-                    if (pcloudDest) pcloudDest.value = getCatIdBySub("/Filme", "1");
+                    if (pcloudDest) pcloudDest.value = defaultDestId;
                 }
 
                 if (typeof openFilmWizard !== "function" || !document.getElementById("modal-film-wizard")) {
@@ -12189,6 +12365,15 @@ function updateBulkActionsBarUI() {
                 openFilmWizard({
                     queue: queueItems,
                     smartConversionDefault: isSmartConversionEnabled(),
+                    resolveDefaultDestinationId: typeof getCatIdBySub === "function"
+                        ? (mt) => (
+                            mt === "doku"
+                                ? getCatIdBySub("/Dokus/Einzelne Dokus", "3")
+                                : getCatIdBySub("/Filme", "1")
+                        )
+                        : undefined,
+                    onMediaTypeChange: handleWizardMediaTypeChange,
+                    onSwitchToSeries: switchWizardProjectToSeries,
                     onProcessSuccess: () => {
                         if (typeof connectLogStream === "function") connectLogStream();
                     },
@@ -13002,7 +13187,13 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 return;
             }
 
+            ensureInboxTypeMenuGlobalListeners();
             const effectiveMediaType = getEffectiveInboxMediaType(item);
+            const autoMediaType = item.media_type || "";
+            const canSwitchType = VALID_INBOX_TYPE_OVERRIDES.has(autoMediaType) || VALID_INBOX_TYPE_OVERRIDES.has(effectiveMediaType);
+            const isOverridden = Boolean(item.project && inboxMediaTypeOverrides.has(item.project) && inboxMediaTypeOverrides.get(item.project) !== autoMediaType);
+            const isMenuOpen = Boolean(canSwitchType && openInboxTypeMenuProject === item.project);
+            const typeLabelMap = { movie: "Film", doku: "Doku", tv: "Serie", anime: "Anime" };
             let typeBadge = "";
             let badgeColor = "";
             if (effectiveMediaType === "movie") {
@@ -13046,7 +13237,7 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
             const borderStyle = isProcessing ? "border: 1px solid rgba(0, 229, 255, 0.3);" : "border: 1px solid var(--border-light);";
             const bgStyle = isProcessing ? "background: rgba(0, 229, 255, 0.03);" : "background: rgba(255,255,255,0.02);";
 
-            // Checkbox eligibility check (AK12, AK13, ROADMAP #71, ROADMAP #77)
+            // Checkbox eligibility check (AK12, AK13, ROADMAP #71, ROADMAP #77, ROADMAP #93)
             const isEligible = isInboxProjectEligibleForSelection(item);
 
             let checkboxHtml = "";
@@ -13069,23 +13260,8 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 const isDisabled = Boolean(isProcessing || isLockedBySeries);
                 const disabledAttr = isDisabled ? 'disabled style="cursor: not-allowed; opacity: 0.5;"' : 'style="cursor: pointer;"';
                 const titleAttr = isLockedBySeries ? ' title="Erst Serien-Auswahl starten oder Auswahl aufheben"' : '';
-                checkboxHtml = `<input type="checkbox" class="smart-inbox-movie-cb" data-project="${escapeHTML(item.project)}" ${isMovieChecked ? 'checked' : ''} ${disabledAttr} aria-label="Film für Vorab-Queue auswählen"${titleAttr}>`;
-            }
-
-            // Bidirectional type override links (E6b)
-            let typeOverrideHtml = "";
-            if (item.media_type === "movie") {
-                if (unlockedMovieProjects.has(item.project)) {
-                    typeOverrideHtml = `<span class="badge-movie-unlocked">Als Serie freigegeben</span><a href="#" class="btn-reset-movie-series" data-project="${escapeHTML(item.project)}">Auf Film zurücksetzen</a>`;
-                } else {
-                    typeOverrideHtml = `<a href="#" class="btn-unlock-movie-series" data-project="${escapeHTML(item.project)}">Als Serie / Folge behandeln</a>`;
-                }
-            } else if (item.media_type === "tv") {
-                if (unlockedSeriesAsMovieProjects.has(item.project)) {
-                    typeOverrideHtml = `<span class="badge-movie-unlocked">Als Film freigegeben</span><a href="#" class="btn-reset-series-movie" data-project="${escapeHTML(item.project)}">Auf Serie zurücksetzen</a>`;
-                } else {
-                    typeOverrideHtml = `<a href="#" class="btn-unlock-series-movie" data-project="${escapeHTML(item.project)}">Als Film behandeln</a>`;
-                }
+                const queueCbAriaLabel = effectiveMediaType === "doku" ? "Doku für Vorab-Queue auswählen" : "Film für Vorab-Queue auswählen";
+                checkboxHtml = `<input type="checkbox" class="smart-inbox-movie-cb" data-project="${escapeHTML(item.project)}" ${isMovieChecked ? 'checked' : ''} ${disabledAttr} aria-label="${queueCbAriaLabel}"${titleAttr}>`;
             }
 
             let filenameSubtitleHtml = "";
@@ -13115,6 +13291,45 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 ? `<button type="button" class="btn btn-secondary btn-xs btn-toggle-split-panel" data-project="${escapeHTML(item.project)}" aria-expanded="${isSplitExpanded ? 'true' : 'false'}" ${isBusy ? 'disabled style="opacity: 0.5; cursor: not-allowed;"' : ''}>${isSplitExpanded ? `Dateien ausblenden (${videoRelpaths.length})` : `Dateien trennen (${videoRelpaths.length})`}</button>`
                 : "";
 
+            // Compact dropdown type switcher (ROADMAP #93 E2-AK2 / F2)
+            let typeControlHtml = "";
+            if (canSwitchType) {
+                const autoLabel = typeLabelMap[autoMediaType] || "Auto";
+                const triggerTitle = isOverridden
+                    ? `Medientyp manuell auf ${typeLabelMap[effectiveMediaType] || effectiveMediaType} geändert (Auto: ${autoLabel}) – klicken zum Umstellen`
+                    : "Medientyp umstellen (Film / Doku / Serie)";
+                const overrideBadgeHtml = isOverridden
+                    ? `<span class="inbox-type-override-indicator" title="Manuell umgestellt (Auto: ${escapeHTML(autoLabel)})">manuell</span>`
+                    : "";
+                const resetOptionHtml = isOverridden
+                    ? `<button type="button" role="menuitem" class="inbox-type-menu-option inbox-type-menu-reset" data-project="${escapeHTML(item.project)}" data-type="auto">Auf Auto zurücksetzen (${escapeHTML(autoLabel)})</button>`
+                    : "";
+                typeControlHtml = `
+                    <div class="inbox-type-picker" data-project="${escapeHTML(item.project)}">
+                        <button type="button"
+                                class="inbox-type-badge-btn is-${escapeHTML(effectiveMediaType)}${isOverridden ? ' is-overridden' : ''}"
+                                data-project="${escapeHTML(item.project)}"
+                                data-effective-type="${escapeHTML(effectiveMediaType)}"
+                                data-auto-type="${escapeHTML(autoMediaType)}"
+                                aria-haspopup="menu"
+                                aria-expanded="${isMenuOpen ? 'true' : 'false'}"
+                                title="${escapeHTML(triggerTitle)}"
+                                ${isBusy ? 'disabled' : ''}>
+                            ${typeBadge}<span class="inbox-type-chevron" aria-hidden="true">▾</span>
+                        </button>
+                        ${overrideBadgeHtml}
+                        <div class="inbox-type-menu${isMenuOpen ? '' : ' hidden'}" role="menu" aria-label="Medientyp wählen">
+                            <button type="button" role="menuitemradio" class="inbox-type-menu-option${effectiveMediaType === 'movie' ? ' active' : ''}" data-project="${escapeHTML(item.project)}" data-type="movie" aria-checked="${effectiveMediaType === 'movie' ? 'true' : 'false'}">Film</button>
+                            <button type="button" role="menuitemradio" class="inbox-type-menu-option${effectiveMediaType === 'doku' ? ' active' : ''}" data-project="${escapeHTML(item.project)}" data-type="doku" aria-checked="${effectiveMediaType === 'doku' ? 'true' : 'false'}">Doku</button>
+                            <button type="button" role="menuitemradio" class="inbox-type-menu-option${effectiveMediaType === 'tv' ? ' active' : ''}" data-project="${escapeHTML(item.project)}" data-type="tv" aria-checked="${effectiveMediaType === 'tv' ? 'true' : 'false'}">Serie</button>
+                            ${resetOptionHtml}
+                        </div>
+                    </div>
+                `;
+            } else {
+                typeControlHtml = `<span style="font-size: 0.75em; padding: 2px 8px; border-radius: 12px; font-weight: 500; ${badgeColor}">${typeBadge}</span>`;
+            }
+
             const itemDiv = document.createElement("div");
             itemDiv.className = "smart-inbox-item";
             itemDiv.setAttribute("data-project", item.project);
@@ -13131,9 +13346,8 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                     <div style="display: flex; flex-direction: column; gap: 6px; flex-grow: 1;">
                         <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                             <strong style="font-size: 1rem; color: var(--text-main); overflow-wrap: break-word;">${escapeHTML(item.project)}</strong>
-                            <span style="font-size: 0.75em; padding: 2px 8px; border-radius: 12px; font-weight: 500; ${badgeColor}">${typeBadge}</span>
+                            ${typeControlHtml}
                             <span style="font-size: 0.8em; color: var(--text-muted);">${metaHtml}</span>
-                            ${typeOverrideHtml}
                         </div>
                         ${filenameSubtitleHtml}
                         <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px;">
@@ -13236,43 +13450,29 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 });
             }
 
-            const unlockLink = itemDiv.querySelector(".btn-unlock-movie-series");
-            if (unlockLink) {
-                unlockLink.addEventListener("click", (e) => {
-                    e.preventDefault();
-                    selectedInboxMovieProjects.delete(item.project);
-                    unlockedMovieProjects.add(item.project);
-                    renderSmartInboxList(currentSmartInboxRawSuggestions, typeof activeProjectsProcessing !== "undefined" ? activeProjectsProcessing : new Set());
+            const typeBadgeBtn = itemDiv.querySelector(".inbox-type-badge-btn");
+            const typeMenuEl = itemDiv.querySelector(".inbox-type-menu");
+            if (typeBadgeBtn && typeMenuEl) {
+                typeBadgeBtn.addEventListener("click", (e) => {
+                    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+                    if (typeBadgeBtn.disabled) return;
+                    const currentlyOpen = openInboxTypeMenuProject === item.project;
+                    closeOpenInboxTypeMenu({ restoreFocus: false });
+                    if (!currentlyOpen) {
+                        openInboxTypeMenuProject = item.project;
+                        if (typeMenuEl.classList) typeMenuEl.classList.remove("hidden");
+                        typeBadgeBtn.setAttribute("aria-expanded", "true");
+                    }
                 });
-            }
-
-            const resetMovieLink = itemDiv.querySelector(".btn-reset-movie-series");
-            if (resetMovieLink) {
-                resetMovieLink.addEventListener("click", (e) => {
-                    e.preventDefault();
-                    selectedInboxProjects.delete(item.project);
-                    unlockedMovieProjects.delete(item.project);
-                    renderSmartInboxList(currentSmartInboxRawSuggestions, typeof activeProjectsProcessing !== "undefined" ? activeProjectsProcessing : new Set());
-                });
-            }
-
-            const unlockSeriesLink = itemDiv.querySelector(".btn-unlock-series-movie");
-            if (unlockSeriesLink) {
-                unlockSeriesLink.addEventListener("click", (e) => {
-                    e.preventDefault();
-                    selectedInboxProjects.delete(item.project);
-                    unlockedSeriesAsMovieProjects.add(item.project);
-                    renderSmartInboxList(currentSmartInboxRawSuggestions, typeof activeProjectsProcessing !== "undefined" ? activeProjectsProcessing : new Set());
-                });
-            }
-
-            const resetSeriesLink = itemDiv.querySelector(".btn-reset-series-movie");
-            if (resetSeriesLink) {
-                resetSeriesLink.addEventListener("click", (e) => {
-                    e.preventDefault();
-                    selectedInboxMovieProjects.delete(item.project);
-                    unlockedSeriesAsMovieProjects.delete(item.project);
-                    renderSmartInboxList(currentSmartInboxRawSuggestions, typeof activeProjectsProcessing !== "undefined" ? activeProjectsProcessing : new Set());
+                itemDiv.querySelectorAll(".inbox-type-menu-option").forEach((optBtn) => {
+                    optBtn.addEventListener("click", (e) => {
+                        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+                        const chosenType = optBtn.getAttribute("data-type") || "auto";
+                        openInboxTypeMenuProject = null;
+                        setInboxMediaTypeOverride(item.project, chosenType);
+                        const liveProc = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing) ? activeProjectsProcessing : currentProcessing;
+                        renderSmartInboxList(currentSmartInboxRawSuggestions, liveProc);
+                    });
                 });
             }
 
@@ -13373,7 +13573,6 @@ if (typeof globalThis !== 'undefined') {
     globalThis.buildGroupedInboxSuggestions = buildGroupedInboxSuggestions;
     globalThis.startSeriesGroupWorkflow = startSeriesGroupWorkflow;
     globalThis.selectedInboxProjects = selectedInboxProjects;
-    globalThis.unlockedMovieProjects = unlockedMovieProjects;
     globalThis.isInboxProjectEligibleForSelection = isInboxProjectEligibleForSelection;
     globalThis.appliedInboxGroups = appliedInboxGroups;
     globalThis.expandedInboxGroups = expandedInboxGroups;

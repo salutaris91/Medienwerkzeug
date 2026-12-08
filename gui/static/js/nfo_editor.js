@@ -7,6 +7,8 @@ export function formatProviderLabel(provider) {
     const prov = String(provider || "").trim().toLowerCase();
     if (prov === "tmdb" || prov === "tmdb_movie") return "TMDb";
     if (prov === "ofdb") return "OFDb";
+    if (prov === "mediathek") return "Mediathek";
+    if (prov === "local_info") return "Datei-Info";
     if (prov === "manual") return "Manuell";
     return prov ? prov.toUpperCase() : "";
 }
@@ -760,19 +762,26 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
             mergedBaseline.genres = parseGenresInput(combinedGenres);
             initialSelectedProvidersByField.genres = new Set(genreContributors);
 
-            baseline = normalizeSnapshot(mergedBaseline);
             for (const key of ALL_FIELDS) {
                 loadedFields.add(key);
             }
-
+            const preserveNonEmpty = Boolean(_comparisonOptions && _comparisonOptions.preserveNonEmptyFields);
             const mergedDomValues = {};
+            const nextBaseline = { ...mergedBaseline };
             for (const key of ALL_FIELDS) {
                 if (touchedFields.has(key)) {
                     selectedProvidersByField[key] = new Set();
                     mergedDomValues[key] = currentVals[key];
+                } else if (preserveNonEmpty && hasNonEmptyFieldValue(key, currentVals[key])) {
+                    const matchesMerged = fieldValuesEqual(key, currentVals[key], mergedBaseline[key]);
+                    selectedProvidersByField[key] = matchesMerged
+                        ? new Set(initialSelectedProvidersByField[key])
+                        : new Set();
+                    mergedDomValues[key] = currentVals[key];
+                    nextBaseline[key] = currentVals[key];
                 } else {
                     selectedProvidersByField[key] = new Set(initialSelectedProvidersByField[key]);
-                    mergedDomValues[key] = baseline[key];
+                    mergedDomValues[key] = mergedBaseline[key];
                     if (showSourceBadges) {
                         const sourceKey = key === "genres" ? "genre" : key;
                         const labels = Array.from(selectedProvidersByField[key]).map(formatProviderLabel);
@@ -780,6 +789,7 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
                     }
                 }
             }
+            baseline = normalizeSnapshot(nextBaseline);
             applyValuesToDom(mergedDomValues);
         } else {
             for (const key of ALL_FIELDS) {

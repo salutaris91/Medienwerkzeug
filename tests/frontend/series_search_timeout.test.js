@@ -645,7 +645,6 @@ globalThis.updateGroupBannerUI = updateGroupBannerUI;
 globalThis.updateBulkActionsBarUI = updateBulkActionsBarUI;
 globalThis.startSeriesGroupWorkflow = startSeriesGroupWorkflow;
 globalThis.selectedInboxProjects = selectedInboxProjects;
-globalThis.unlockedMovieProjects = unlockedMovieProjects;
 globalThis.appliedInboxGroups = appliedInboxGroups;
 globalThis.expandedInboxGroups = expandedInboxGroups;
 globalThis.activeSeriesGroupFiles = activeSeriesGroupFiles;

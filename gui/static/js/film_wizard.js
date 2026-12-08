@@ -1,13 +1,91 @@
-import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=141';
-import { formatBytes } from './format.js?v=141';
+import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=142';
+import { formatBytes } from './format.js?v=142';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=141';
+} from './preview_render.js?v=142';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
+const URL_INPUT_RE = /^https?:\/\//i;
+const UNSUPPORTED_URL_MESSAGE = "Link konnte nicht zugeordnet werden. Unterstützt werden öffentlich-rechtliche Mediatheken (z. B. ARD, ZDF, ARTE, 3sat), TMDb und OFDb — oder nutze die Titelsuche.";
 
 let activeWizardInstance = null;
+
+function normalizeWizardMediaType(rawType) {
+    return String(rawType || "").trim().toLowerCase() === "doku" ? "doku" : "movie";
+}
+
+function isCompleteHttpUrl(rawText) {
+    const trimmed = String(rawText || "").trim();
+    if (!URL_INPUT_RE.test(trimmed)) return false;
+    try {
+        const parsed = new URL(trimmed);
+        return (parsed.protocol === "http:" || parsed.protocol === "https:")
+            && Boolean(parsed.hostname)
+            && parsed.hostname.includes(".");
+    } catch (_) {
+        return false;
+    }
+}
+
+function cleanMediathekTitleSuffixes(rawTitle) {
+    return String(rawTitle || "")
+        .replace(/\s*\(Mediathek.*?\)/gi, "")
+        .replace(/\s*\(Freie Mediathek.*?\)/gi, "")
+        .replace(/\s*\[[^\[\]]+\]\s*$/, "")
+        .trim();
+}
+
+function formatMediathekSearchMeta(item) {
+    if (!item || typeof item !== "object") return "";
+    const parts = [];
+    const channel = String(item.channel || "").trim();
+    if (channel) parts.push(channel);
+    const dateVal = String(item.release_date || item.year || "").trim();
+    if (dateVal) parts.push(dateVal);
+    const durNum = Number(item.duration_seconds);
+    if (Number.isFinite(durNum) && durNum > 0) {
+        parts.push(`${Math.max(1, Math.round(durNum / 60))} min`);
+    }
+    return parts.join(" · ");
+}
+
+function hasNonEmptyLocalMetadata(meta) {
+    if (!meta || typeof meta !== "object") return false;
+    return Boolean(
+        String(meta.title || "").trim()
+        || String(meta.plot || "").trim()
+        || String(meta.year || "").trim()
+        || String(meta.channel || "").trim()
+        || (Array.isArray(meta.genres) && meta.genres.some((g) => String(g || "").trim()))
+    );
+}
+
+function buildLocalInfoProviderEntry(meta) {
+    const genres = Array.isArray(meta && meta.genres)
+        ? meta.genres.map((g) => String(g || "").trim()).filter(Boolean)
+        : [];
+    return {
+        provider: "local_info",
+        movie_id: "",
+        status: "ok",
+        error: null,
+        fields: {
+            title: String((meta && meta.title) || "").trim(),
+            year: String((meta && meta.year) || "").trim(),
+            plot: String((meta && meta.plot) || "").trim(),
+            fsk: "",
+            genres,
+        },
+    };
+}
+
+function formatSingleProviderHeaderBadge(provider) {
+    const norm = String(provider || "").trim().toLowerCase();
+    if (norm === "mediathek") return "Mediathek";
+    if (norm === "local_info") return "Datei-Info";
+    return String(provider || "").toUpperCase();
+}
 
 function parseSearchItemTitleAndYear(item) {
     const rawName = String(item?.name || item?.title || "").trim();
@@ -23,6 +101,7 @@ function findCounterpartInSearchResults(clickedItem, results) {
     const clickedProv = String(clickedItem.provider || "tmdb").toLowerCase() === "tmdb_movie"
         ? "tmdb"
         : String(clickedItem.provider || "tmdb").toLowerCase();
+    if (clickedProv !== "tmdb" && clickedProv !== "ofdb") return null;
     const targetProv = clickedProv === "ofdb" ? "tmdb" : "ofdb";
     const { normTitle, year } = parseSearchItemTitleAndYear(clickedItem);
     if (!normTitle) return null;
@@ -220,9 +299,10 @@ function buildWizardDom(doc, modalOverlay) {
             autocorrect: "off",
             autocapitalize: "none",
             spellcheck: "false",
+            "aria-describedby": "mw-wizard-search-hint mw-wizard-search-resolve",
         },
     });
-    searchInput.placeholder = "Filmtitel oder TMDb/OFDb-Suchbegriff...";
+    searchInput.placeholder = "Titel oder Direkt-Link (Mediathek, TMDb, OFDb)...";
 
     const step1 = mkEl(
         doc,
@@ -233,6 +313,26 @@ function buildWizardDom(doc, modalOverlay) {
                 searchInput,
                 mkEl(doc, "button", { id: "mw-wizard-search-btn", cls: "btn btn-primary", type: "button", text: "Suchen" }),
                 mkEl(doc, "button", { id: "mw-wizard-manual-btn", cls: "btn btn-secondary", type: "button", text: "Metadaten manuell eintragen" }),
+            ]),
+            mkEl(doc, "div", { cls: "mw-wizard-search-subbar" }, [
+                mkEl(doc, "div", { cls: "mw-wizard-search-hints" }, [
+                    mkEl(doc, "div", {
+                        id: "mw-wizard-search-hint",
+                        cls: "mw-wizard-search-hint",
+                        text: "Titel suchen oder Direkt-Link einfügen (Mediathek, TMDb, OFDb).",
+                    }),
+                    mkEl(doc, "div", {
+                        id: "mw-wizard-search-resolve",
+                        cls: "mw-wizard-search-resolve hidden",
+                        attrs: { role: "status", "aria-live": "polite" },
+                    }),
+                ]),
+                mkEl(doc, "button", {
+                    id: "mw-wizard-switch-series-btn",
+                    cls: "mw-wizard-series-escape-btn",
+                    type: "button",
+                    text: "Mehrteilige Reihe? → Als Serie verarbeiten",
+                }),
             ]),
             mkEl(doc, "div", { id: "mw-wizard-search-results", cls: "mw-wizard-search-results" }),
         ]
@@ -247,6 +347,11 @@ function buildWizardDom(doc, modalOverlay) {
                 mkEl(doc, "span", { id: "mw-wizard-selected-info", cls: "mw-wizard-selected-info" }),
                 mkEl(doc, "span", { id: "mw-wizard-provider-badge", cls: "mw-wizard-badge" }),
             ]),
+            mkEl(doc, "div", {
+                id: "mw-wizard-duration-check",
+                cls: "mw-wizard-duration-check hidden",
+                attrs: { role: "status", "aria-live": "polite" },
+            }),
             mkEl(doc, "div", { id: "mw-wizard-nfo-editor-container", cls: "mw-wizard-editor-host" }),
         ]
     );
@@ -362,7 +467,34 @@ function buildWizardDom(doc, modalOverlay) {
                 mkEl(doc, "h3", { id: "mw-wizard-title", cls: "mw-wizard-title", text: "Film-Assistent" }),
                 mkEl(doc, "div", { id: "mw-wizard-project-subtitle", cls: "mw-wizard-project-subtitle hidden" }),
             ]),
-            mkEl(doc, "button", { id: "mw-wizard-close", cls: "close-modal mw-wizard-close-btn", type: "button", text: "×", attrs: { "aria-label": "Schließen" } }),
+            mkEl(doc, "div", { cls: "mw-wizard-header-actions" }, [
+                mkEl(
+                    doc,
+                    "div",
+                    {
+                        id: "mw-wizard-type-switch",
+                        cls: "mw-wizard-type-switch",
+                        attrs: { role: "group", "aria-label": "Medientyp wählen" },
+                    },
+                    [
+                        mkEl(doc, "button", {
+                            id: "mw-wizard-type-movie",
+                            cls: "mw-wizard-type-btn active",
+                            type: "button",
+                            text: "Film",
+                            attrs: { "data-type": "movie", "aria-pressed": "true" },
+                        }),
+                        mkEl(doc, "button", {
+                            id: "mw-wizard-type-doku",
+                            cls: "mw-wizard-type-btn",
+                            type: "button",
+                            text: "Doku",
+                            attrs: { "data-type": "doku", "aria-pressed": "false" },
+                        }),
+                    ]
+                ),
+                mkEl(doc, "button", { id: "mw-wizard-close", cls: "close-modal mw-wizard-close-btn", type: "button", text: "×", attrs: { "aria-label": "Schließen" } }),
+            ]),
         ]),
         seriesContext,
         stepper,
@@ -407,6 +539,12 @@ export function createFilmWizard(options = {}) {
 
     const getEl = (id) => doc.getElementById(id);
     const panels = [1, 2, 3, 4].map((n) => getEl(`mw-wizard-step-${n}`));
+    const wizardTitleEl = getEl("mw-wizard-title");
+    const typeSwitchMovieBtn = getEl("mw-wizard-type-movie");
+    const typeSwitchDokuBtn = getEl("mw-wizard-type-doku");
+    const switchSeriesBtn = getEl("mw-wizard-switch-series-btn");
+    const searchResolveEl = getEl("mw-wizard-search-resolve");
+    const durationCheckEl = getEl("mw-wizard-duration-check");
     const projectSubtitleEl = getEl("mw-wizard-project-subtitle");
     const seriesContextEl = getEl("mw-wizard-series-context");
     const queueLabelEl = getEl("mw-wizard-queue-label");
@@ -463,6 +601,19 @@ export function createFilmWizard(options = {}) {
     const optPcloudDest = getEl("mw-wizard-pcloud-destination");
 
     let currentStep = 1;
+    let currentMediaType = normalizeWizardMediaType(options.mediaType);
+    let userTouchedDestination = false;
+    let onMediaTypeChangeCallback = typeof options.onMediaTypeChange === "function" ? options.onMediaTypeChange : null;
+    let onSwitchToSeriesCallback = typeof options.onSwitchToSeries === "function" ? options.onSwitchToSeries : null;
+    let resolveDefaultDestinationId = typeof options.resolveDefaultDestinationId === "function" ? options.resolveDefaultDestinationId : null;
+    let currentLocalMetadata = hasNonEmptyLocalMetadata(options.localMetadata) ? { ...options.localMetadata } : null;
+    let currentFileDurationSeconds = (Number.isFinite(Number(options.fileDurationSeconds)) && Number(options.fileDurationSeconds) > 0)
+        ? Math.round(Number(options.fileDurationSeconds))
+        : null;
+    let currentSourceDurationSeconds = null;
+    let currentSourceDurationLabel = "";
+    let localScanLoadedForProject = "";
+    let lastOnlineComparisonData = null;
     let queueActive = false;
     let queueItems = [];
     let queueIndex = 0;
@@ -662,6 +813,228 @@ export function createFilmWizard(options = {}) {
         return true;
     }
 
+    function updateSearchResolveHint(message = "") {
+        if (!searchResolveEl) return;
+        const text = String(message || "").trim();
+        searchResolveEl.textContent = text;
+        if (searchResolveEl.classList) {
+            searchResolveEl.classList.toggle("hidden", !text);
+        }
+    }
+
+    function resolveDestinationDefaultForType(mediaType) {
+        const norm = normalizeWizardMediaType(mediaType);
+        if (typeof resolveDefaultDestinationId === "function") {
+            try {
+                const resolved = resolveDefaultDestinationId(norm);
+                if (resolved !== undefined && resolved !== null && String(resolved).trim() !== "") {
+                    return String(resolved);
+                }
+            } catch (_) {}
+        }
+        if (typeof globalThis !== "undefined" && typeof globalThis.getCatIdBySub === "function") {
+            return norm === "doku"
+                ? String(globalThis.getCatIdBySub("/Dokus/Einzelne Dokus", "3"))
+                : String(globalThis.getCatIdBySub("/Filme", "1"));
+        }
+        return norm === "doku" ? "3" : "1";
+    }
+
+    function setSelectDestinationValue(selectEl, destId) {
+        if (!selectEl || destId === undefined || destId === null) return;
+        const targetVal = String(destId);
+        if (selectEl.options && selectEl.options.length > 0) {
+            const hasOption = Array.from(selectEl.options).some((opt) => opt && String(opt.value) === targetVal);
+            if (!hasOption && typeof doc.createElement === "function") {
+                const opt = doc.createElement("option");
+                opt.value = targetVal;
+                opt.textContent = targetVal === "3" ? "Einzelne Dokus" : "Filme";
+                selectEl.appendChild(opt);
+            }
+        }
+        selectEl.value = targetVal;
+    }
+
+    function applyDefaultDestinationForMediaType(mediaType) {
+        const destId = resolveDestinationDefaultForType(mediaType);
+        setSelectDestinationValue(optNasDest, destId);
+        setSelectDestinationValue(optPcloudDest, destId);
+        syncOptionBackToContext(optNasDest, "movie-nas-destination", "value", { dispatchChange: false });
+        syncOptionBackToContext(optPcloudDest, "movie-pcloud-destination", "value", { dispatchChange: false });
+        updateOptionsSummary();
+    }
+
+    function applyMediaTypeUI() {
+        const isDoku = currentMediaType === "doku";
+        if (wizardTitleEl) {
+            wizardTitleEl.textContent = isDoku ? "Doku-Assistent" : "Film-Assistent";
+        }
+        if (stepperEl && stepperEl.children && stepperEl.children[0]) {
+            const step1El = stepperEl.children[0];
+            const labelEl = (typeof step1El.querySelector === "function" && step1El.querySelector(".mw-wizard-step-label"))
+                || (step1El.children && step1El.children[1]);
+            if (labelEl) {
+                labelEl.textContent = isDoku ? "Doku suchen" : "Film suchen";
+            }
+        }
+        if (typeSwitchMovieBtn) {
+            typeSwitchMovieBtn.classList.toggle("active", !isDoku);
+            if (typeof typeSwitchMovieBtn.setAttribute === "function") {
+                typeSwitchMovieBtn.setAttribute("aria-pressed", !isDoku ? "true" : "false");
+            }
+        }
+        if (typeSwitchDokuBtn) {
+            typeSwitchDokuBtn.classList.toggle("active", isDoku);
+            if (typeof typeSwitchDokuBtn.setAttribute === "function") {
+                typeSwitchDokuBtn.setAttribute("aria-pressed", isDoku ? "true" : "false");
+            }
+        }
+        if (queueActive) {
+            renderQueueHeader();
+        }
+        updateExecuteButtonState();
+    }
+
+    function setMediaType(nextType, { fromUser = true } = {}) {
+        const normalized = normalizeWizardMediaType(nextType);
+        const changed = normalized !== currentMediaType;
+        currentMediaType = normalized;
+        applyMediaTypeUI();
+        if (!changed) return currentMediaType;
+
+        if (queueActive && queueItems[queueIndex]) {
+            queueItems[queueIndex].mediaType = currentMediaType;
+            renderQueueHeader();
+        }
+        clearLiveSearchTimer();
+        abortActiveSearch();
+        searchRequestSeq += 1;
+        lastExecutedSearchQuery = "";
+
+        if (!userTouchedDestination) {
+            applyDefaultDestinationForMediaType(currentMediaType);
+        }
+        prefetchedPreview = null;
+        previewRequestSeq += 1;
+        if (currentStep === 4) {
+            renderSummary();
+            loadStep4Preview({ force: true });
+        }
+        if (fromUser && typeof onMediaTypeChangeCallback === "function" && currentProjectName) {
+            try {
+                onMediaTypeChangeCallback(currentProjectName, currentMediaType);
+            } catch (_) {}
+        }
+        return currentMediaType;
+    }
+
+    function renderDurationPlausibilityCheck() {
+        if (!durationCheckEl) return;
+        const srcSec = Number(currentSourceDurationSeconds);
+        const fileSec = Number(currentFileDurationSeconds);
+        if (!Number.isFinite(srcSec) || srcSec <= 0 || !Number.isFinite(fileSec) || fileSec <= 0) {
+            durationCheckEl.textContent = "";
+            if (durationCheckEl.classList) {
+                durationCheckEl.classList.add("hidden");
+                durationCheckEl.classList.remove("is-ok", "is-warn", "is-mismatch");
+            }
+            return;
+        }
+        const srcMin = Math.max(1, Math.round(srcSec / 60));
+        const fileMin = Math.max(1, Math.round(fileSec / 60));
+        const diffSec = Math.abs(fileSec - srcSec);
+        const diffRatio = diffSec / Math.max(srcSec, 1);
+        let symbol = "✓";
+        let verdictLabel = "passt";
+        let stateClass = "is-ok";
+        if (diffRatio > 0.25 && diffSec > 600) {
+            symbol = "!";
+            verdictLabel = "starke Abweichung";
+            stateClass = "is-mismatch";
+        } else if (diffRatio > 0.10 && diffSec > 180) {
+            symbol = "~";
+            verdictLabel = "leichte Abweichung";
+            stateClass = "is-warn";
+        }
+        const sourceLabel = currentSourceDurationLabel || "Mediathek";
+        durationCheckEl.textContent = `Quelle: ${sourceLabel} · ${srcMin} min — Datei: ${fileMin} min ${symbol} (${verdictLabel})`;
+        if (durationCheckEl.classList) {
+            durationCheckEl.classList.remove("hidden", "is-ok", "is-warn", "is-mismatch");
+            durationCheckEl.classList.add(stateClass);
+        }
+    }
+
+    function applyLocalMetadataToEditor() {
+        if (!hasNonEmptyLocalMetadata(currentLocalMetadata)) return;
+        const localEntry = buildLocalInfoProviderEntry(currentLocalMetadata);
+        if (lastOnlineComparisonData && selectedMovie && selectedMovie.provider !== "manual") {
+            const mergedProviders = {
+                ...lastOnlineComparisonData.providers,
+                local_info: localEntry,
+            };
+            const mergedOrder = lastOnlineComparisonData.provider_order
+                .filter((p) => String(p || "").toLowerCase() !== "local_info");
+            mergedOrder.push("local_info");
+            nfoEditor.setProviderComparison({
+                providers: mergedProviders,
+                provider_order: mergedOrder,
+            });
+            return;
+        }
+        if (!selectedMovie || selectedMovie.provider === "manual") {
+            nfoEditor.setProviderComparison(
+                {
+                    providers: { local_info: localEntry },
+                    provider_order: ["local_info"],
+                },
+                { preserveNonEmptyFields: true }
+            );
+        }
+    }
+
+    function ensureLocalProjectMetadataForStep2() {
+        if (!currentProjectName) return;
+        if (localScanLoadedForProject === currentProjectName) {
+            applyLocalMetadataToEditor();
+            renderDurationPlausibilityCheck();
+            return;
+        }
+        if (!fetchFn) return;
+        localScanLoadedForProject = currentProjectName;
+        const expectedSession = sessionSeq;
+        const expectedProject = currentProjectName;
+        const expectedQueueIdx = queueIndex;
+        (async () => {
+            try {
+                const res = await fetchFn(`/api/scan-project?project=${encodeURIComponent(expectedProject)}`);
+                if (!res || !res.ok) return;
+                const data = await res.json();
+                if (
+                    expectedSession !== sessionSeq ||
+                    currentProjectName !== expectedProject ||
+                    (queueActive && queueIndex !== expectedQueueIdx)
+                ) {
+                    return;
+                }
+                if (data && typeof data === "object") {
+                    if (hasNonEmptyLocalMetadata(data.local_metadata)) {
+                        currentLocalMetadata = { ...data.local_metadata };
+                    }
+                    const dur = Number(data.file_duration_seconds);
+                    if (Number.isFinite(dur) && dur > 0) {
+                        currentFileDurationSeconds = Math.round(dur);
+                    }
+                    if (currentStep === 2) {
+                        applyLocalMetadataToEditor();
+                        renderDurationPlausibilityCheck();
+                    }
+                }
+            } catch (_) {
+                // Silent fallback: offline scans or unmocked test fetches must not show an error banner
+            }
+        })();
+    }
+
     function setProjectContext(ctx = {}) {
         const targetProj = String((ctx && ctx.projectName) || "").trim();
         if (!currentProjectName || !targetProj || targetProj !== currentProjectName) return false;
@@ -670,6 +1043,18 @@ export function createFilmWizard(options = {}) {
         }
         if (Array.isArray(ctx.videoFilenames)) {
             currentProjectVideoFilenames = ctx.videoFilenames.map(String).filter(Boolean);
+        }
+        let updatedLocalInfo = false;
+        if (ctx.localMetadata !== undefined) {
+            currentLocalMetadata = hasNonEmptyLocalMetadata(ctx.localMetadata) ? { ...ctx.localMetadata } : null;
+            localScanLoadedForProject = currentProjectName;
+            updatedLocalInfo = true;
+        }
+        if (ctx.fileDurationSeconds !== undefined) {
+            const dur = Number(ctx.fileDurationSeconds);
+            currentFileDurationSeconds = (Number.isFinite(dur) && dur > 0) ? Math.round(dur) : null;
+            localScanLoadedForProject = currentProjectName;
+            updatedLocalInfo = true;
         }
         if (queueActive && queueItems[queueIndex] && queueItems[queueIndex].projectName === targetProj) {
             if (ctx.isDir !== undefined) {
@@ -682,10 +1067,20 @@ export function createFilmWizard(options = {}) {
                 queueItems[queueIndex].hasInefficientCodec = ctx.hasInefficientVideo;
                 queueItems[queueIndex].codecChecked = true;
             }
+            if (ctx.localMetadata !== undefined) {
+                queueItems[queueIndex].localMetadata = currentLocalMetadata;
+            }
+            if (ctx.fileDurationSeconds !== undefined) {
+                queueItems[queueIndex].fileDurationSeconds = currentFileDurationSeconds;
+            }
         }
         renderProjectSubtitle();
         if (ctx.codecChecked === true && typeof ctx.hasInefficientVideo === "boolean") {
             applySmartConversionResult(ctx.hasInefficientVideo, { smartDefault: ctx.smartConversionDefault });
+        }
+        if (updatedLocalInfo && currentStep === 2) {
+            applyLocalMetadataToEditor();
+            renderDurationPlausibilityCheck();
         }
         return true;
     }
@@ -750,13 +1145,27 @@ export function createFilmWizard(options = {}) {
             const codecChecked = (typeof entry === "object" && typeof entry.codecChecked === "boolean")
                 ? entry.codecChecked
                 : ((typeof entry === "object" && typeof entry.hasInefficientCodec === "boolean") ? true : undefined);
+            const mediaType = (typeof entry === "object" && entry.mediaType !== undefined)
+                ? normalizeWizardMediaType(entry.mediaType)
+                : ((typeof entry === "object" && entry.media_type !== undefined)
+                    ? normalizeWizardMediaType(entry.media_type)
+                    : "movie");
+            const localMetadata = (typeof entry === "object" && hasNonEmptyLocalMetadata(entry.localMetadata))
+                ? { ...entry.localMetadata }
+                : undefined;
+            const fileDurationSeconds = (typeof entry === "object" && Number.isFinite(Number(entry.fileDurationSeconds)) && Number(entry.fileDurationSeconds) > 0)
+                ? Math.round(Number(entry.fileDurationSeconds))
+                : undefined;
             out.push({
                 projectName,
                 query,
+                mediaType,
                 isDir,
                 videoFilenames,
                 hasInefficientCodec,
                 codecChecked,
+                localMetadata,
+                fileDurationSeconds,
                 status: "pending",
                 hadError: false,
             });
@@ -777,8 +1186,9 @@ export function createFilmWizard(options = {}) {
             seriesContextEl.classList.remove("hidden");
         }
         const currentItem = queueItems[queueIndex] || queueItems[0];
+        const itemNoun = currentMediaType === "doku" ? "Doku" : "Film";
         if (queueLabelEl) {
-            queueLabelEl.textContent = `Film ${queueIndex + 1} von ${queueItems.length} · ${currentItem ? currentItem.projectName : ""}`;
+            queueLabelEl.textContent = `${itemNoun} ${queueIndex + 1} von ${queueItems.length} · ${currentItem ? currentItem.projectName : ""}`;
         }
         if (queueStatusEl) {
             queueStatusEl.innerHTML = "";
@@ -808,8 +1218,8 @@ export function createFilmWizard(options = {}) {
         if (queueSkipBtn) {
             queueSkipBtn.disabled = Boolean(isExecutingProcess);
             queueSkipBtn.textContent = queueIndex < queueItems.length - 1
-                ? "Film überspringen →"
-                : "Film überspringen & schließen";
+                ? `${itemNoun} überspringen →`
+                : `${itemNoun} überspringen & schließen`;
         }
     }
 
@@ -818,7 +1228,9 @@ export function createFilmWizard(options = {}) {
         executeBtn.disabled = Boolean(isExecutingProcess || currentStep !== 4 || !hasValidPreview);
         if (!isExecutingProcess) {
             if (queueActive && queueIndex < queueItems.length - 1) {
-                executeBtn.textContent = "Einreihen & nächster Film";
+                const nextItem = queueItems[queueIndex + 1];
+                const nextIsDoku = nextItem && normalizeWizardMediaType(nextItem.mediaType) === "doku";
+                executeBtn.textContent = nextIsDoku ? "Einreihen & nächste Doku" : "Einreihen & nächster Film";
             } else {
                 executeBtn.textContent = "Jetzt final verarbeiten";
             }
@@ -1290,7 +1702,7 @@ export function createFilmWizard(options = {}) {
         };
 
         let titleVal = String(currentVals.title || baseMovie.name || "").trim();
-        titleVal = titleVal.replace(/\s*\(Mediathek.*?\)/g, "").replace(/\s*\(Freie Mediathek.*?\)/g, "").trim();
+        titleVal = cleanMediathekTitleSuffixes(titleVal);
 
         const yearVal = String(currentVals.year || "").trim();
         let finalMovieName = titleVal;
@@ -1303,19 +1715,35 @@ export function createFilmWizard(options = {}) {
         const deleteOrig = optDelete ? Boolean(optDelete.checked) : true;
         const copyNas = optCopyNas ? Boolean(optCopyNas.checked) : true;
         const copyPcloud = optCopyPcloud ? Boolean(optCopyPcloud.checked) : false;
-        const nasDestId = (optNasDest && optNasDest.value) ? String(optNasDest.value) : "1";
-        const pcloudDestId = (optPcloudDest && optPcloudDest.value) ? String(optPcloudDest.value) : "1";
+        const nasDestId = (optNasDest && optNasDest.value) ? String(optNasDest.value) : resolveDestinationDefaultForType(currentMediaType);
+        const pcloudDestId = (optPcloudDest && optPcloudDest.value) ? String(optPcloudDest.value) : resolveDestinationDefaultForType(currentMediaType);
         const parsedQuality = optQualitySlider ? parseInt(optQualitySlider.value, 10) : 60;
         const quality = isNaN(parsedQuality) ? 60 : parsedQuality;
 
-        let resolvedProvider = String(baseMovie.provider || "manual");
+        let resolvedProvider = String(baseMovie.provider || "manual").trim().toLowerCase();
         let resolvedMovieId = String(baseMovie.id || "manual");
+        if (resolvedProvider === "local_info") {
+            resolvedProvider = "manual";
+            resolvedMovieId = "manual";
+        }
         if (resolvedProvider !== "manual") {
-            if (successfulProviders.has("tmdb") && successfulProviders.get("tmdb")) {
+            const onlineOkEntries = Array.from(successfulProviders.entries()).filter(
+                ([prov]) => String(prov || "").trim().toLowerCase() !== "local_info"
+            );
+            const onlineOkMap = new Map(onlineOkEntries);
+            if (resolvedProvider === "mediathek") {
+                if (onlineOkMap.has("mediathek") && onlineOkMap.get("mediathek")) {
+                    resolvedMovieId = String(onlineOkMap.get("mediathek"));
+                } else if (onlineOkMap.size > 0) {
+                    const [firstOkProv, firstOkId] = onlineOkMap.entries().next().value;
+                    resolvedProvider = String(firstOkProv);
+                    resolvedMovieId = String(firstOkId);
+                }
+            } else if (onlineOkMap.has("tmdb") && onlineOkMap.get("tmdb")) {
                 resolvedProvider = "tmdb";
-                resolvedMovieId = String(successfulProviders.get("tmdb"));
-            } else if (successfulProviders.size > 0 && !successfulProviders.has(resolvedProvider.toLowerCase())) {
-                const [firstOkProv, firstOkId] = successfulProviders.entries().next().value;
+                resolvedMovieId = String(onlineOkMap.get("tmdb"));
+            } else if (onlineOkMap.size > 0 && !onlineOkMap.has(resolvedProvider)) {
+                const [firstOkProv, firstOkId] = onlineOkMap.entries().next().value;
                 resolvedProvider = String(firstOkProv);
                 resolvedMovieId = String(firstOkId);
             }
@@ -2554,6 +2982,10 @@ export function createFilmWizard(options = {}) {
         if (nextBtn) nextBtn.classList.toggle("hidden", currentStep === 4);
         if (executeBtn) executeBtn.classList.toggle("hidden", currentStep !== 4);
         updateExecuteButtonState();
+        if (currentStep === 2) {
+            ensureLocalProjectMetadataForStep2();
+            renderDurationPlausibilityCheck();
+        }
         if (currentStep === 3) {
             artworkSkipped = false;
             ensureArtworkCandidatesForStep3();
@@ -2626,19 +3058,20 @@ export function createFilmWizard(options = {}) {
         hideError();
         const headerBadgeText = providersToFetch.length > 1
             ? providersToFetch.map((p) => formatProviderLabel(p.provider)).join(" + ")
-            : String(movie.provider || "").toUpperCase();
+            : formatSingleProviderHeaderBadge(movie.provider);
         if (providerBadge) {
             providerBadge.textContent = `${headerBadgeText} · Lade Metadaten...`;
             providerBadge.classList.remove("mw-wizard-badge-error");
             providerBadge.classList.add("mw-wizard-badge-loading");
         }
         try {
-            const url = `/api/metadata/fetch?media_type=movie&provider=${encodeURIComponent(movie.provider)}&movie_id=${encodeURIComponent(movie.id)}`;
+            const metaMediaType = currentMediaType === "doku" ? "doku" : "movie";
+            const url = `/api/metadata/fetch?media_type=${metaMediaType}&provider=${encodeURIComponent(movie.provider)}&movie_id=${encodeURIComponent(movie.id)}`;
             const fetchOptions = {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                    media_type: "movie",
+                    media_type: metaMediaType,
                     providers: providersToFetch.map((p) => ({
                         provider: String(p.provider || "tmdb"),
                         movie_id: String(p.id || ""),
@@ -2665,14 +3098,42 @@ export function createFilmWizard(options = {}) {
                         errProviders.push(prov);
                     } else {
                         okProviders.push(prov);
-                        successfulProviders.set(prov, String(entry.movie_id || ""));
+                        if (String(prov || "").trim().toLowerCase() !== "local_info") {
+                            successfulProviders.set(prov, String(entry.movie_id || ""));
+                        }
                         if (entry.fields && !entry.fields.title && (prov === String(movie.provider || "").toLowerCase() || order.length === 1)) {
-                            entry.fields.title = movie.name || "";
+                            entry.fields.title = prov === "mediathek"
+                                ? cleanMediathekTitleSuffixes(movie.name || "")
+                                : (movie.name || "");
+                        }
+                        if (prov === "mediathek" && Number.isFinite(Number(entry.duration_seconds)) && Number(entry.duration_seconds) > 0) {
+                            currentSourceDurationSeconds = Math.round(Number(entry.duration_seconds));
+                            currentSourceDurationLabel = entry.channel
+                                ? `${String(entry.channel).trim()} (Mediathek)`
+                                : "Mediathek";
                         }
                     }
                 }
 
-                nfoEditor.setProviderComparison(data);
+                lastOnlineComparisonData = {
+                    providers: { ...data.providers },
+                    provider_order: order.slice(),
+                };
+                if (hasNonEmptyLocalMetadata(currentLocalMetadata)) {
+                    const mergedProviders = {
+                        ...data.providers,
+                        local_info: buildLocalInfoProviderEntry(currentLocalMetadata),
+                    };
+                    const mergedOrder = order.filter((p) => String(p || "").toLowerCase() !== "local_info");
+                    mergedOrder.push("local_info");
+                    nfoEditor.setProviderComparison({
+                        providers: mergedProviders,
+                        provider_order: mergedOrder,
+                    });
+                } else {
+                    nfoEditor.setProviderComparison(data);
+                }
+                renderDurationPlausibilityCheck();
 
                 if (okProviders.length === 0) {
                     const firstErrProv = errProviders[0];
@@ -2710,7 +3171,7 @@ export function createFilmWizard(options = {}) {
                 if (providerBadge) {
                     providerBadge.textContent = order.length > 1
                         ? order.map(formatProviderLabel).join(" + ")
-                        : String(order[0] || movie.provider || "").toUpperCase();
+                        : formatSingleProviderHeaderBadge(order[0] || movie.provider);
                     providerBadge.classList.remove("mw-wizard-badge-loading", "mw-wizard-badge-error");
                 }
                 return;
@@ -2725,19 +3186,30 @@ export function createFilmWizard(options = {}) {
                 ? "tmdb"
                 : String(movie.provider || "tmdb").toLowerCase();
             successfulProviders.clear();
-            successfulProviders.set(normProv, String(movie.id || ""));
+            if (normProv !== "local_info") {
+                successfulProviders.set(normProv, String(movie.id || ""));
+            }
+            if (normProv === "mediathek" && Number.isFinite(Number(data.duration_seconds)) && Number(data.duration_seconds) > 0) {
+                currentSourceDurationSeconds = Math.round(Number(data.duration_seconds));
+                currentSourceDurationLabel = data.channel
+                    ? `${String(data.channel).trim()} (Mediathek)`
+                    : "Mediathek";
+            }
             if (providerBadge) {
-                providerBadge.textContent = String(movie.provider || "").toUpperCase();
+                providerBadge.textContent = formatSingleProviderHeaderBadge(movie.provider);
                 providerBadge.classList.remove("mw-wizard-badge-loading", "mw-wizard-badge-error");
             }
+            const fallbackTitle = normProv === "mediathek"
+                ? cleanMediathekTitleSuffixes(movie.name || "")
+                : (movie.name || "");
             const resolvedFields = {
-                title: (data.title !== undefined && data.title !== "") ? data.title : (data.name || movie.name || ""),
+                title: (data.title !== undefined && data.title !== "") ? data.title : (data.name || fallbackTitle),
                 year: data.year ?? "",
                 plot: data.plot ?? "",
                 fsk: data.fsk ?? "",
                 genres: Array.isArray(data.genres) ? data.genres : (data.genres ?? []),
             };
-            nfoEditor.setProviderComparison({
+            const singleComparison = {
                 providers: {
                     [normProv]: {
                         provider: normProv,
@@ -2748,7 +3220,17 @@ export function createFilmWizard(options = {}) {
                     },
                 },
                 provider_order: [normProv],
-            });
+            };
+            lastOnlineComparisonData = {
+                providers: { ...singleComparison.providers },
+                provider_order: singleComparison.provider_order.slice(),
+            };
+            if (hasNonEmptyLocalMetadata(currentLocalMetadata)) {
+                singleComparison.providers.local_info = buildLocalInfoProviderEntry(currentLocalMetadata);
+                singleComparison.provider_order = [...singleComparison.provider_order, "local_info"];
+            }
+            nfoEditor.setProviderComparison(singleComparison);
+            renderDurationPlausibilityCheck();
         } catch (err) {
             if (reqSeq !== metadataRequestSeq || selectedMovie !== expectedMovie) return;
             if (queueActive) {
@@ -2766,12 +3248,26 @@ export function createFilmWizard(options = {}) {
         lastExecutedSearchQuery = "";
         searchRequestSeq += 1;
         prefetchedPreview = null;
+        lastOnlineComparisonData = null;
         const reqSeq = ++metadataRequestSeq;
+        const movieProv = String(movie.provider || "manual").trim().toLowerCase();
+        const rawDisplayName = movie.name || movie.title || "";
+        const cleanedInitialTitle = movieProv === "mediathek"
+            ? cleanMediathekTitleSuffixes(movie.title || movie.name || "")
+            : (movie.title || movie.name || "");
         selectedMovie = {
             id: String(movie.id || "manual"),
-            name: movie.name || movie.title || "",
+            name: rawDisplayName,
             provider: movie.provider || "manual",
+            channel: movie.channel ? String(movie.channel).trim() : "",
+            duration_seconds: (Number.isFinite(Number(movie.duration_seconds)) && Number(movie.duration_seconds) > 0)
+                ? Math.round(Number(movie.duration_seconds))
+                : null,
         };
+        currentSourceDurationSeconds = selectedMovie.duration_seconds;
+        currentSourceDurationLabel = selectedMovie.channel
+            ? `${selectedMovie.channel} (${formatProviderLabel(movieProv) || "Mediathek"})`
+            : (movieProv === "mediathek" ? "Mediathek" : (formatProviderLabel(movieProv) || ""));
         successfulProviders.clear();
         nfoEditor.clearProviderComparison();
         resetArtworkState();
@@ -2787,7 +3283,7 @@ export function createFilmWizard(options = {}) {
                 const normProv = String(item.provider).toLowerCase() === "tmdb_movie"
                     ? "tmdb"
                     : String(item.provider).toLowerCase();
-                if (seenProvs.has(normProv)) continue;
+                if (normProv === "local_info" || seenProvs.has(normProv)) continue;
                 seenProvs.add(normProv);
                 list.push({
                     id: String(item.id || ""),
@@ -2807,23 +3303,23 @@ export function createFilmWizard(options = {}) {
             }];
         }
 
-        if (selectedInfo) selectedInfo.textContent = selectedMovie.name || (isManual ? "Metadaten manuell eintragen" : "");
+        if (selectedInfo) selectedInfo.textContent = cleanedInitialTitle || selectedMovie.name || (isManual ? "Metadaten manuell eintragen" : "");
         if (providerBadge) {
             providerBadge.textContent = isManual
                 ? "Metadaten manuell eintragen"
                 : (selectedProviders.length > 1
                     ? selectedProviders.map((p) => formatProviderLabel(p.provider)).join(" + ")
-                    : String(selectedMovie.provider).toUpperCase());
+                    : formatSingleProviderHeaderBadge(selectedMovie.provider));
             providerBadge.classList.remove("mw-wizard-badge-error", "mw-wizard-badge-loading");
         }
         const initialLoaded = [];
-        if (movie.title || movie.name) initialLoaded.push("title");
+        if (cleanedInitialTitle) initialLoaded.push("title");
         if (movie.year !== undefined && movie.year !== "") initialLoaded.push("year");
         if (movie.plot !== undefined && movie.plot !== "") initialLoaded.push("plot");
         if (movie.fsk !== undefined && movie.fsk !== "") initialLoaded.push("fsk");
         if (Array.isArray(movie.genres) && movie.genres.length > 0) initialLoaded.push("genres");
         nfoEditor.setValues({
-            title: movie.title || movie.name || "",
+            title: cleanedInitialTitle,
             year: movie.year ?? "",
             plot: movie.plot ?? "",
             fsk: movie.fsk ?? "",
@@ -2839,6 +3335,7 @@ export function createFilmWizard(options = {}) {
         clearLiveSearchTimer();
         const query = String(queryOverride ?? (searchInput ? searchInput.value : "") ?? "").trim();
         if (!query || !fetchFn) return [];
+        updateSearchResolveHint("");
         abortActiveSearch();
         lastExecutedSearchQuery = "";
         const reqSeq = ++searchRequestSeq;
@@ -2859,7 +3356,8 @@ export function createFilmWizard(options = {}) {
             searchResults.appendChild(mkEl(doc, "div", { cls: "mw-wizard-loading", text: "Suche läuft..." }));
         }
         try {
-            const searchUrl = `/api/search?type=movie&q=${encodeURIComponent(query)}`;
+            const searchType = currentMediaType === "doku" ? "doku" : "movie";
+            const searchUrl = `/api/search?type=${searchType}&q=${encodeURIComponent(query)}`;
             const res = controller
                 ? await fetchFn(searchUrl, { signal: controller.signal })
                 : await fetchFn(searchUrl);
@@ -2873,9 +3371,24 @@ export function createFilmWizard(options = {}) {
                 id: String(item.id ?? ""),
                 name: String(item.name || item.title || ""),
                 provider: String(item.provider || "tmdb"),
+                channel: item.channel ? String(item.channel).trim() : "",
+                release_date: item.release_date ? String(item.release_date).trim() : "",
+                year: item.year ? String(item.year).trim() : "",
+                duration_seconds: (Number.isFinite(Number(item.duration_seconds)) && Number(item.duration_seconds) > 0)
+                    ? Math.round(Number(item.duration_seconds))
+                    : null,
             }));
             if (searchResults) {
                 searchResults.innerHTML = "";
+                if (items.length === 0 && URL_INPUT_RE.test(query)) {
+                    searchResults.appendChild(
+                        mkEl(doc, "div", {
+                            cls: "mw-wizard-search-empty",
+                            text: UNSUPPORTED_URL_MESSAGE,
+                            attrs: { role: "status" },
+                        })
+                    );
+                }
                 for (const item of items) {
                     const prov = String(item.provider || "tmdb");
                     const compareCb = mkEl(doc, "input", {
@@ -2903,6 +3416,23 @@ export function createFilmWizard(options = {}) {
                         }
                     });
 
+                    const metaLineText = formatMediathekSearchMeta(item);
+                    const rowChildren = [
+                        mkEl(doc, "div", { cls: "mw-wizard-search-item-main" }, [
+                            compareCb,
+                            mkEl(doc, "div", { cls: "search-item-name", text: item.name || "" }),
+                        ]),
+                    ];
+                    if (metaLineText) {
+                        rowChildren.push(mkEl(doc, "div", { cls: "mw-wizard-search-item-meta", text: metaLineText }));
+                    }
+                    rowChildren.push(
+                        mkEl(doc, "div", {
+                            cls: "search-item-provider",
+                            text: `Metadatendienst: ${formatProviderLabel(prov) || prov}`,
+                        })
+                    );
+
                     const row = mkEl(
                         doc,
                         "div",
@@ -2910,17 +3440,21 @@ export function createFilmWizard(options = {}) {
                             cls: "search-item mw-wizard-search-item",
                             attrs: { "data-id": item.id ?? "", "data-name": item.name ?? "", "data-provider": prov },
                         },
-                        [
-                            mkEl(doc, "div", { cls: "mw-wizard-search-item-main" }, [
-                                compareCb,
-                                mkEl(doc, "div", { cls: "search-item-name", text: item.name || "" }),
-                            ]),
-                            mkEl(doc, "div", { cls: "search-item-provider", text: `Metadatendienst: ${prov}` }),
-                        ]
+                        rowChildren
                     );
                     row.addEventListener("click", (e) => {
                         if (e && e.target === compareCb) return;
-                        const clickedMovie = { id: item.id, name: item.name, provider: prov };
+                        const clickedMovie = {
+                            id: item.id,
+                            name: item.name,
+                            provider: prov,
+                            channel: item.channel ? String(item.channel).trim() : "",
+                            release_date: item.release_date ? String(item.release_date).trim() : "",
+                            year: item.year ? String(item.year).trim() : "",
+                            duration_seconds: (Number.isFinite(Number(item.duration_seconds)) && Number(item.duration_seconds) > 0)
+                                ? Math.round(Number(item.duration_seconds))
+                                : null,
+                        };
                         const checkedList = collectCheckedSearchItems();
                         if (checkedList.length > 0) {
                             selectMovieInWizard(clickedMovie, true, [clickedMovie, ...checkedList]);
@@ -2970,6 +3504,15 @@ export function createFilmWizard(options = {}) {
         if (isImeComposing || currentStep !== 1 || modalOverlay.classList.contains("hidden")) return;
         clearLiveSearchTimer();
         const trimmed = String(searchInput ? searchInput.value || "" : "").trim();
+        if (URL_INPUT_RE.test(trimmed)) {
+            abortActiveSearch();
+            searchRequestSeq += 1;
+            lastExecutedSearchQuery = "";
+            hideError();
+            updateSearchResolveHint("Link wird beim Suchen aufgelöst.");
+            return;
+        }
+        updateSearchResolveHint("");
         if (trimmed.length < LIVE_SEARCH_MIN_CHARS) {
             abortActiveSearch();
             searchRequestSeq += 1;
@@ -2986,6 +3529,10 @@ export function createFilmWizard(options = {}) {
             liveSearchTimer = null;
             if (isImeComposing || currentStep !== 1 || modalOverlay.classList.contains("hidden")) return;
             const latest = String(searchInput ? searchInput.value || "" : "").trim();
+            if (URL_INPUT_RE.test(latest)) {
+                updateSearchResolveHint("Link wird beim Suchen aufgelöst.");
+                return;
+            }
             if (latest.length < LIVE_SEARCH_MIN_CHARS || latest === lastExecutedSearchQuery) return;
             performSearch(latest);
         }, LIVE_SEARCH_DEBOUNCE_MS);
@@ -2995,6 +3542,7 @@ export function createFilmWizard(options = {}) {
         clearLiveSearchTimer();
         abortActiveSearch();
         lastExecutedSearchQuery = "";
+        updateSearchResolveHint("");
         resetSizeEstimate();
         searchRequestSeq += 1;
         metadataRequestSeq += 1;
@@ -3002,6 +3550,10 @@ export function createFilmWizard(options = {}) {
         prefetchedPreview = null;
         hasValidPreview = false;
         currentPreviewPayload = null;
+        lastOnlineComparisonData = null;
+        currentSourceDurationSeconds = null;
+        currentSourceDurationLabel = "";
+        renderDurationPlausibilityCheck();
         clearPreviewCheckboxState();
         hideError();
         artworkSkipped = false;
@@ -3021,11 +3573,22 @@ export function createFilmWizard(options = {}) {
         queueIndex = idx;
         queueCurrentError = "";
         userTouchedConvert = false;
+        userTouchedDestination = false;
         const item = queueItems[queueIndex];
         currentProjectName = item.projectName;
         currentProjectIsDir = item.isDir;
         currentProjectVideoFilenames = Array.isArray(item.videoFilenames) ? item.videoFilenames.slice() : [];
+        currentMediaType = normalizeWizardMediaType(item.mediaType);
+        currentLocalMetadata = hasNonEmptyLocalMetadata(item.localMetadata) ? { ...item.localMetadata } : null;
+        currentFileDurationSeconds = (Number.isFinite(Number(item.fileDurationSeconds)) && Number(item.fileDurationSeconds) > 0)
+            ? Math.round(Number(item.fileDurationSeconds))
+            : null;
+        localScanLoadedForProject = (item.localMetadata !== undefined || item.fileDurationSeconds !== undefined)
+            ? currentProjectName
+            : "";
         resetCurrentMovieState();
+        applyMediaTypeUI();
+        applyDefaultDestinationForMediaType(currentMediaType);
         renderProjectSubtitle();
         if (item.codecChecked === true && typeof item.hasInefficientCodec === "boolean") {
             if (optConvert) {
@@ -3120,8 +3683,23 @@ export function createFilmWizard(options = {}) {
         if (openOptions.onClosed) onClosedCallback = openOptions.onClosed;
         if (openOptions.onPersistOptions) persistOptionsCallback = openOptions.onPersistOptions;
         if (openOptions.onLog) logFn = openOptions.onLog;
+        if (openOptions.onMediaTypeChange !== undefined) {
+            onMediaTypeChangeCallback = typeof openOptions.onMediaTypeChange === "function" ? openOptions.onMediaTypeChange : null;
+        }
+        if (openOptions.onSwitchToSeries !== undefined) {
+            onSwitchToSeriesCallback = typeof openOptions.onSwitchToSeries === "function" ? openOptions.onSwitchToSeries : null;
+        }
+        if (openOptions.resolveDefaultDestinationId !== undefined) {
+            resolveDefaultDestinationId = typeof openOptions.resolveDefaultDestinationId === "function" ? openOptions.resolveDefaultDestinationId : null;
+        }
         smartConversionDefault = openOptions.smartConversionDefault !== false;
         userTouchedConvert = false;
+        const hasExplicitDest = Boolean(
+            openOptions && openOptions.options && typeof openOptions.options === "object"
+            && (openOptions.options.nas_destination_id !== undefined || openOptions.options.pcloud_destination_id !== undefined)
+        );
+        userTouchedDestination = hasExplicitDest;
+        currentMediaType = normalizeWizardMediaType(openOptions.mediaType);
         syncWizardOptionsFromContext(openOptions);
 
         const normalizedQueue = normalizeQueueInput(openOptions.queue);
@@ -3147,7 +3725,20 @@ export function createFilmWizard(options = {}) {
         currentProjectVideoFilenames = Array.isArray(openOptions.videoFilenames)
             ? openOptions.videoFilenames.map(String).filter(Boolean)
             : [];
+        currentLocalMetadata = hasNonEmptyLocalMetadata(openOptions.localMetadata)
+            ? { ...openOptions.localMetadata }
+            : null;
+        currentFileDurationSeconds = (Number.isFinite(Number(openOptions.fileDurationSeconds)) && Number(openOptions.fileDurationSeconds) > 0)
+            ? Math.round(Number(openOptions.fileDurationSeconds))
+            : null;
+        localScanLoadedForProject = (openOptions.localMetadata !== undefined || openOptions.fileDurationSeconds !== undefined)
+            ? currentProjectName
+            : "";
         resetCurrentMovieState();
+        applyMediaTypeUI();
+        if (!userTouchedDestination) {
+            applyDefaultDestinationForMediaType(currentMediaType);
+        }
         renderProjectSubtitle();
 
         const initialQuery = String(openOptions.query ?? "").trim();
@@ -3166,16 +3757,27 @@ export function createFilmWizard(options = {}) {
         }
     }
 
-    function close({ force = false } = {}) {
+    function close({ force = false, skipOnClosed = false } = {}) {
         if (isExecutingProcess && !force) return false;
         if (!force && nfoEditor.isDirty()) {
-            if (!confirmFn("Änderungen im Film-Assistenten verwerfen?")) return false;
+            const confirmMsg = currentMediaType === "doku"
+                ? "Änderungen im Doku-Assistenten verwerfen?"
+                : "Änderungen im Film-Assistenten verwerfen?";
+            if (!confirmFn(confirmMsg)) return false;
         }
         clearLiveSearchTimer();
         abortActiveSearch();
         lastExecutedSearchQuery = "";
+        updateSearchResolveHint("");
         currentProjectIsDir = null;
         currentProjectVideoFilenames = [];
+        currentLocalMetadata = null;
+        currentFileDurationSeconds = null;
+        currentSourceDurationSeconds = null;
+        currentSourceDurationLabel = "";
+        localScanLoadedForProject = "";
+        lastOnlineComparisonData = null;
+        renderDurationPlausibilityCheck();
         if (projectSubtitleEl) {
             projectSubtitleEl.textContent = "";
             projectSubtitleEl.classList.add("hidden");
@@ -3198,7 +3800,7 @@ export function createFilmWizard(options = {}) {
         updateExecuteButtonState();
         modalOverlay.classList.add("hidden");
         modalOverlay.classList.remove("active");
-        if (typeof onClosedCallback === "function") {
+        if (!skipOnClosed && typeof onClosedCallback === "function") {
             try {
                 onClosedCallback();
             } catch (err) {
@@ -3278,6 +3880,17 @@ export function createFilmWizard(options = {}) {
 
     const bindClick = (el, fn) => el && typeof el.addEventListener === "function" && el.addEventListener("click", fn);
     bindClick(closeBtn, () => close({ force: false }));
+    bindClick(typeSwitchMovieBtn, () => setMediaType("movie", { fromUser: true }));
+    bindClick(typeSwitchDokuBtn, () => setMediaType("doku", { fromUser: true }));
+    bindClick(switchSeriesBtn, () => {
+        if (isExecutingProcess) return;
+        const proj = currentProjectName;
+        const queryVal = searchInput ? String(searchInput.value || "").trim() : "";
+        if (!close({ force: false, skipOnClosed: true })) return;
+        if (typeof onSwitchToSeriesCallback === "function") {
+            onSwitchToSeriesCallback(proj, queryVal);
+        }
+    });
     bindClick(queueSkipBtn, () => skipQueueMovie());
     bindClick(backBtn, () => prevStep());
     bindClick(skipBtn, () => skipCurrentStep());
@@ -3430,6 +4043,7 @@ export function createFilmWizard(options = {}) {
     }
     if (optNasDest && typeof optNasDest.addEventListener === "function") {
         optNasDest.addEventListener("change", () => {
+            userTouchedDestination = true;
             updateOptionsSummary();
             syncOptionBackToContext(optNasDest, "movie-nas-destination", "value");
             if (currentStep === 4) loadStep4Preview({ force: true });
@@ -3437,6 +4051,7 @@ export function createFilmWizard(options = {}) {
     }
     if (optPcloudDest && typeof optPcloudDest.addEventListener === "function") {
         optPcloudDest.addEventListener("change", () => {
+            userTouchedDestination = true;
             updateOptionsSummary();
             syncOptionBackToContext(optPcloudDest, "movie-pcloud-destination", "value");
             if (currentStep === 4) loadStep4Preview({ force: true });
@@ -3446,6 +4061,31 @@ export function createFilmWizard(options = {}) {
     if (searchInput && typeof searchInput.addEventListener === "function") {
         searchInput.addEventListener("input", () => {
             scheduleLiveSearchFromInput();
+        });
+        searchInput.addEventListener("paste", (e) => {
+            const clipText = e && e.clipboardData && typeof e.clipboardData.getData === "function"
+                ? String(e.clipboardData.getData("text") || "").trim()
+                : "";
+            const directCandidate = clipText || String(searchInput.value || "").trim();
+            if (isCompleteHttpUrl(directCandidate)) {
+                clearLiveSearchTimer();
+                if (clipText) {
+                    if (e && typeof e.preventDefault === "function") e.preventDefault();
+                    searchInput.value = clipText;
+                }
+                updateSearchResolveHint("");
+                performSearch(directCandidate);
+                return;
+            }
+            setTimeoutFn(() => {
+                if (currentStep !== 1 || modalOverlay.classList.contains("hidden")) return;
+                const latest = String(searchInput.value || "").trim();
+                if (isCompleteHttpUrl(latest)) {
+                    clearLiveSearchTimer();
+                    updateSearchResolveHint("");
+                    performSearch(latest);
+                }
+            }, 0);
         });
         searchInput.addEventListener("compositionstart", () => {
             isImeComposing = true;
@@ -3480,6 +4120,8 @@ export function createFilmWizard(options = {}) {
         selectMovieInWizard,
         performSearch,
         setProjectContext,
+        setMediaType,
+        getMediaType: () => currentMediaType,
         applySmartConversionResult,
         switchArtworkTab,
         loadArtworkCandidates,

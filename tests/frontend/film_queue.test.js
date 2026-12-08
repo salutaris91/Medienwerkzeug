@@ -288,8 +288,6 @@ globalThis.renderSmartInboxList = renderSmartInboxList;
 globalThis.updateBulkActionsBarUI = updateBulkActionsBarUI;
 globalThis.selectedInboxProjects = selectedInboxProjects;
 globalThis.selectedInboxMovieProjects = selectedInboxMovieProjects;
-globalThis.unlockedMovieProjects = unlockedMovieProjects;
-globalThis.unlockedSeriesAsMovieProjects = unlockedSeriesAsMovieProjects;
 globalThis.scanProject = scanProject;
 globalThis.setSelectShowStub = (fn) => { selectShow = fn; };
 globalThis.getActiveProjectsProcessing = () => activeProjectsProcessing;
@@ -375,8 +373,9 @@ test('E6-AK1: Movie multi-select in Smart Inbox preserves #65 series lock, opens
     looseMovieCb.dispatchEvent({ type: 'change' });
     assert.equal(sandbox.selectedInboxMovieProjects.has('LooseEpisodeMovie.mkv'), true);
 
-    // Unlocking for series removes item from movie selection and renders .smart-inbox-cb
-    looseRow.querySelector('.btn-unlock-movie-series').click();
+    // Switching movie to Serie removes item from movie selection and renders .smart-inbox-cb
+    looseRow.querySelector('.inbox-type-badge-btn').click();
+    looseRow.querySelector('.inbox-type-menu-option[data-type="tv"]').click();
     assert.equal(sandbox.selectedInboxMovieProjects.has('LooseEpisodeMovie.mkv'), false);
     const looseRowAfter = inboxList.querySelector('[data-project="LooseEpisodeMovie.mkv"]');
     assert.equal(looseRowAfter.querySelector('.smart-inbox-movie-cb'), null);
@@ -803,7 +802,18 @@ test('E6b: Bidirectional Film <-> Serie override for folders and files, NFO scan
     sandbox.renderSmartInboxList(suggestions, new Set());
     const inboxList = doc.getElementById('smart-inbox-list');
 
-    // (1a) Both movie folder AND loose movie file offer .btn-unlock-movie-series (without "Film (für Serie gesperrt)"), switch to Serie, and reset back to Film
+    const selectInboxType = (projectName, targetType) => {
+        const rowEl = inboxList.querySelector(`[data-project="${projectName}"]`);
+        assert.ok(rowEl, `Row for ${projectName} must exist`);
+        const trigger = rowEl.querySelector('.inbox-type-badge-btn');
+        assert.ok(trigger, `Type dropdown button must exist for ${projectName}`);
+        trigger.click();
+        const opt = rowEl.querySelector(`.inbox-type-menu-option[data-type="${targetType}"]`);
+        assert.ok(opt, `Type option ${targetType} must exist for ${projectName}`);
+        opt.click();
+    };
+
+    // (1a) Both movie folder AND loose movie file offer dropdown type badge (Film -> Serie -> Auto reset)
     for (const movieProj of ['Zurück in die Zukunft (1985)', 'Back.to.the.Future.2.1989.mkv']) {
         const row = inboxList.querySelector(`[data-project="${movieProj}"]`);
         assert.ok(row, `Row for ${movieProj} must exist`);
@@ -811,50 +821,46 @@ test('E6b: Bidirectional Film <-> Serie override for folders and files, NFO scan
         assert.ok(row.querySelector('.smart-inbox-movie-cb'));
         assert.equal(row.querySelector('.smart-inbox-cb'), null);
         assert.equal(row.querySelector('.btn-select-smart').getAttribute('data-media-type'), 'movie');
-        const unlockBtn = row.querySelector('.btn-unlock-movie-series');
-        assert.ok(unlockBtn, `${movieProj} must offer .btn-unlock-movie-series`);
-        assert.equal(unlockBtn.textContent, 'Als Serie / Folge behandeln');
+        const movieTypeBtn = row.querySelector('.inbox-type-badge-btn');
+        assert.ok(movieTypeBtn && movieTypeBtn.classList.contains('is-movie'), `${movieProj} must offer compact type badge button`);
 
-        unlockBtn.click();
+        selectInboxType(movieProj, 'tv');
         const rowUnlocked = inboxList.querySelector(`[data-project="${movieProj}"]`);
-        assert.ok(rowUnlocked.querySelector('.smart-inbox-cb'), `${movieProj} unlocked as series must get .smart-inbox-cb`);
+        assert.ok(rowUnlocked.querySelector('.smart-inbox-cb'), `${movieProj} switched to Serie must get .smart-inbox-cb`);
         assert.equal(rowUnlocked.querySelector('.smart-inbox-movie-cb'), null);
         assert.equal(rowUnlocked.querySelector('.btn-select-smart').getAttribute('data-media-type'), 'tv');
-        const resetBtn = rowUnlocked.querySelector('.btn-reset-movie-series');
-        assert.ok(resetBtn);
-        assert.equal(resetBtn.textContent, 'Auf Film zurücksetzen');
+        const unlockedTypeBtn = rowUnlocked.querySelector('.inbox-type-badge-btn');
+        assert.ok(unlockedTypeBtn && unlockedTypeBtn.classList.contains('is-tv') && unlockedTypeBtn.classList.contains('is-overridden'));
+        assert.ok(rowUnlocked.querySelector('.inbox-type-menu-option[data-type="auto"]'), 'Reset to auto option must exist');
 
-        resetBtn.click();
+        selectInboxType(movieProj, 'auto');
         const rowReset = inboxList.querySelector(`[data-project="${movieProj}"]`);
-        assert.ok(rowReset.querySelector('.smart-inbox-movie-cb'), `${movieProj} reset to movie must get .smart-inbox-movie-cb again`);
+        assert.ok(rowReset.querySelector('.smart-inbox-movie-cb'), `${movieProj} reset to auto must get .smart-inbox-movie-cb again`);
         assert.equal(rowReset.querySelector('.smart-inbox-cb'), null);
         assert.equal(rowReset.querySelector('.btn-select-smart').getAttribute('data-media-type'), 'movie');
     }
 
-    // (1b) Both loose series episode AND series folder offer .btn-unlock-series-movie ("Als Film behandeln"), switch to Film, and reset back to Serie
+    // (1b) Both loose series episode AND series folder switch Serie -> Film -> Auto reset
     for (const seriesProj of ['Breaking.Bad.S01E01.mkv', 'Breaking.Bad.S01E03.Folder']) {
         const sRow = inboxList.querySelector(`[data-project="${seriesProj}"]`);
         assert.ok(sRow, `Row for ${seriesProj} must exist`);
         assert.ok(sRow.querySelector('.smart-inbox-cb'));
         assert.equal(sRow.querySelector('.smart-inbox-movie-cb'), null);
         assert.equal(sRow.querySelector('.btn-select-smart').getAttribute('data-media-type'), 'tv');
-        const sUnlockBtn = sRow.querySelector('.btn-unlock-series-movie');
-        assert.ok(sUnlockBtn, `${seriesProj} must offer .btn-unlock-series-movie`);
-        assert.equal(sUnlockBtn.textContent, 'Als Film behandeln');
+        const seriesTypeBtn = sRow.querySelector('.inbox-type-badge-btn');
+        assert.ok(seriesTypeBtn && seriesTypeBtn.classList.contains('is-tv'), `${seriesProj} must offer compact type badge button`);
 
-        sUnlockBtn.click();
+        selectInboxType(seriesProj, 'movie');
         assert.equal(doc.getElementById('smart-inbox-group-banner').style.display, 'none', 'Single remaining episode must not trigger auto-group banner');
         const sRowAsMovie = inboxList.querySelector(`[data-project="${seriesProj}"]`);
-        assert.ok(sRowAsMovie.querySelector('.smart-inbox-movie-cb'), `${seriesProj} unlocked as movie must get .smart-inbox-movie-cb`);
+        assert.ok(sRowAsMovie.querySelector('.smart-inbox-movie-cb'), `${seriesProj} switched to Film must get .smart-inbox-movie-cb`);
         assert.equal(sRowAsMovie.querySelector('.smart-inbox-cb'), null);
         assert.equal(sRowAsMovie.querySelector('.btn-select-smart').getAttribute('data-media-type'), 'movie');
-        const sResetBtn = sRowAsMovie.querySelector('.btn-reset-series-movie');
-        assert.ok(sResetBtn);
-        assert.equal(sResetBtn.textContent, 'Auf Serie zurücksetzen');
+        assert.ok(sRowAsMovie.querySelector('.inbox-type-menu-option[data-type="auto"]'));
 
-        sResetBtn.click();
+        selectInboxType(seriesProj, 'auto');
         const sRowReset = inboxList.querySelector(`[data-project="${seriesProj}"]`);
-        assert.ok(sRowReset.querySelector('.smart-inbox-cb'), `${seriesProj} reset to series must get .smart-inbox-cb again`);
+        assert.ok(sRowReset.querySelector('.smart-inbox-cb'), `${seriesProj} reset to auto must get .smart-inbox-cb again`);
         assert.equal(sRowReset.querySelector('.smart-inbox-movie-cb'), null);
         assert.equal(sRowReset.querySelector('.btn-select-smart').getAttribute('data-media-type'), 'tv');
     }
@@ -867,7 +873,7 @@ test('E6b: Bidirectional Film <-> Serie override for folders and files, NFO scan
     sandbox.setSelectShowStub((meta) => selectedShows.push(meta));
 
     // Movie folder overridden as Serie, but existing NFO says tmdb_movie -> must stay 'series' and NOT feed tmdb_movie into selectShow
-    inboxList.querySelector('[data-project="Zurück in die Zukunft (1985)"] .btn-unlock-movie-series').click();
+    selectInboxType('Zurück in die Zukunft (1985)', 'tv');
     scanResponseData = {
         current_dir: '/inbox/Zurück in die Zukunft (1985)',
         files: ['back1.mkv'],
@@ -878,7 +884,7 @@ test('E6b: Bidirectional Film <-> Serie override for folders and files, NFO scan
     await sandbox.scanProject('Zurück in die Zukunft (1985)');
     assert.deepEqual(clickedModes, ['series'], 'Overridden movie->series must activate mode-series despite tmdb_movie NFO');
     assert.equal(selectedShows.length, 0, 'Overridden movie->series must not pass foreign tmdb_movie NFO ID into selectShow');
-    inboxList.querySelector('[data-project="Zurück in die Zukunft (1985)"] .btn-reset-movie-series').click();
+    selectInboxType('Zurück in die Zukunft (1985)', 'auto');
 
     // Series folder NOT overridden with tvdb NFO -> still calls selectShow with matching series NFO ID
     clickedModes.length = 0;
@@ -899,7 +905,7 @@ test('E6b: Bidirectional Film <-> Serie override for folders and files, NFO scan
     // Series folder overridden as Film, but existing NFO says tvdb -> must stay 'movie'
     clickedModes.length = 0;
     selectedShows.length = 0;
-    inboxList.querySelector('[data-project="Breaking.Bad.S01E03.Folder"] .btn-unlock-series-movie').click();
+    selectInboxType('Breaking.Bad.S01E03.Folder', 'movie');
     scanResponseData = {
         current_dir: '/inbox/Breaking.Bad.S01E03.Folder',
         files: ['bb_s01e03.mkv'],
@@ -910,10 +916,10 @@ test('E6b: Bidirectional Film <-> Serie override for folders and files, NFO scan
     await sandbox.scanProject('Breaking.Bad.S01E03.Folder');
     assert.deepEqual(clickedModes, ['movie'], 'Overridden series->movie must activate mode-movie despite tvdb NFO');
     assert.equal(selectedShows.length, 0, 'Overridden series->movie must not invoke selectShow');
-    inboxList.querySelector('[data-project="Breaking.Bad.S01E03.Folder"] .btn-reset-series-movie').click();
+    selectInboxType('Breaking.Bad.S01E03.Folder', 'auto');
 
-    // Queue unlocked series-as-movie together with regular movie folder into Filmreihe wizard
-    inboxList.querySelector('[data-project="Breaking.Bad.S01E01.mkv"] .btn-unlock-series-movie').click();
+    // Queue switched series-as-movie together with regular movie folder into Filmreihe wizard
+    selectInboxType('Breaking.Bad.S01E01.mkv', 'movie');
     for (const proj of ['Zurück in die Zukunft (1985)', 'Breaking.Bad.S01E01.mkv']) {
         const cb = inboxList.querySelector(`[data-project="${proj}"] .smart-inbox-movie-cb`);
         cb.checked = true;
@@ -929,7 +935,7 @@ test('E6b: Bidirectional Film <-> Serie override for folders and files, NFO scan
     );
 
     // Reset series entry back to series -> gets .smart-inbox-cb again
-    inboxList.querySelector('[data-project="Breaking.Bad.S01E01.mkv"] .btn-reset-series-movie').click();
+    selectInboxType('Breaking.Bad.S01E01.mkv', 'auto');
     assert.ok(inboxList.querySelector('[data-project="Breaking.Bad.S01E01.mkv"] .smart-inbox-cb'));
 
     // (2), (3), (5) Zero-jump toolbar DOM parent-child nesting, sticky container hierarchy, and Superfood Light CSS checks
