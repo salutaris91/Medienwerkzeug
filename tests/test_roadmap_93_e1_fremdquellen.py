@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from flask import Flask
 
 from gui import mw_metadata
+from gui.api import project_api as project_api_mod
 from gui.api.project_api import project_api
 from gui.api.queue_api import queue_api
 from gui.api.search_api import search_api
@@ -610,6 +611,55 @@ class TestRoadmap93E1Fremdquellen(unittest.TestCase):
             with patch.object(media.subprocess, "check_output", return_value=json.dumps({"format": {"duration": "1200"}})):
                 res_big = media.extract_local_project_metadata(big_txt_proj)
             self.assertEqual((res_big["file_duration_seconds"], res_big["local_metadata"]), (1200, None))
+
+    # --- E3-AK1: Doku-Suchbegriff-Bereinigung ohne Titel-Abschnitt ---
+
+    def test_e3_ak1_doku_suggested_query_cleanup_and_endpoints(self):
+        cases = [
+            ("ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4", "Geheimnis der Ozeane"),
+            ("Arte-Doku-Geheimnisse-der-Ozeane-2024.mkv", "Geheimnisse der Ozeane"),
+            ("Terra_X_Doku_Faszination_Tiefsee_2025.mp4", "Terra X Faszination Tiefsee"),
+            ("Geheimnis_der_Ozeane_Doku_2024.mp4", "Geheimnis der Ozeane"),
+            ("3sat_Dokumentarfilm_Die_Alpen_(2022).mkv", "Die Alpen"),
+            ("Doku.mp4", "Doku"),
+            ("ARTE_2024.mp4", "ARTE"),
+            ("", ""),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(project_api_mod._clean_doku_suggested_query(raw), expected)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            inbox = os.path.join(tmp_dir, "inbox")
+            os.makedirs(inbox)
+            files = [
+                "ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4",
+                "Arte-Doku-Geheimnisse-der-Ozeane-2024.mkv",
+                "Doku_Reihe_S01E01_Tiefsee.mp4",
+            ]
+            for name in files:
+                with open(os.path.join(inbox, name), "wb") as fh:
+                    fh.write(b"v" * 256)
+
+            utils._MOCK_SETTINGS = {
+                "inbox_dir": inbox,
+                "outbox_dir": os.path.join(tmp_dir, "out"),
+                "nas_root": os.path.join(tmp_dir, "nas"),
+            }
+            with patch.object(media, "get_video_codec", return_value="hevc"), \
+                 patch.object(media.subprocess, "check_output", return_value=json.dumps({"format": {"duration": "2600"}})):
+                inbox_res = self.client.get("/api/inbox/analyze?force=1").get_json()
+                by_project = {s["project"]: s for s in inbox_res.get("suggestions", [])}
+                self.assertEqual(by_project["ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4"]["media_type"], "doku")
+                self.assertEqual(by_project["ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4"]["suggested_query"], "Geheimnis der Ozeane")
+                self.assertEqual(by_project["Arte-Doku-Geheimnisse-der-Ozeane-2024.mkv"]["suggested_query"], "Geheimnisse der Ozeane")
+
+                scan_arte = self.client.get("/api/scan-project?project=ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4").get_json()
+                self.assertEqual(scan_arte["suggested_query"], "Geheimnis der Ozeane")
+                scan_arte_dash = self.client.get("/api/scan-project?project=Arte-Doku-Geheimnisse-der-Ozeane-2024.mkv").get_json()
+                self.assertEqual(scan_arte_dash["suggested_query"], "Geheimnisse der Ozeane")
+                scan_ep = self.client.get("/api/scan-project?project=Doku_Reihe_S01E01_Tiefsee.mp4").get_json()
+                self.assertEqual(scan_ep["suggested_query"], "Doku Reihe")
 
 
 if __name__ == "__main__":

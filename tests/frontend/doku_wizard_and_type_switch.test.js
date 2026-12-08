@@ -678,3 +678,256 @@ test('E2-AK6: CSS contrast >= 4.5:1 across themes, outside E4 hex-forbidden zone
     assert.match(roadmap, /## 108\.[^\n]*Artwork-Fallback/);
     assert.match(roadmap, /## 109\.[^\n]*TheTVDB/);
 });
+
+test('E3-AK2: 1:1 DOM parity and live Google lookup links for search query and filename in Film & Doku wizard', async () => {
+    const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/index.html'), 'utf8');
+    assert.match(
+        indexHtml,
+        /<div class="mw-wizard-project-subtitle-row">\s*<div id="mw-wizard-project-subtitle" class="mw-wizard-project-subtitle hidden"><\/div>\s*<a id="mw-wizard-google-file-link" class="mw-fsk-lookup-link mw-wizard-google-file-link hidden" href="#" target="_blank" rel="noopener noreferrer">Auf Google suchen ↗<\/a>\s*<\/div>/
+    );
+    assert.match(
+        indexHtml,
+        /<div class="mw-wizard-search-input-wrap">\s*<input type="text" id="mw-wizard-search-input" class="mw-wizard-input"[^>]*aria-label="Filmtitel oder Suchbegriff"[^>]*autocorrect="off"[^>]*autocapitalize="none"[^>]*spellcheck="false"[^>]*>\s*<a id="mw-wizard-google-query-link" class="mw-wizard-input-google-link hidden" href="#" target="_blank" rel="noopener noreferrer"[^>]*>\s*<svg[^>]*stroke="currentColor"[^>]*lucide-globe[^>]*>/
+    );
+    for (const forbiddenBrandColor of ['#4285f4', '#ea4335', '#fbbc05', '#34a853']) {
+        assert.equal(indexHtml.toLowerCase().includes(forbiddenBrandColor), false);
+    }
+
+    const doc = createDom();
+    const wizard = createFilmWizard({
+        document: doc,
+        fetch: async () => ({ ok: true, status: 200, json: async () => [] }),
+        liveSearchDebounceMs: 10,
+    });
+
+    const subtitleEl = doc.getElementById('mw-wizard-project-subtitle');
+    const fileLink = doc.getElementById('mw-wizard-google-file-link');
+    const queryLink = doc.getElementById('mw-wizard-google-query-link');
+    const searchInput = doc.getElementById('mw-wizard-search-input');
+
+    assert.equal(subtitleEl.parentNode.classList.contains('mw-wizard-project-subtitle-row'), true);
+    assert.equal(fileLink.parentNode, subtitleEl.parentNode);
+    assert.equal(subtitleEl.querySelector('#mw-wizard-google-file-link'), null);
+    assert.equal(searchInput.parentNode.classList.contains('mw-wizard-search-input-wrap'), true);
+    assert.equal(queryLink.parentNode, searchInput.parentNode);
+    const svg = queryLink.querySelector('svg');
+    assert.ok(svg);
+    assert.equal(svg.getAttribute('stroke'), 'currentColor');
+    assert.equal(svg.getAttribute('aria-hidden'), 'true');
+
+    // Without project context or query -> both links stay hidden
+    wizard.open({ projectName: '', query: '', autoSearch: false });
+    assert.equal(fileLink.classList.contains('hidden'), true);
+    assert.equal(fileLink.getAttribute('href'), '#');
+    assert.equal(queryLink.classList.contains('hidden'), true);
+    assert.equal(queryLink.getAttribute('href'), '#');
+
+    // Open in doku mode with cleaned query and filename
+    wizard.open({
+        mediaType: 'doku',
+        projectName: 'ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4',
+        isDir: false,
+        videoFilenames: ['ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4'],
+        query: 'Geheimnis der Ozeane',
+        autoSearch: false,
+    });
+    assert.equal(subtitleEl.textContent, 'Datei: ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4');
+    assert.equal(fileLink.classList.contains('hidden'), false);
+    assert.equal(fileLink.textContent, 'Auf Google suchen ↗');
+    assert.equal(fileLink.getAttribute('href'), 'https://www.google.com/search?q=ARTE+Doku+Geheimnis+der+Ozeane+2024');
+    assert.equal(fileLink.getAttribute('target'), '_blank');
+    assert.equal(fileLink.getAttribute('rel'), 'noopener noreferrer');
+    assert.match(fileLink.getAttribute('aria-label'), /ARTE Doku Geheimnis der Ozeane 2024/);
+
+    assert.equal(queryLink.classList.contains('hidden'), false);
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Geheimnis+der+Ozeane');
+    assert.equal(queryLink.getAttribute('target'), '_blank');
+    assert.equal(queryLink.getAttribute('rel'), 'noopener noreferrer');
+
+    // Live input & change updates query link; URL/empty input falls back to cleaned filename
+    searchInput.value = 'Tiefsee Expedition';
+    searchInput.dispatchEvent({ type: 'input' });
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Tiefsee+Expedition');
+
+    searchInput.value = 'https://www.arte.tv/de/videos/123456-000-A/';
+    searchInput.dispatchEvent({ type: 'input' });
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=ARTE+Doku+Geheimnis+der+Ozeane+2024');
+
+    searchInput.value = '';
+    searchInput.dispatchEvent({ type: 'change' });
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=ARTE+Doku+Geheimnis+der+Ozeane+2024');
+
+    // Mode switch & setProjectContext keep links synced
+    doc.getElementById('mw-wizard-type-movie').click();
+    assert.equal(fileLink.classList.contains('hidden'), false);
+    wizard.setProjectContext({
+        projectName: 'ARTE_Doku_Geheimnis_der_Ozeane_2024.mp4',
+        isDir: true,
+        videoFilenames: ['Neuer_Film_2025.mkv'],
+    });
+    assert.equal(fileLink.getAttribute('href'), 'https://www.google.com/search?q=Neuer+Film+2025');
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Neuer+Film+2025');
+
+    // Queue switching updates both links for the active queue item
+    wizard.open({
+        autoSearch: false,
+        queue: [
+            { projectName: 'Alpha_Film.mkv', isDir: false, videoFilenames: ['Alpha_Film.mkv'], query: 'Alpha Film', mediaType: 'movie' },
+            { projectName: 'Beta_Doku.mp4', isDir: false, videoFilenames: ['Beta_Doku.mp4'], query: 'Beta', mediaType: 'doku' },
+        ],
+    });
+    assert.equal(fileLink.getAttribute('href'), 'https://www.google.com/search?q=Alpha+Film');
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Alpha+Film');
+    wizard.skipQueueMovie();
+    assert.equal(fileLink.getAttribute('href'), 'https://www.google.com/search?q=Beta+Doku');
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Beta');
+
+    // Programmatic .value assignment without dispatching input/change keeps query link synced
+    wizard.open({
+        mediaType: 'movie',
+        projectName: 'Alpha_Film.mkv',
+        isDir: false,
+        videoFilenames: ['Alpha_Film.mkv'],
+        query: 'Alpha',
+        autoSearch: false,
+    });
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Alpha');
+    searchInput.value = 'Beta';
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Beta');
+    assert.match(queryLink.getAttribute('aria-label'), /Beta/);
+    searchInput.value = 'https://www.themoviedb.org/movie/123';
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Alpha+Film');
+    searchInput.value = '';
+    assert.equal(queryLink.getAttribute('href'), 'https://www.google.com/search?q=Alpha+Film');
+});
+
+test('E3-AK3: 5-theme WCAG AA contrasts for Google lookup controls, intact subtitle rule, and ?v=143 cache-busting', () => {
+    const styleCss = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/style.css'), 'utf8');
+    const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/app.js'), 'utf8');
+    const wizJs = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/js/film_wizard.js'), 'utf8');
+
+    const e4Start = styleCss.indexOf('.mw-wizard-search-item-main');
+    const e4End = styleCss.indexOf('@media (max-width: 700px)', e4Start);
+    assert.ok(styleCss.indexOf('.mw-wizard-search-input-wrap') > e4End);
+    assert.ok(styleCss.indexOf('.mw-wizard-input-google-link') > e4End);
+    assert.ok(styleCss.indexOf('.mw-wizard-google-file-link') > e4End);
+
+    // Intact .mw-wizard-project-subtitle rule (uses var(--text-muted), no hex)
+    const subIdx = styleCss.indexOf('.mw-wizard-project-subtitle');
+    const subBlock = styleCss.slice(subIdx, styleCss.indexOf('}', subIdx) + 1);
+    assert.match(subBlock, /var\(--text-muted\)/);
+    assert.doesNotMatch(subBlock, /#[0-9a-fA-F]{3,8}/);
+
+    // Sync cache-busting v=143
+    assert.match(indexHtml, /href="style\.css\?v=143"/);
+    assert.match(indexHtml, /src="app\.js\?v=143"/);
+    assert.match(indexHtml, /href="utilities\.css\?v=1"/);
+    const appImports = [...appJs.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
+    assert.equal(appImports.length, 12);
+    assert.ok(appImports.every((v) => v === '143'));
+    const wizImports = [...wizJs.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
+    assert.equal(wizImports.length, 3);
+    assert.ok(wizImports.every((v) => v === '143'));
+
+    // 5-theme WCAG AA contrast check for new E3 controls
+    const parseVars = (sel) => {
+        const re = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([\\s\\S]*?)\\}`, 'g');
+        const out = {};
+        let m;
+        while ((m = re.exec(styleCss)) !== null) {
+            for (const line of m[1].split(';')) {
+                const vm = line.match(/^\s*(--[a-z0-9-]+)\s*:\s*(.+?)\s*$/i);
+                if (vm) out[vm[1]] = vm[2];
+            }
+        }
+        return out;
+    };
+    const cleanCss = styleCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    const parseRuleProps = (sel) => {
+        const out = {};
+        const re = /([^{}]+)\{([^{}]+)\}/g;
+        let m;
+        while ((m = re.exec(cleanCss)) !== null) {
+            const sels = m[1].split(',').map((s) => s.replace(/\s+/g, ' ').trim());
+            if (!sels.includes(sel)) continue;
+            for (const decl of m[2].split(';')) {
+                const dm = decl.match(/^\s*([a-z-]+)\s*:\s*(.+?)\s*$/i);
+                if (dm) out[dm[1].toLowerCase()] = dm[2];
+            }
+        }
+        return out;
+    };
+    const parseColor = (raw, vars) => {
+        let s = String(raw || '').trim();
+        let prev;
+        do { prev = s; s = s.replace(/var\((--[a-z0-9-]+)(?:,\s*([^)]+))?\)/g, (_, k, fb) => vars[k] ?? fb ?? ''); } while (s !== prev);
+        if (s.startsWith('#')) {
+            const h = s.slice(1);
+            const f = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+            return [parseInt(f.slice(0, 2), 16), parseInt(f.slice(2, 4), 16), parseInt(f.slice(4, 6), 16), 1];
+        }
+        const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        assert.ok(m, `Unparseable CSS color: ${raw} -> ${s}`);
+        return [+m[1], +m[2], +m[3], m[4] !== undefined ? +m[4] : 1];
+    };
+    const composite = (fg, bg) => [fg[0] * fg[3] + bg[0] * (1 - fg[3]), fg[1] * fg[3] + bg[1] * (1 - fg[3]), fg[2] * fg[3] + bg[2] * (1 - fg[3]), 1];
+    const lum = ([r, g, b]) => [r, g, b].map((c) => { const x = c / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }).reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const contrast = (a, b) => { const [l1, l2] = [lum(a), lum(b)].sort((x, y) => y - x); return (l1 + 0.05) / (l2 + 0.05); };
+
+    const btnProps = parseRuleProps('.mw-wizard-input-google-link');
+    assert.ok(parseInt(btnProps.width, 10) >= 28 && parseInt(btnProps.height, 10) >= 28);
+
+    const rootVars = parseVars(':root');
+    for (const theme of ['theme-deep-space', 'theme-nordic-slate', 'theme-amber-warmth', 'theme-apple-black', 'theme-superfood-light']) {
+        const vars = { ...rootVars, ...parseVars(`body.${theme}`) };
+        const propsFor = (sels) => Object.assign({}, ...sels.map((s) => parseRuleProps(s)));
+
+        const bgBase = parseColor(vars['--bg-base'], vars);
+        const bgCard = composite(parseColor(vars['--bg-card'], vars), bgBase);
+        const bgInput = composite(parseColor(vars['--bg-input'], vars), bgCard);
+        const bgHover = composite(parseColor(vars['--bg-hover'], vars), bgCard);
+
+        const iconNormal = propsFor(['.mw-wizard-input-google-link', `body.${theme} .mw-wizard-input-google-link`]);
+        const iconHover = { ...iconNormal, ...propsFor(['.mw-wizard-input-google-link:hover', `body.${theme} .mw-wizard-input-google-link:hover`]) };
+        const iconFocus = propsFor(['.mw-wizard-input-google-link:focus-visible', `body.${theme} .mw-wizard-input-google-link:focus-visible`]);
+
+        const fgIcon = parseColor(iconNormal.color, vars);
+        assert.ok(contrast(fgIcon, bgInput) >= 4.5, `${theme} google icon contrast < 4.5`);
+        const fgHover = parseColor(iconHover.color, vars);
+        assert.ok(contrast(fgHover, bgHover) >= 4.5, `${theme} google icon hover contrast < 4.5`);
+        const focusIcon = parseColor(iconFocus.outline.replace(/^\s*[\d.]+px\s+solid\s+/i, ''), vars);
+        assert.ok(contrast(focusIcon, bgInput) >= 3.0, `${theme} google icon focus contrast < 3.0`);
+
+        const fileNormal = propsFor([
+            '.mw-fsk-lookup-link',
+            '.mw-wizard-google-file-link',
+            `body.${theme} .mw-fsk-lookup-link`,
+            `body.${theme} .mw-wizard-google-file-link`,
+        ]);
+        const fileHover = {
+            ...fileNormal,
+            ...propsFor([
+                '.mw-fsk-lookup-link:hover',
+                '.mw-wizard-google-file-link:hover',
+                `body.${theme} .mw-fsk-lookup-link:hover`,
+                `body.${theme} .mw-wizard-google-file-link:hover`,
+            ]),
+        };
+        const fileFocus = propsFor([
+            '.mw-fsk-lookup-link:focus-visible',
+            '.mw-wizard-google-file-link:focus-visible',
+            `body.${theme} .mw-fsk-lookup-link:focus-visible`,
+            `body.${theme} .mw-wizard-google-file-link:focus-visible`,
+        ]);
+
+        const fgFile = parseColor(fileNormal.color, vars);
+        assert.ok(contrast(fgFile, bgCard) >= 4.5, `${theme} google file link contrast < 4.5`);
+        const fileHoverBgRaw = fileHover['background-color'] || fileHover.background;
+        const bgFileHover = fileHoverBgRaw ? composite(parseColor(fileHoverBgRaw, vars), bgCard) : bgCard;
+        const fgFileHover = parseColor(fileHover.color, vars);
+        assert.ok(contrast(fgFileHover, bgFileHover) >= 4.5, `${theme} google file link hover contrast < 4.5`);
+        const focusFile = parseColor(fileFocus.outline.replace(/^\s*[\d.]+px\s+solid\s+/i, ''), vars);
+        assert.ok(contrast(focusFile, bgCard) >= 3.0, `${theme} google file link focus contrast < 3.0`);
+    }
+});

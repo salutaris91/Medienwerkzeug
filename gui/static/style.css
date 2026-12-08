@@ -5217,3 +5217,21 @@ body.theme-superfood-light .inbox-type-badge-btn.is-doku { background: rgba(16, 
 body.theme-superfood-light .inbox-type-badge-btn.is-tv { background: rgba(91, 33, 182, 0.1); color: #5b21b6; border-color: rgba(91, 33, 182, 0.35); }
 body.theme-superfood-light .inbox-type-menu { background: #ffffff; }
 body.theme-superfood-light .inbox-type-menu-option.active { background: rgba(var(--primary-rgb), 0.12); color: var(--primary); border-color: var(--primary); }
+
+/* ROADMAP #93 E3: 1-Klick-Google-Suche im Suchfeld & beim Dateinamen */
+.mw-wizard-project-subtitle-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.mw-wizard-project-subtitle-row:has(> .mw-wizard-project-subtitle.hidden):has(> .mw-wizard-google-file-link.hidden) { display: none; }
+.mw-wizard-google-file-link { flex-shrink: 0; }
+
+.mw-wizard-search-input-wrap { position: relative; display: flex; align-items: center; flex: 1 1 240px; min-width: 0; }
+.mw-wizard-search-input-wrap .mw-wizard-input { width: 100%; padding-right: 40px; }
+.mw-wizard-input-google-link { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px; border-radius: var(--radius-sm, 4px); color: var(--text-muted); text-decoration: none; transition: color 0.15s ease, background-color 0.15s ease; }
+.mw-wizard-input-google-link.hidden { display: none !important; }
+.mw-wizard-input-google-link:hover { color: var(--text-main); background: var(--bg-hover); }
+.mw-wizard-input-google-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.mw-wizard-google-file-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+body.theme-superfood-light .mw-wizard-input-google-link { color: var(--text-muted); }
+body.theme-superfood-light .mw-wizard-input-google-link:hover { color: var(--primary); background: var(--bg-hover); }
+body.theme-superfood-light .mw-wizard-input-google-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+body.theme-superfood-light .mw-wizard-google-file-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

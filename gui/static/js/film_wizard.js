@@ -1,18 +1,99 @@
-import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=142';
-import { formatBytes } from './format.js?v=142';
+import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=143';
+import { formatBytes } from './format.js?v=143';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=142';
+} from './preview_render.js?v=143';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
 const UNSUPPORTED_URL_MESSAGE = "Link konnte nicht zugeordnet werden. Unterstützt werden öffentlich-rechtliche Mediatheken (z. B. ARD, ZDF, ARTE, 3sat), TMDb und OFDb — oder nutze die Titelsuche.";
 
 let activeWizardInstance = null;
+const searchInputValueHooks = new WeakMap();
+
+/**
+ * Intercepts programmatic `.value = ...` assignments on `#mw-wizard-search-input`
+ * (without relying on synthetic input/change events) while delegating to any
+ * prototype accessor such as HTMLInputElement.prototype.value.
+ */
+function bindSearchInputValueSync(inputEl, onValueChange) {
+    if (!inputEl || (typeof inputEl !== "object" && typeof inputEl !== "function")) return;
+    const alreadyHooked = searchInputValueHooks.has(inputEl);
+    searchInputValueHooks.set(inputEl, onValueChange);
+    if (alreadyHooked) return;
+
+    const own = Object.getOwnPropertyDescriptor(inputEl, "value");
+    let baseDesc = null;
+    let isOwnData = false;
+    let configurable = true;
+
+    if (own && (typeof own.get === "function" || typeof own.set === "function")) {
+        baseDesc = own;
+        configurable = own.configurable !== false;
+    } else if (own) {
+        baseDesc = own;
+        isOwnData = true;
+        configurable = own.configurable !== false;
+    } else {
+        let proto = Object.getPrototypeOf(inputEl);
+        while (proto) {
+            const protoDesc = Object.getOwnPropertyDescriptor(proto, "value");
+            if (protoDesc) {
+                baseDesc = protoDesc;
+                break;
+            }
+            proto = Object.getPrototypeOf(proto);
+        }
+    }
+
+    if (!configurable || !Object.isExtensible(inputEl)) return;
+
+    let storedValue = isOwnData
+        ? String((baseDesc && "value" in baseDesc ? baseDesc.value : inputEl.value) ?? "")
+        : "";
+
+    Object.defineProperty(inputEl, "value", {
+        configurable: true,
+        enumerable: true,
+        get() {
+            if (!isOwnData && baseDesc && typeof baseDesc.get === "function") {
+                return baseDesc.get.call(this);
+            }
+            return storedValue;
+        },
+        set(nextVal) {
+            const normalized = nextVal === undefined || nextVal === null ? "" : String(nextVal);
+            if (!isOwnData && baseDesc && typeof baseDesc.set === "function") {
+                baseDesc.set.call(this, normalized);
+            } else {
+                storedValue = normalized;
+            }
+            const hook = searchInputValueHooks.get(this);
+            if (typeof hook === "function") {
+                hook();
+            }
+        },
+    });
+}
 
 function normalizeWizardMediaType(rawType) {
     return String(rawType || "").trim().toLowerCase() === "doku" ? "doku" : "movie";
+}
+
+function buildCleanedFilenameSearchTerm(projectName, videoFilenames) {
+    const rawCandidate = (Array.isArray(videoFilenames) && videoFilenames.length > 0 ? videoFilenames[0] : "") || projectName;
+    const base = String(rawCandidate || "").split("/").pop().split("\\").pop().trim();
+    if (!base) return "";
+    const withoutExt = base.replace(VIDEO_EXT_RE, "");
+    return withoutExt.replace(/[._-]+/g, " ").replace(/\s+/g, " ").trim() || base;
+}
+
+function buildGoogleSearchUrl(query) {
+    const cleaned = String(query || "").trim();
+    if (!cleaned) return "";
+    const params = new URLSearchParams({ q: cleaned });
+    return `https://www.google.com/search?${params.toString()}`;
 }
 
 function isCompleteHttpUrl(rawText) {
@@ -304,13 +385,29 @@ function buildWizardDom(doc, modalOverlay) {
     });
     searchInput.placeholder = "Titel oder Direkt-Link (Mediathek, TMDb, OFDb)...";
 
+    const googleQueryLink = mkEl(doc, "a", {
+        id: "mw-wizard-google-query-link",
+        cls: "mw-wizard-input-google-link hidden",
+        attrs: {
+            href: "#",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            "aria-label": "Auf Google suchen (öffnet neuen Tab)",
+            title: "Auf Google suchen",
+        },
+    });
+    googleQueryLink.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="lucide lucide-globe"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>';
+
     const step1 = mkEl(
         doc,
         "section",
         { id: "mw-wizard-step-1", cls: "mw-wizard-panel active", attrs: { "data-step-panel": "1" } },
         [
             mkEl(doc, "div", { cls: "mw-wizard-search-row" }, [
-                searchInput,
+                mkEl(doc, "div", { cls: "mw-wizard-search-input-wrap" }, [
+                    searchInput,
+                    googleQueryLink,
+                ]),
                 mkEl(doc, "button", { id: "mw-wizard-search-btn", cls: "btn btn-primary", type: "button", text: "Suchen" }),
                 mkEl(doc, "button", { id: "mw-wizard-manual-btn", cls: "btn btn-secondary", type: "button", text: "Metadaten manuell eintragen" }),
             ]),
@@ -465,7 +562,19 @@ function buildWizardDom(doc, modalOverlay) {
         mkEl(doc, "div", { cls: "mw-wizard-header" }, [
             mkEl(doc, "div", { cls: "mw-wizard-header-titles" }, [
                 mkEl(doc, "h3", { id: "mw-wizard-title", cls: "mw-wizard-title", text: "Film-Assistent" }),
-                mkEl(doc, "div", { id: "mw-wizard-project-subtitle", cls: "mw-wizard-project-subtitle hidden" }),
+                mkEl(doc, "div", { cls: "mw-wizard-project-subtitle-row" }, [
+                    mkEl(doc, "div", { id: "mw-wizard-project-subtitle", cls: "mw-wizard-project-subtitle hidden" }),
+                    mkEl(doc, "a", {
+                        id: "mw-wizard-google-file-link",
+                        cls: "mw-fsk-lookup-link mw-wizard-google-file-link hidden",
+                        text: "Auf Google suchen ↗",
+                        attrs: {
+                            href: "#",
+                            target: "_blank",
+                            rel: "noopener noreferrer",
+                        },
+                    }),
+                ]),
             ]),
             mkEl(doc, "div", { cls: "mw-wizard-header-actions" }, [
                 mkEl(
@@ -546,6 +655,8 @@ export function createFilmWizard(options = {}) {
     const searchResolveEl = getEl("mw-wizard-search-resolve");
     const durationCheckEl = getEl("mw-wizard-duration-check");
     const projectSubtitleEl = getEl("mw-wizard-project-subtitle");
+    const googleFileLink = getEl("mw-wizard-google-file-link");
+    const googleQueryLink = getEl("mw-wizard-google-query-link");
     const seriesContextEl = getEl("mw-wizard-series-context");
     const queueLabelEl = getEl("mw-wizard-queue-label");
     const queueStatusEl = getEl("mw-wizard-queue-status");
@@ -786,12 +897,57 @@ export function createFilmWizard(options = {}) {
         return `Ordner: ${proj}`;
     }
 
+    function syncGoogleAnchor(anchorEl, query, ariaLabel) {
+        if (!anchorEl) return;
+        const url = buildGoogleSearchUrl(query);
+        if (url) {
+            anchorEl.href = url;
+            anchorEl.target = "_blank";
+            anchorEl.rel = "noopener noreferrer";
+            anchorEl.title = `Auf Google suchen: ${String(query || "").trim()}`;
+            if (typeof anchorEl.setAttribute === "function") {
+                anchorEl.setAttribute("href", url);
+                anchorEl.setAttribute("target", "_blank");
+                anchorEl.setAttribute("rel", "noopener noreferrer");
+                anchorEl.setAttribute("aria-label", ariaLabel);
+            }
+            if (anchorEl.classList) anchorEl.classList.remove("hidden");
+        } else {
+            anchorEl.href = "#";
+            anchorEl.title = "";
+            if (typeof anchorEl.setAttribute === "function") {
+                anchorEl.setAttribute("href", "#");
+            }
+            if (typeof anchorEl.removeAttribute === "function") {
+                anchorEl.removeAttribute("aria-label");
+            }
+            if (anchorEl.classList) anchorEl.classList.add("hidden");
+        }
+    }
+
+    function syncGoogleSearchLinks() {
+        const fileTerm = buildCleanedFilenameSearchTerm(currentProjectName, currentProjectVideoFilenames);
+        syncGoogleAnchor(
+            googleFileLink,
+            fileTerm,
+            fileTerm ? `Dateiname „${fileTerm}“ auf Google suchen (öffnet neuen Tab)` : ""
+        );
+        const rawInput = String(searchInput ? searchInput.value || "" : "").trim();
+        const effectiveQuery = (rawInput && !URL_INPUT_RE.test(rawInput)) ? rawInput : fileTerm;
+        syncGoogleAnchor(
+            googleQueryLink,
+            effectiveQuery,
+            effectiveQuery ? `„${effectiveQuery}“ auf Google suchen (öffnet neuen Tab)` : ""
+        );
+    }
+
     function renderProjectSubtitle() {
         if (projectSubtitleEl) {
             const text = formatProjectSubtitle(currentProjectName, currentProjectIsDir, currentProjectVideoFilenames);
             projectSubtitleEl.textContent = text;
             projectSubtitleEl.classList.toggle("hidden", !text);
         }
+        syncGoogleSearchLinks();
     }
 
     function applySmartConversionResult(hasInefficientVideo, { smartDefault } = {}) {
@@ -900,6 +1056,7 @@ export function createFilmWizard(options = {}) {
         const changed = normalized !== currentMediaType;
         currentMediaType = normalized;
         applyMediaTypeUI();
+        syncGoogleSearchLinks();
         if (!changed) return currentMediaType;
 
         if (queueActive && queueItems[queueIndex]) {
@@ -3639,6 +3796,7 @@ export function createFilmWizard(options = {}) {
         }
         const initialQuery = String(item.query || item.projectName || "").trim();
         if (searchInput) searchInput.value = initialQuery;
+        syncGoogleSearchLinks();
         nfoEditor.setValues(
             { title: initialQuery, year: "", plot: "", fsk: "", genres: [] },
             true,
@@ -3743,6 +3901,7 @@ export function createFilmWizard(options = {}) {
 
         const initialQuery = String(openOptions.query ?? "").trim();
         if (searchInput) searchInput.value = initialQuery;
+        syncGoogleSearchLinks();
         nfoEditor.setValues(
             { title: initialQuery, year: "", plot: "", fsk: "", genres: [] },
             true,
@@ -3782,6 +3941,8 @@ export function createFilmWizard(options = {}) {
             projectSubtitleEl.textContent = "";
             projectSubtitleEl.classList.add("hidden");
         }
+        syncGoogleAnchor(googleFileLink, "", "");
+        syncGoogleAnchor(googleQueryLink, "", "");
         sessionSeq += 1;
         queueActive = false;
         renderQueueHeader();
@@ -4058,9 +4219,16 @@ export function createFilmWizard(options = {}) {
         });
     }
 
+    if (searchInput) {
+        bindSearchInputValueSync(searchInput, syncGoogleSearchLinks);
+    }
     if (searchInput && typeof searchInput.addEventListener === "function") {
         searchInput.addEventListener("input", () => {
+            syncGoogleSearchLinks();
             scheduleLiveSearchFromInput();
+        });
+        searchInput.addEventListener("change", () => {
+            syncGoogleSearchLinks();
         });
         searchInput.addEventListener("paste", (e) => {
             const clipText = e && e.clipboardData && typeof e.clipboardData.getData === "function"
@@ -4073,12 +4241,14 @@ export function createFilmWizard(options = {}) {
                     if (e && typeof e.preventDefault === "function") e.preventDefault();
                     searchInput.value = clipText;
                 }
+                syncGoogleSearchLinks();
                 updateSearchResolveHint("");
                 performSearch(directCandidate);
                 return;
             }
             setTimeoutFn(() => {
                 if (currentStep !== 1 || modalOverlay.classList.contains("hidden")) return;
+                syncGoogleSearchLinks();
                 const latest = String(searchInput.value || "").trim();
                 if (isCompleteHttpUrl(latest)) {
                     clearLiveSearchTimer();

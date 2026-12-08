@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=142">
+    <link rel="stylesheet" href="style.css?v=143">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -2214,7 +2214,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=142"></script>
+    <script type="module" src="app.js?v=143"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -2785,7 +2785,10 @@ group_add:
             <div class="mw-wizard-header">
                 <div class="mw-wizard-header-titles">
                     <h3 id="mw-wizard-title" class="mw-wizard-title">Film-Assistent</h3>
-                    <div id="mw-wizard-project-subtitle" class="mw-wizard-project-subtitle hidden"></div>
+                    <div class="mw-wizard-project-subtitle-row">
+                        <div id="mw-wizard-project-subtitle" class="mw-wizard-project-subtitle hidden"></div>
+                        <a id="mw-wizard-google-file-link" class="mw-fsk-lookup-link mw-wizard-google-file-link hidden" href="#" target="_blank" rel="noopener noreferrer">Auf Google suchen ↗</a>
+                    </div>
                 </div>
                 <div class="mw-wizard-header-actions">
                     <div id="mw-wizard-type-switch" class="mw-wizard-type-switch" role="group" aria-label="Medientyp wählen">
@@ -2834,7 +2837,12 @@ group_add:
             <div class="mw-wizard-body">
                 <section id="mw-wizard-step-1" class="mw-wizard-panel active" data-step-panel="1">
                     <div class="mw-wizard-search-row">
-                        <input type="text" id="mw-wizard-search-input" class="mw-wizard-input" placeholder="Titel oder Direkt-Link (Mediathek, TMDb, OFDb)..." aria-label="Filmtitel oder Suchbegriff" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="mw-wizard-search-hint mw-wizard-search-resolve">
+                        <div class="mw-wizard-search-input-wrap">
+                            <input type="text" id="mw-wizard-search-input" class="mw-wizard-input" placeholder="Titel oder Direkt-Link (Mediathek, TMDb, OFDb)..." aria-label="Filmtitel oder Suchbegriff" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="mw-wizard-search-hint mw-wizard-search-resolve">
+                            <a id="mw-wizard-google-query-link" class="mw-wizard-input-google-link hidden" href="#" target="_blank" rel="noopener noreferrer" aria-label="Auf Google suchen (öffnet neuen Tab)" title="Auf Google suchen">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="lucide lucide-globe"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+                            </a>
+                        </div>
                         <button type="button" id="mw-wizard-search-btn" class="btn btn-primary">Suchen</button>
                         <button type="button" id="mw-wizard-manual-btn" class="btn btn-secondary">Metadaten manuell eintragen</button>
                     </div>
