@@ -4222,6 +4222,7 @@ def fetch_mediathek_episodes(topic):
 
 import contextlib as _contextlib
 import copy as _copy
+import hashlib as _hashlib
 import http.client as _http_client
 import secrets as _secrets
 import shutil as _shutil
@@ -4486,8 +4487,15 @@ def _parse_image_dimensions(raw_bytes):
     return None
 
 
+def _meets_min_artwork_dimensions(width, height):
+    """Orientation-aware minimum size check (>= 320 on long edge and >= 180 on short edge, e.g. 300x450 2:3 or 320x180 16:9)."""
+    if not width or not height or width <= 0 or height <= 0:
+        return False
+    return max(width, height) >= MIN_ARTWORK_WIDTH and min(width, height) >= MIN_ARTWORK_HEIGHT
+
+
 def _validate_image_bytes_for_reencode(raw_bytes, max_bytes=MAX_REMOTE_IMAGE_BYTES):
-    """Verify magic bytes, byte bound, minimum dimensions (>= 320x180), and pixel-flood cap (<= 36 MP)."""
+    """Verify magic bytes, byte bound, orientation-aware minimum dimensions, and pixel-flood cap (<= 36 MP)."""
     if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
         raise ValueError("Leere Bilddaten.")
     if len(raw_bytes) > max_bytes:
@@ -4499,7 +4507,7 @@ def _validate_image_bytes_for_reencode(raw_bytes, max_bytes=MAX_REMOTE_IMAGE_BYT
     if dims is None:
         raise ValueError("Bildabmessungen konnten nicht sicher aus dem Header gelesen werden.")
     width, height = dims
-    if width < MIN_ARTWORK_WIDTH or height < MIN_ARTWORK_HEIGHT:
+    if not _meets_min_artwork_dimensions(width, height):
         raise ValueError(f"Bild zu klein ({width}x{height}, mindestens {MIN_ARTWORK_WIDTH}x{MIN_ARTWORK_HEIGHT}).")
     if (width * height) > MAX_ARTWORK_PIXELS:
         raise ValueError(f"Bild überschreitet die maximale Pixelzahl ({width}x{height} > {MAX_ARTWORK_PIXELS} px).")
@@ -5012,6 +5020,11 @@ def _extract_mediathek_image_urls_from_html(html_text, base_url=""):
         cleaned = _html.unescape(raw_url).replace("\\/", "/").strip().strip("\"'")
         if not cleaned or cleaned.lower().startswith("data:"):
             return
+        if "__size__" in cleaned.lower():
+            if _ARTE_IMG_BASE_RE.match(cleaned):
+                cleaned = re.sub(r"/__SIZE__\b", "/1920x1080", cleaned, flags=re.IGNORECASE)
+            else:
+                return
         if base_url:
             cleaned = urllib.parse.urljoin(base_url, cleaned)
         parsed = urllib.parse.urlparse(cleaned)
@@ -5066,8 +5079,13 @@ def _extract_mediathek_image_urls_from_html(html_text, base_url=""):
         except Exception:
             continue
 
+    primary_arte_bases = {m.group(1).lower() for u in urls for m in (_ARTE_IMG_BASE_RE.match(u),) if m}
     for cdn_m in _INLINE_BROADCASTER_CDN_RE.finditer(html_text):
-        _add(cdn_m.group(0))
+        inline_cand = _html.unescape(cdn_m.group(0)).replace("\\/", "/").strip().strip("\"'")
+        arte_m = _ARTE_IMG_BASE_RE.match(inline_cand)
+        if arte_m and primary_arte_bases and arte_m.group(1).lower() not in primary_arte_bases:
+            continue
+        _add(inline_cand)
     return urls[:24]
 
 
@@ -5090,6 +5108,10 @@ def _upgrade_broadcaster_image_urls(raw_urls):
             seen.add(key)
             groups.append({"hint": hint, "urls": dedup})
 
+    def _usable_fallback(cand_u):
+        low = str(cand_u or "").lower()
+        return bool(low) and "{width}" not in low and "%7bwidth%7d" not in low and "__size__" not in low
+
     for raw in raw_urls or []:
         url = str(raw or "").strip()
         if not url:
@@ -5098,19 +5120,43 @@ def _upgrade_broadcaster_image_urls(raw_urls):
         host = (parsed.hostname or "").lower().rstrip(".")
         if parsed.scheme.lower() != "https" or not _is_hostname_in_domains(host, MEDIATHEK_IMAGE_DOMAINS):
             continue
+        orig_url = url
+
+        if (host == "ardmediathek.de" or host.endswith(".ardmediathek.de")) and parsed.path.rstrip("/") == "/img":
+            inner_vals = urllib.parse.parse_qs(parsed.query).get("url") or []
+            if not inner_vals:
+                continue
+            inner_url = str(inner_vals[0] or "").strip()
+            inner_parsed = urllib.parse.urlparse(inner_url)
+            inner_host = (inner_parsed.hostname or "").lower().rstrip(".")
+            if (
+                inner_parsed.scheme.lower() != "https"
+                or len(inner_url) > MAX_ARTWORK_URL_LENGTH
+                or not _is_hostname_in_domains(inner_host, MEDIATHEK_IMAGE_DOMAINS)
+            ):
+                continue
+            url, parsed, host = inner_url, inner_parsed, inner_host
 
         arte_m = _ARTE_IMG_BASE_RE.match(url)
         if arte_m:
             base = arte_m.group(1)
-            _push("poster", [f"{base}/940x1410"])
-            _push("backdrop", [f"{base}/1920x1080", _rewrite_query_param(url, "type", None), url])
+            _push("poster", [f"{base}/500x750?type=TEXT", f"{base}/300x450?type=TEXT", f"{base}/940x1410"])
+            _push("poster_clean", [f"{base}/500x750", f"{base}/300x450"])
+            clean_orig = _rewrite_query_param(_rewrite_query_param(orig_url, "type", None), "watermark", None)
+            _push("backdrop", [
+                f"{base}/1920x1080",
+                f"{base}/940x530",
+                clean_orig if _usable_fallback(clean_orig) else "",
+                orig_url if _usable_fallback(orig_url) else "",
+            ])
             continue
         if host == "api.ardmediathek.de" and "/image-service/" in parsed.path.lower():
-            u_w = url.replace("{width}", "1920").replace("%7Bwidth%7D", "1920")
+            u_w = re.sub(r"(?:\{width\}|%7bwidth%7d)", "1920", url, flags=re.IGNORECASE)
+            fb_orig = orig_url if (orig_url != url or _usable_fallback(orig_url)) else ""
             if any(tok in u_w.lower() for tok in ("2x3", "portrait", "poster")):
-                _push("poster", [_rewrite_query_param(u_w, "w", "1200"), u_w, url])
+                _push("poster", [_rewrite_query_param(u_w, "w", "1200"), u_w, fb_orig])
             else:
-                _push("backdrop", [_rewrite_query_param(u_w, "w", "1920"), u_w, url])
+                _push("backdrop", [_rewrite_query_param(u_w, "w", "1920"), u_w, fb_orig])
             continue
         if any(host == d or host.endswith("." + d) for d in ("zdf.de", "3sat.de")) and "/assets/" in parsed.path.lower() and _ZDF_DIM_SUFFIX_RE.search(parsed.path):
             _push("backdrop", [
@@ -5284,48 +5330,85 @@ def resolve_doku_artwork_candidates(movie_id="", project="", provider="", query=
             with (_doku_cache_key_lock(base_key) if cache_enabled else _contextlib.nullcontext()):
                 base_bundle = _doku_cache_get(base_key) if cache_enabled else None
                 if base_bundle is None:
-                    bc_posters, bc_backdrops, local_posters, local_backdrops = [], [], [], []
+                    bc_poster_primary, bc_poster_clean, bc_backdrops, local_posters, local_backdrops = [], [], [], [], []
                     channel = ""
                     probe = None
 
-                    def _stage_classified(jpg_path, poster_bucket, backdrop_bucket):
+                    def _stage_classified(jpg_path, poster_bucket, backdrop_bucket, expected_kind=None, seen_hashes=None):
                         dims = _read_image_file_dimensions(jpg_path)
-                        if dims is None or dims[0] < MIN_ARTWORK_WIDTH or dims[1] < MIN_ARTWORK_HEIGHT:
+                        if dims is None or not _meets_min_artwork_dimensions(dims[0], dims[1]):
                             return False
                         kind = _classify_artwork_dimensions(dims[0], dims[1])
-                        if kind is None:
+                        if kind is None or (expected_kind is not None and kind != expected_kind):
                             return False
+                        target_bucket = poster_bucket if kind == "poster_2x3" else backdrop_bucket
+                        if target_bucket is None or len(target_bucket) >= 1:
+                            return False
+                        if seen_hashes is not None:
+                            try:
+                                with open(jpg_path, "rb") as jfh:
+                                    jpg_sha = _hashlib.sha256(jfh.read()).hexdigest()
+                            except OSError:
+                                return False
+                            if jpg_sha in seen_hashes:
+                                return False
+                            seen_hashes.add(jpg_sha)
                         staged = stage_artwork_file(jpg_path, ext=".jpg", width=dims[0], height=dims[1])
-                        if kind == "poster_2x3" and not poster_bucket:
-                            poster_bucket.append(staged)
-                        elif kind == "backdrop_16x9" and not backdrop_bucket:
-                            backdrop_bucket.append(staged)
+                        target_bucket.append(staged)
                         return True
 
                     with _tempfile.TemporaryDirectory(prefix="mw_art_base_") as base_work_dir:
                         # Step A: Broadcaster images (IP-pinned HTTPS + mandatory ffmpeg re-encode)
                         if mid.startswith(("mediathek_item:api:", "mediathek_item:url:")):
                             raw_img_urls, channel = _resolve_mediathek_artwork_source_urls(mid)
+                            up_groups = _upgrade_broadcaster_image_urls(raw_img_urls)
+                            wants_clean_poster = any(g["hint"] == "poster_clean" for g in up_groups)
+                            clean_poster_attempted = False
+                            seen_bc_raw_hashes, seen_bc_jpg_hashes = set(), set()
                             attempted_groups = 0
-                            for g_idx, group in enumerate(_upgrade_broadcaster_image_urls(raw_img_urls)):
-                                if bc_posters and bc_backdrops:
+                            for g_idx, group in enumerate(up_groups):
+                                hint = group["hint"]
+                                has_any_poster = bool(bc_poster_primary) or (wants_clean_poster and clean_poster_attempted and bool(bc_poster_clean))
+                                posters_done = has_any_poster and (not wants_clean_poster or bool(bc_poster_clean) or clean_poster_attempted)
+                                if posters_done and bc_backdrops:
                                     break
-                                if (group["hint"] == "poster" and bc_posters) or (group["hint"] == "backdrop" and bc_backdrops):
+                                if hint == "poster" and bc_poster_primary:
+                                    continue
+                                if hint == "poster_clean" and (bc_poster_clean or clean_poster_attempted):
+                                    continue
+                                if hint == "backdrop" and bc_backdrops:
                                     continue
                                 if attempted_groups >= 6:
                                     break
                                 attempted_groups += 1
+                                if hint == "poster_clean":
+                                    clean_poster_attempted = True
+                                exp_kind = "poster_2x3" if hint in ("poster", "poster_clean") else ("backdrop_16x9" if hint == "backdrop" else None)
+                                p_bucket = bc_poster_clean if hint == "poster_clean" else bc_poster_primary
+                                b_bucket = None if exp_kind == "poster_2x3" else bc_backdrops
                                 for u_idx, cand_url in enumerate(group["urls"]):
                                     try:
                                         raw_bytes, ext, _, _ = _fetch_mediathek_image_bytes_safe(cand_url)
+                                        raw_sha = _hashlib.sha256(raw_bytes).hexdigest()
+                                        if hint == "poster_clean" and raw_sha in seen_bc_raw_hashes:
+                                            break
                                         in_f = os.path.join(base_work_dir, f"bc_{g_idx}_{u_idx}{ext}")
                                         out_f = os.path.join(base_work_dir, f"bc_{g_idx}_{u_idx}_out.jpg")
                                         with open(in_f, "wb") as fh:
                                             fh.write(raw_bytes)
-                                        if _media.reencode_artwork_to_jpeg(in_f, out_f) and _stage_classified(out_f, bc_posters, bc_backdrops):
+                                        if _media.reencode_artwork_to_jpeg(in_f, out_f) and _stage_classified(
+                                            out_f, p_bucket, b_bucket, expected_kind=exp_kind, seen_hashes=seen_bc_jpg_hashes
+                                        ):
+                                            seen_bc_raw_hashes.add(raw_sha)
                                             break
                                     except Exception as exc:
                                         log_message(f"ℹ️ [Doku-Artwork] Senderbild übersprungen ({cand_url}): {exc}")
+
+                        bc_posters = [
+                            (bp, "Sender · 2:3") for bp in bc_poster_primary
+                        ] + [
+                            (bp, "Sender · 2:3 (ohne Text)" if bc_poster_primary else "Sender · 2:3") for bp in bc_poster_clean
+                        ]
 
                         # Step B: Local sidecars, stream probe & embedded attached_pic (offset-independent)
                         if project_info:
@@ -5356,8 +5439,8 @@ def resolve_doku_artwork_candidates(movie_id="", project="", provider="", query=
                                 base_posters.append(cand)
                                 base_staged_ids.append(cand["staged_id"])
 
-                        for bp in bc_posters:
-                            _add_base_p(_make_staged_artwork_candidate(bp["id"], "broadcaster_poster_2x3", "Sender · 2:3", bp["width"], bp["height"]))
+                        for bp, bp_badge in bc_posters:
+                            _add_base_p(_make_staged_artwork_candidate(bp["id"], "broadcaster_poster_2x3", bp_badge, bp["width"], bp["height"]))
                         for lp in local_posters:
                             _add_base_p(_make_staged_artwork_candidate(lp["id"], "local_cover_2x3", "Datei-Cover · 2:3", lp["width"], lp["height"]))
                         for idx, (orig, src_st) in enumerate([("broadcaster", b) for b in bc_backdrops] + [("cover", l) for l in local_backdrops]):

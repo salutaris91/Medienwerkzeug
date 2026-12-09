@@ -919,6 +919,123 @@ class TestRoadmap108E1Artwork(unittest.TestCase):
         self.assertTrue(len(r0_scenes) >= 4 and len(r1_scenes) >= 4)
         self.assertTrue(set(r0_scenes).isdisjoint(set(r1_scenes)))
 
+    def test_108b_arte_500x750_dual_posters_carousel_filter_300x450_min_dims_and_ard_img_proxy_unwrap(self):
+        # 1) Orientation-aware minimum dimensions: 300x450 (2:3 portrait) passes, 299x179 / 200x300 fail
+        ext_p, wp, hp = mw_metadata._validate_image_bytes_for_reencode(_make_webp("VP8X", 300, 450))
+        self.assertEqual((ext_p, wp, hp, mw_metadata._classify_artwork_dimensions(wp, hp)), (".webp", 300, 450, "poster_2x3"))
+        for too_small in (_make_jpeg(170, 450), _make_jpeg(200, 310)):
+            with self.assertRaises(ValueError):
+                mw_metadata._validate_image_bytes_for_reencode(too_small)
+
+        # 2) ARTE HTML with primary program UUID + related-videos carousel UUIDs + __SIZE__ template
+        arte_html = (
+            '<html><head>'
+            '<meta property="og:image" content="https://api-cdn.arte.tv/img/v2/image/hvmhS8tQVMk2gBzdrAQxn9/1920x1080?type=TEXT&amp;watermark=true">'
+            '<meta name="twitter:image" content="https://api-cdn.arte.tv/img/v2/image/hvmhS8tQVMk2gBzdrAQxn9/940x940?type=TEXT&amp;watermark=true">'
+            '</head><body>'
+            '<script>{"mainImage":{"url":"https://api-cdn.arte.tv/img/v2/image/hvmhS8tQVMk2gBzdrAQxn9/__SIZE__"}}</script>'
+            '<img src="https://api-cdn.arte.tv/img/v2/image/FbyWHvDm4GUA7qaRnUA3LJ/620x350?type=TEXT">'
+            '<img src="https://api-cdn.arte.tv/img/v2/image/eCT2YC3wXejH3yvv5QvKUC/480x270?type=TEXT">'
+            '</body></html>'
+        )
+        extracted_arte = mw_metadata._extract_mediathek_image_urls_from_html(
+            arte_html, "https://www.arte.tv/de/videos/078125-000-A/die-rueckkehr-der-biber/"
+        )
+        self.assertTrue(all("hvmhS8tQVMk2gBzdrAQxn9" in u for u in extracted_arte))
+        self.assertTrue(all("__SIZE__" not in u for u in extracted_arte))
+
+        # 3) ARD /img?imwidth=1280&url=<encoded api.ardmediathek.de> proxy unwrap -> w=1920 Full-HD
+        ard_proxy = (
+            "https://www.ardmediathek.de/img?imwidth=1280&url="
+            "https%3A%2F%2Fapi.ardmediathek.de%2Fimage-service%2Fimages%2Furn%3Aard%3Aimage%3A22ae071d952ae05f"
+            "%3Fw%3D%7Bwidth%7D%26ch%3Da85049815e338e42"
+        )
+        ard_evil_proxy = "https://www.ardmediathek.de/img?imwidth=1280&url=https%3A%2F%2Fevil.cloudfront.net%2Fx.jpg"
+        ard_groups = mw_metadata._upgrade_broadcaster_image_urls([ard_proxy, ard_evil_proxy])
+        self.assertEqual(ard_groups[0]["hint"], "backdrop")
+        self.assertEqual(
+            ard_groups[0]["urls"][0],
+            "https://api.ardmediathek.de/image-service/images/urn:ard:image:22ae071d952ae05f?ch=a85049815e338e42&w=1920",
+        )
+        self.assertIn(ard_proxy, ard_groups[0]["urls"])
+        self.assertTrue(all("evil.cloudfront.net" not in u for g in ard_groups for u in g["urls"]))
+
+        # 4) End-to-end ARTE Option A: both official 500x750 posters (with title + clean without text) when distinct,
+        #    while 940x1410 is not required; plus automatic deduplication when ?type=TEXT and clean bytes are identical!
+        inbox = os.path.join(self.tmp.name, "inbox_biber")
+        proj = os.path.join(inbox, "ARTE_Biber")
+        os.makedirs(proj)
+        _write_bytes(os.path.join(proj, "biber.mp4"), b"M" * 4096)
+        utils._MOCK_SETTINGS = {"inbox_dir": inbox, "outbox_dir": "", "nas_root": ""}
+        biber_id = mw_metadata._encode_mediathek_url_id("https://www.arte.tv/de/videos/078125-000-A/die-rueckkehr-der-biber/")
+
+        poster_text_webp = _make_webp("VP8X", 500, 750) + b"TITLE_OVERLAY"
+        poster_clean_webp = _make_webp("VP8X", 500, 750) + b"CLEAN_PORTRAIT"
+        backdrop_clean_webp = _make_webp("VP8X", 1920, 1080) + b"CLEAN_16X9"
+        requested_urls = []
+
+        def _arte_live_like_fetch(url, **kw):
+            requested_urls.append(url)
+            if "940x1410" in url:
+                raise urllib.error.HTTPError(url, 400, "Bad Request", {}, None)
+            if url.endswith("/500x750?type=TEXT"):
+                return (poster_text_webp, ".webp", 500, 750)
+            if url.endswith("/500x750"):
+                return (poster_clean_webp, ".webp", 500, 750)
+            if url.endswith("/1920x1080"):
+                return (backdrop_clean_webp, ".webp", 1920, 1080)
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        def _fake_proc_biber(cmd, **kw):
+            if cmd[0] == "ffprobe":
+                p = {"format": {"duration": "2580.0"}, "streams": [{"index": 0, "codec_type": "video", "width": 1280, "height": 720, "disposition": {"attached_pic": 0}}]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(p).encode(), b"")
+            in_arg = cmd[cmd.index("-i") + 1] if "-i" in cmd else ""
+            out = cmd[-1]
+            if "-filter_complex" in cmd or ("-vf" in cmd and "1000:1500" in cmd[cmd.index("-vf") + 1]):
+                blob = _make_jpeg(1000, 1500, pad=1024)
+            elif os.path.exists(in_arg):
+                raw_in = open(in_arg, "rb").read()
+                if b"TITLE_OVERLAY" in raw_in:
+                    blob = _make_jpeg(500, 750, pad=500)
+                elif b"CLEAN_PORTRAIT" in raw_in:
+                    blob = _make_jpeg(500, 750, pad=700)
+                else:
+                    blob = _make_jpeg(1920, 1080, pad=1200)
+            else:
+                blob = _make_jpeg(1280, 720, pad=20 * 1024)
+            _write_bytes(out, blob)
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with patch.object(mw_metadata, "_fetch_mediathek_artwork_page_safe", return_value=arte_html), \
+             patch.object(mw_metadata, "_fetch_mediathek_image_bytes_safe", side_effect=_arte_live_like_fetch), \
+             patch.object(media.subprocess, "run", side_effect=_fake_proc_biber):
+            res_biber = mw_metadata.resolve_doku_artwork_candidates(movie_id=biber_id, project="ARTE_Biber", provider="mediathek")
+
+        self.assertEqual(
+            [p["badge"] for p in res_biber["posters"][:4]],
+            ["Sender · 2:3", "Sender · 2:3 (ohne Text)", "Poster-Karte · Sender", "Ausschnitt · Sender"],
+        )
+        self.assertEqual([p["source"] for p in res_biber["posters"][:2]], ["broadcaster_poster_2x3", "broadcaster_poster_2x3"])
+        self.assertNotEqual(res_biber["posters"][0]["staged_id"], res_biber["posters"][1]["staged_id"])
+        self.assertEqual(res_biber["backdrops"][0]["badge"], "Sender · 1920×1080")
+        self.assertTrue(all("FbyWHvDm4GUA7qaRnUA3LJ" not in u and "eCT2YC3wXejH3yvv5QvKUC" not in u for u in requested_urls))
+
+        # 5) Deduplication when ARTE returns byte-identical image for ?type=TEXT and clean 500x750
+        self._reset_stores()
+        with patch.object(mw_metadata, "_fetch_mediathek_artwork_page_safe", return_value=arte_html), \
+             patch.object(
+                 mw_metadata,
+                 "_fetch_mediathek_image_bytes_safe",
+                 side_effect=lambda u, **kw: (poster_clean_webp, ".webp", 500, 750) if "500x750" in u else (backdrop_clean_webp, ".webp", 1920, 1080),
+             ), \
+             patch.object(media.subprocess, "run", side_effect=_fake_proc_biber):
+            res_dedup = mw_metadata.resolve_doku_artwork_candidates(movie_id=biber_id, project="ARTE_Biber", provider="mediathek")
+        self.assertEqual(
+            [p["badge"] for p in res_dedup["posters"][:3]],
+            ["Sender · 2:3", "Poster-Karte · Sender", "Ausschnitt · Sender"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
