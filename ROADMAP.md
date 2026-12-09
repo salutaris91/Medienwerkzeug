@@ -2674,7 +2674,7 @@ Mittel (Backend-Projektgruppierung & Sync-Abgleich + Startseiten-Hinweis + Umbau
 
 ## 108. Schritt-3-Artwork-Fallback: Lokale `ffmpeg`-Standbilder & Mediathek-Vorschaubild
 
-- [x] **Status:** erledigt (2026-12-09 — **E1 Backend**: Ephemeral-Staging-Store `mode: "staged"` unter `/tmp/mw_artwork_stage/` mit `GET /api/artwork/staged/<id>`, IP-gepinnter HTTPS-Sender-Bildabruf (`MEDIATHEK_IMAGE_DOMAINS`) inkl. CDN-Upgrader (`ARTE`/`ARD`/`ZDF`/`SRF`), lokale Datei-Cover & `attached_pic`-Extraktion, NAS-schonende `ffmpeg`-Keyframe-Szenen (`BoundedSemaphore(2)`, Schwarzbild-Ausweich-Seek, `setsar=1`/`yadif`) sowie Dual-Poster-Grid (`Poster-Karte` `y=404` + randloser `2:3`-Vollbild-Ausschnitt) über `GET|POST /api/artwork/candidates` (`source_mode=doku`) und `apply_movie_artwork_overrides`; **E2 Frontend**: `mode: "staged"`-Integration inkl. gemischtem Multi-Backdrop-Payload in `gui/static/js/film_wizard.js`, automatische 2-Bilder-Hintergrund-Vorauswahl (`✓ 1` + `✓ 2`), kuratierte Quellen-Badges, 1-Klick-Buttons `↻ Andere Szenen` (`scene_offset 0..4`) & `↺ Sender & Video`, `AbortController`, kontextsensitive TMDb-Attribution, 1:1-DOM-Parität `index.html` ↔ `buildWizardDom()`, CLS-freier 2-px-Auswahlring & 5-Theme-WCAG-AA-Kontrast-Fix in `gui/static/style.css`, synchrones Cache-Busting `?v=144` sowie `tests/frontend/roadmap_108_doku_artwork.test.js`; Folge-Kette KI & `clearlogo.png` in `#110`)
+- [x] **Status:** erledigt (2026-12-09 — **E1 Backend**: Ephemeral-Staging-Store `mode: "staged"` unter `/tmp/mw_artwork_stage/` mit `GET /api/artwork/staged/<id>`, IP-gepinnter HTTPS-Sender-Bildabruf (`MEDIATHEK_IMAGE_DOMAINS`) inkl. CDN-Upgrader (`ARTE`/`ARD`/`ZDF`/`SRF`), lokale Datei-Cover & `attached_pic`-Extraktion, NAS-schonende `ffmpeg`-Keyframe-Szenen (`BoundedSemaphore(2)`, Schwarzbild-Ausweich-Seek, `setsar=1`/`yadif`) sowie Dual-Poster-Grid (`Poster-Karte` `y=404` + randloser `2:3`-Vollbild-Ausschnitt) über `GET|POST /api/artwork/candidates` (`source_mode=doku`) und `apply_movie_artwork_overrides`; **E2 Frontend**: `mode: "staged"`-Integration inkl. gemischtem Multi-Backdrop-Payload in `gui/static/js/film_wizard.js`, automatische 2-Bilder-Hintergrund-Vorauswahl (`✓ 1` + `✓ 2`), kuratierte Quellen-Badges, 1-Klick-Buttons `↻ Andere Szenen` (`scene_offset 0..4`) & `↺ Sender & Video`, `AbortController`, kontextsensitive TMDb-Attribution, 1:1-DOM-Parität `index.html` ↔ `buildWizardDom()`, CLS-freier 2-px-Auswahlring & 5-Theme-WCAG-AA-Kontrast-Fix in `gui/static/style.css`, synchrones Cache-Busting `?v=144` sowie `tests/frontend/roadmap_108_doku_artwork.test.js`; **#108b Live-Handtest-Nachzug**: beide offiziellen ARTE-`2:3`-Hochkantposter `500×750?type=TEXT` + `500×750` mit Hash-Deduplizierung, ARTE-Empfehlungskarussell-Filter, ARD-`/img?url=`-Full-HD-Proxy-Entpacker & orientierungsbewusste Mindestmaße `320×180`; Folge-Kette KI & `clearlogo.png` in `#110`)
 
 **Einordnung / Priorität:** Mittel — wertet den Doku-Assistenten für öffentlich-rechtliche Mediathek-Sendungen und Nischen-Dokus ohne TMDb-Eintrag in Schritt 3 gezielt auf.
 
@@ -2725,3 +2725,20 @@ Mit `#108` stehen für Medien ohne TMDb-Eintrag Senderbilder, eingebettete Datei
 
 ### Aufwand (grob)
 Mittel (KI-Provider-Adapter + `clearlogo.png`-Erzeugung + Schritt-3-UI-Anbindung an `mode: "staged"` + Upload-Dimensions-Nachzug & Tests).
+
+---
+
+## 111. Serien-Suche bei Zielkategorie `Doku-Serien`: `type=tv` statt Einzeldoku-Suche (`type=doku`)
+
+- [ ] **Status:** Offen (Nebenbefund aus dem Live-Handtest `alpha-Centauri` am 2026-12-09)
+
+**Einordnung / Priorität:** Mittel — verhindert leere oder falsche Einzel-Film-Treffer im Serien-Assistenten, wenn vor der Suche bereits `Doku-Serien` als Ziel gewählt wurde oder ein Projekt als Doku vorerkannt ist.
+
+**Problem:**
+In `gui/static/app.js` (`searchSeries()`) schaltet `const searchType = isDokuMode ? "doku" : "tv"` bei ausgewähltem Zielordner `Doku-Serien` (`ID 4`) oder `currentProjectIsDoku === true` auf `/api/search?type=doku` um. Seit `ROADMAP #93` durchsucht `type=doku` in `gui/api/search_api.py` jedoch ausschließlich Einzeldoku-/Film-Quellen (`search_tmdb_movie`, `search_ofdb`, `search_mediathek_items`) statt der Serien-Datenbanken (`search_all_db`: TheTVDB, TMDb TV, TVmaze, `fernsehserien.de`, Mediathek-Serie).
+
+**Ziel:**
+Im Serien-Assistenten (`searchSeries()`) durchgängig Serien-Quellen (`type=tv`) abfragen — unabhängig davon, ob als Zielordner `Serien` oder `Doku-Serien` eingestellt ist — und den Umschaltpfad auf den geführten `Doku-Assistenten` bei echten Einzeldokus sauber getrennt halten.
+
+### Aufwand (grob)
+Klein (Frontend `gui/static/app.js` + Regressionstest).
