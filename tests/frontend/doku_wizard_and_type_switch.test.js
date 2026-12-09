@@ -819,16 +819,18 @@ test('E3-AK3: 5-theme WCAG AA contrasts for Google lookup controls, intact subti
     assert.match(subBlock, /var\(--text-muted\)/);
     assert.doesNotMatch(subBlock, /#[0-9a-fA-F]{3,8}/);
 
-    // Sync cache-busting v=143
-    assert.match(indexHtml, /href="style\.css\?v=143"/);
-    assert.match(indexHtml, /src="app\.js\?v=143"/);
+    // Sync cache-busting (>= v143)
+    const styleVer = indexHtml.match(/href="style\.css\?v=(\d+)"/);
+    const appVer = indexHtml.match(/src="app\.js\?v=(\d+)"/);
+    assert.ok(styleVer && Number(styleVer[1]) >= 143, 'style.css cache-buster must be >= 143');
+    assert.ok(appVer && appVer[1] === styleVer[1], 'app.js cache-buster must match style.css');
     assert.match(indexHtml, /href="utilities\.css\?v=1"/);
     const appImports = [...appJs.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
     assert.equal(appImports.length, 12);
-    assert.ok(appImports.every((v) => v === '143'));
+    assert.ok(appImports.every((v) => v === appVer[1]));
     const wizImports = [...wizJs.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
     assert.equal(wizImports.length, 3);
-    assert.ok(wizImports.every((v) => v === '143'));
+    assert.ok(wizImports.every((v) => v === appVer[1]));
 
     // 5-theme WCAG AA contrast check for new E3 controls
     const parseVars = (sel) => {

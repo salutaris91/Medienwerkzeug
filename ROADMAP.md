@@ -2674,7 +2674,7 @@ Mittel (Backend-Projektgruppierung & Sync-Abgleich + Startseiten-Hinweis + Umbau
 
 ## 108. Schritt-3-Artwork-Fallback: Lokale `ffmpeg`-Standbilder & Mediathek-Vorschaubild
 
-- [ ] **Status:** Offen (ausgegliedert aus `ROADMAP #93` Stufe 1 als Folge-Kette 2, FP2-Entscheidung Alex vom 2026-12-08)
+- [x] **Status:** erledigt (2026-12-09 — **E1 Backend**: Ephemeral-Staging-Store `mode: "staged"` unter `/tmp/mw_artwork_stage/` mit `GET /api/artwork/staged/<id>`, IP-gepinnter HTTPS-Sender-Bildabruf (`MEDIATHEK_IMAGE_DOMAINS`) inkl. CDN-Upgrader (`ARTE`/`ARD`/`ZDF`/`SRF`), lokale Datei-Cover & `attached_pic`-Extraktion, NAS-schonende `ffmpeg`-Keyframe-Szenen (`BoundedSemaphore(2)`, Schwarzbild-Ausweich-Seek, `setsar=1`/`yadif`) sowie Dual-Poster-Grid (`Poster-Karte` `y=404` + randloser `2:3`-Vollbild-Ausschnitt) über `GET|POST /api/artwork/candidates` (`source_mode=doku`) und `apply_movie_artwork_overrides`; **E2 Frontend**: `mode: "staged"`-Integration inkl. gemischtem Multi-Backdrop-Payload in `gui/static/js/film_wizard.js`, automatische 2-Bilder-Hintergrund-Vorauswahl (`✓ 1` + `✓ 2`), kuratierte Quellen-Badges, 1-Klick-Buttons `↻ Andere Szenen` (`scene_offset 0..4`) & `↺ Sender & Video`, `AbortController`, kontextsensitive TMDb-Attribution, 1:1-DOM-Parität `index.html` ↔ `buildWizardDom()`, CLS-freier 2-px-Auswahlring & 5-Theme-WCAG-AA-Kontrast-Fix in `gui/static/style.css`, synchrones Cache-Busting `?v=144` sowie `tests/frontend/roadmap_108_doku_artwork.test.js`; Folge-Kette KI & `clearlogo.png` in `#110`)
 
 **Einordnung / Priorität:** Mittel — wertet den Doku-Assistenten für öffentlich-rechtliche Mediathek-Sendungen und Nischen-Dokus ohne TMDb-Eintrag in Schritt 3 gezielt auf.
 
@@ -2705,3 +2705,23 @@ Depublizierte öffentlich-rechtliche Dokumentationen, ältere Fernsehfilme und N
 
 ### Aufwand (grob)
 Mittel (Provider-Anbindung inkl. Retry-/Timeout-Härtung, Mapping auf das bestehende Vergleichs-Schema und Frontend-Quellen-Badges).
+
+---
+
+## 110. Schritt-3-KI-Artwork-Knopf & Logo-Generator (`clearlogo.png`) für Medien ohne TMDb
+
+- [ ] **Status:** Offen (direkte Folge-Kette zu `ROADMAP #108` gemäß Alex' Entscheidung vom 2026-12-08/09; Querverweis zu `#3`)
+
+**Einordnung / Priorität:** Mittel — baut direkt auf dem Ephemeral-Staging-Store (`mode: "staged"`) aus `#108` auf, um Dokus, TV-Mitschnitte und Privatmedien ohne TMDb-Eintrag in Schritt 3 bei Bedarf per 1-Klick mit generiertem Poster, Hintergrundbild und transparentem Logo auszustatten.
+
+**Problem:**
+Mit `#108` stehen für Medien ohne TMDb-Eintrag Senderbilder, eingebettete Datei-Cover, veredelte `2:3`-Poster-Karten und schnelle `ffmpeg`-Video-Szenen sofort ohne zusätzliche Abhängigkeiten bereit. Für Produktionen ohne brauchbares Sender-/Cover-Motiv fehlt jedoch noch ein optionaler KI-Artwork-Knopf (Poster `2:3` / Hintergrundbild `16:9`), und ein transparentes Titel-Logo (`clearlogo.png`) lässt sich aus Videostandbildern allein nicht sauber gewinnen.
+
+**Ziel & Umfang:**
+1. **Optionaler 1-Klick-KI-Artwork-Knopf in Schritt 3:** On-Demand-Erzeugung von `2:3`-Poster und `16:9`-Hintergrundbild (z. B. über konfigurierte KI-Bild-APIs wie Gemini / OpenRouter, vgl. `#3`) mit Ablage über den bestehenden Ephemeral-Staging-Store (`mode: "staged"` aus `#108`) statt Multi-MB-Base64-Transport.
+2. **Logo-Generator (`clearlogo.png`):** Typografisch scharfer Titelzug bzw. KI-gestützte Generierung eines transparenten `clearlogo.png` für Plex/Jellyfin/Emby direkt im Logo-Reiter von Schritt 3.
+3. **Sicherheits-Nachzug aus `[advocatus]` `#108`:**
+   - [ ] Dimensions-Obergrenze (<= 36 MP) & Test-Fixture-Migration für manuelle Base64-Uploads in decode_and_validate_uploaded_image (mode: "upload")
+
+### Aufwand (grob)
+Mittel (KI-Provider-Adapter + `clearlogo.png`-Erzeugung + Schritt-3-UI-Anbindung an `mode: "staged"` + Upload-Dimensions-Nachzug & Tests).

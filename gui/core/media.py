@@ -1,8 +1,10 @@
 import os
 import re
 import json
+import stat
 import subprocess
 import tempfile
+import threading
 import uuid
 from . import utils
 
@@ -710,3 +712,353 @@ def execute_video_conversion(
         if os.path.exists(temp_output):
             os.remove(temp_output)
         return False, None
+
+
+# --- Doku/Lokal-Artwork: Pfad-Confinement, Datei-Cover, Keyframe-Szenen & Dual-Poster (ROADMAP #108) ---
+
+_FFMPEG_ARTWORK_SEMAPHORE = threading.BoundedSemaphore(2)
+ARTWORK_FFMPEG_TIMEOUT = 8
+MAX_LOCAL_SIDECAR_BYTES = 15 * 1024 * 1024  # 15 MiB
+_ARTWORK_INCOMPLETE_SUFFIXES = (".part", ".tmp", ".crdownload")
+_ARTWORK_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+_ARTWORK_SIDECAR_STEMS = ("poster", "folder", "cover", "thumb", "fanart")
+
+REENCODE_ARTWORK_VF = "scale='min(2400,iw)':-2,setsar=1"
+SCENE_EXTRACT_VF = "yadif=0:-1:1,scale='min(1920,trunc(iw*sar/2)*2)':'trunc(ow/(iw*sar/ih)/2)*2',setsar=1"
+SCENE_EXTRACT_HDR_VF = (
+    "yadif=0:-1:1,colorspace=all=bt709:iall=bt2020:fast=1,"
+    "scale='min(1920,trunc(iw*sar/2)*2)':'trunc(ow/(iw*sar/ih)/2)*2',setsar=1"
+)
+POSTER_CARD_FILTER_COMPLEX = (
+    "[0:v]scale=1000:1500:force_original_aspect_ratio=increase,crop=1000:1500,setsar=1,"
+    "gblur=sigma=48,eq=brightness=-0.14:contrast=0.92:saturation=0.82,"
+    "drawbox=x=0:y=394:w=1000:h=582:color=black@0.32:t=fill[bg];"
+    "[0:v]scale=1000:562:flags=lanczos,setsar=1[fg];"
+    "[bg][fg]overlay=0:404,"
+    "drawbox=x=0:y=403:w=1000:h=1:color=white@0.12:t=fill,"
+    "drawbox=x=0:y=966:w=1000:h=1:color=white@0.12:t=fill,"
+    "format=yuvj420p"
+)
+POSTER_CROP_VF = "scale=1000:1500:force_original_aspect_ratio=increase,crop=1000:1500,setsar=1,format=yuvj420p"
+
+
+def _run_artwork_subprocess(cmd, timeout=ARTWORK_FFMPEG_TIMEOUT):
+    """Run ffprobe/ffmpeg under BoundedSemaphore(2) with shell=False and DEVNULL stdin."""
+    from .helpers import log_message
+
+    with _FFMPEG_ARTWORK_SEMAPHORE:
+        try:
+            return subprocess.run(
+                cmd, shell=False, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+            )
+        except FileNotFoundError:
+            log_message(f"ℹ️ [Artwork] '{cmd[0] if cmd else 'ffmpeg'}' nicht verfügbar — lokale Verarbeitung übersprungen.")
+            return None
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            log_message(f"⚠️ [Artwork] Prozessfehler bei {cmd[0] if cmd else 'ffmpeg'}: {exc}")
+            return None
+
+
+def _run_ffmpeg_to_file(cmd, output_path, timeout=ARTWORK_FFMPEG_TIMEOUT):
+    proc = _run_artwork_subprocess(cmd, timeout=timeout)
+    return bool(proc is not None and proc.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0)
+
+
+def _is_safe_artwork_regular_file(path, root_real, is_path_allowed_fn, max_bytes=None):
+    """Verify realpath confinement inside root_real, allowed root, regular non-empty file, and non-temp suffix."""
+    base_lower = os.path.basename(path or "").lower()
+    if not base_lower or base_lower.startswith(".") or base_lower.endswith(_ARTWORK_INCOMPLETE_SUFFIXES):
+        return None
+    try:
+        real_p = os.path.realpath(path)
+        if not os.path.isabs(real_p) or os.path.commonpath([root_real, real_p]) != root_real:
+            return None
+        if not is_path_allowed_fn(real_p):
+            return None
+        st = os.stat(real_p)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            return None
+        if max_bytes is not None and st.st_size > max_bytes:
+            return None
+        return real_p, st
+    except (OSError, ValueError):
+        return None
+
+
+def resolve_inbox_project_media(inbox_dir, project_name):
+    """Safely resolve a local inbox project to its primary video and confined sidecar images."""
+    from .helpers import GROUP_VIDEO_EXTENSIONS, find_sample_video_files, is_path_allowed
+
+    proj_str = str(project_name or "").strip()
+    if not inbox_dir or not proj_str or "\x00" in proj_str or proj_str.startswith(("/", "\\")):
+        return None
+    if any(part in ("", ".", "..") for part in proj_str.replace("\\", "/").split("/")):
+        return None
+
+    try:
+        real_inbox = os.path.realpath(os.path.abspath(inbox_dir))
+        if not os.path.isdir(real_inbox) or not is_path_allowed(real_inbox):
+            return None
+        candidate = os.path.join(real_inbox, proj_str)
+        real_target = os.path.realpath(candidate)
+        if os.path.commonpath([real_inbox, real_target]) != real_inbox or real_target == real_inbox or not is_path_allowed(real_target):
+            return None
+    except (OSError, ValueError):
+        return None
+
+    primary_video, primary_mtime_ns, sidecar_files, is_single_file = None, 0, [], False
+    if os.path.isfile(real_target):
+        checked = _is_safe_artwork_regular_file(candidate, real_inbox, is_path_allowed)
+        if not checked or os.path.splitext(checked[0])[1].lower() not in GROUP_VIDEO_EXTENSIONS:
+            return None
+        rel_from_inbox = os.path.relpath(checked[0], real_inbox).replace("\\", "/")
+        if find_sample_video_files([(rel_from_inbox, checked[1].st_size)], relative_to_project=True):
+            return None
+        primary_video, st = checked
+        primary_mtime_ns, is_single_file = st.st_mtime_ns, True
+        vdir, vstem = os.path.dirname(primary_video), os.path.splitext(os.path.basename(primary_video))[0].lower()
+        try:
+            for entry in sorted(os.listdir(vdir)):
+                stem, ext = os.path.splitext(entry)
+                if ext.lower() in _ARTWORK_IMAGE_EXTENSIONS and stem.lower() == vstem:
+                    sc = _is_safe_artwork_regular_file(os.path.join(vdir, entry), real_inbox, is_path_allowed, MAX_LOCAL_SIDECAR_BYTES)
+                    if sc:
+                        sidecar_files.append(sc[0])
+        except OSError:
+            pass
+    elif os.path.isdir(real_target):
+        candidates, rel_to_info = [], {}
+        for walk_root, dirs, files in os.walk(real_target, followlinks=False):
+            dirs[:] = [d for d in sorted(dirs) if not d.startswith(".") and not os.path.islink(os.path.join(walk_root, d))]
+            for fname in sorted(files):
+                if fname.startswith(".") or os.path.splitext(fname)[1].lower() not in GROUP_VIDEO_EXTENSIONS:
+                    continue
+                full_p = os.path.join(walk_root, fname)
+                checked = _is_safe_artwork_regular_file(full_p, real_target, is_path_allowed)
+                if not checked or os.path.commonpath([real_inbox, checked[0]]) != real_inbox:
+                    continue
+                rel_p = os.path.relpath(full_p, real_target).replace("\\", "/")
+                candidates.append((rel_p, checked[1].st_size))
+                rel_to_info[rel_p] = (checked[0], checked[1].st_size, checked[1].st_mtime_ns)
+        if candidates:
+            samples = find_sample_video_files(candidates, relative_to_project=True)
+            pool = [(rp, *rel_to_info[rp]) for rp, _ in candidates if rp not in samples]
+            if pool:
+                pool.sort(key=lambda item: (-item[2], item[0].lower()))
+                primary_video, primary_mtime_ns = pool[0][1], pool[0][3]
+            else:
+                try:
+                    primary_mtime_ns = os.stat(real_target).st_mtime_ns
+                except OSError:
+                    primary_mtime_ns = 0
+        else:
+            try:
+                primary_mtime_ns = os.stat(real_target).st_mtime_ns
+            except OSError:
+                primary_mtime_ns = 0
+
+        vstem = os.path.splitext(os.path.basename(primary_video))[0].lower() if primary_video else ""
+        wanted_stems = list(_ARTWORK_SIDECAR_STEMS) + ([vstem] if vstem else [])
+        scan_dirs = [real_target] + ([os.path.dirname(primary_video)] if primary_video and os.path.dirname(primary_video) != real_target else [])
+        seen_sc, prioritized = set(), []
+        for sdir in scan_dirs:
+            try:
+                entries = sorted(os.listdir(sdir))
+            except OSError:
+                continue
+            for entry in entries:
+                stem, ext = os.path.splitext(entry)
+                if ext.lower() not in _ARTWORK_IMAGE_EXTENSIONS or stem.lower() not in wanted_stems:
+                    continue
+                sc = _is_safe_artwork_regular_file(os.path.join(sdir, entry), real_target, is_path_allowed, MAX_LOCAL_SIDECAR_BYTES)
+                if sc and os.path.commonpath([real_inbox, sc[0]]) == real_inbox and sc[0] not in seen_sc:
+                    seen_sc.add(sc[0])
+                    prioritized.append((wanted_stems.index(stem.lower()), entry.lower(), sc[0], sc[1].st_mtime_ns))
+                    primary_mtime_ns = max(primary_mtime_ns, sc[1].st_mtime_ns)
+        prioritized.sort(key=lambda item: (item[0], item[1]))
+        sidecar_files = [item[2] for item in prioritized]
+    else:
+        return None
+
+    return {
+        "project_real": real_target, "mtime_ns": primary_mtime_ns,
+        "primary_video": primary_video, "sidecar_files": sidecar_files, "is_single_file": is_single_file,
+    }
+
+
+def probe_video_streams_for_artwork(real_video, timeout=ARTWORK_FFMPEG_TIMEOUT):
+    """Inspect container streams via ffprobe, separating attached_pic from real video streams."""
+    result = {"duration": None, "video_stream_index": None, "attached_pic_index": None, "width": 0, "height": 0, "is_bt2020": False}
+    if not real_video or not os.path.isabs(real_video):
+        return result
+    proc = _run_artwork_subprocess(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", real_video],
+        timeout=timeout,
+    )
+    if proc is None or proc.returncode != 0:
+        return result
+    try:
+        payload = json.loads((proc.stdout or b"").decode("utf-8", errors="replace"))
+    except Exception:
+        return result
+
+    raw_dur = (payload.get("format") or {}).get("duration")
+    if raw_dur is not None:
+        try:
+            dur_f = float(raw_dur)
+            if dur_f > 0:
+                result["duration"] = dur_f
+        except (ValueError, TypeError):
+            pass
+
+    for stream in payload.get("streams") or []:
+        if stream.get("codec_type") != "video":
+            continue
+        try:
+            idx_int = int(stream.get("index"))
+        except (ValueError, TypeError):
+            continue
+        if idx_int < 0:
+            continue
+        if (stream.get("disposition") or {}).get("attached_pic") == 1:
+            if result["attached_pic_index"] is None:
+                result["attached_pic_index"] = idx_int
+            continue
+        if result["video_stream_index"] is None:
+            result["video_stream_index"] = idx_int
+            try:
+                result["width"] = int(stream.get("width") or 0)
+                result["height"] = int(stream.get("height") or 0)
+            except (ValueError, TypeError):
+                pass
+            prim = str(stream.get("color_primaries") or "").lower()
+            csp = str(stream.get("color_space") or "").lower()
+            result["is_bt2020"] = ("bt2020" in prim) or ("bt2020" in csp)
+            if result["duration"] is None and stream.get("duration") is not None:
+                try:
+                    sdur = float(stream["duration"])
+                    if sdur > 0:
+                        result["duration"] = sdur
+                except (ValueError, TypeError):
+                    pass
+    return result
+
+
+def reencode_artwork_to_jpeg(input_path, output_path, timeout=ARTWORK_FFMPEG_TIMEOUT):
+    """Re-encode a validated image to a metadata-stripped standard JPEG via ffmpeg."""
+    real_in, real_out = os.path.abspath(input_path), os.path.abspath(output_path)
+    if not os.path.isabs(real_in) or not os.path.isabs(real_out):
+        return False
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-threads", "2", "-max_pixels", "36000000",
+        "-i", real_in, "-map_metadata", "-1", "-frames:v", "1", "-update", "1",
+        "-vf", REENCODE_ARTWORK_VF, "-pix_fmt", "yuvj420p", "-q:v", "2", real_out,
+    ]
+    return _run_ffmpeg_to_file(cmd, real_out, timeout=timeout)
+
+
+def extract_attached_pic_to_jpeg(real_video, stream_index, output_path, timeout=ARTWORK_FFMPEG_TIMEOUT):
+    """Extract an embedded attached_pic cover stream to a metadata-stripped JPEG."""
+    try:
+        idx = int(stream_index)
+    except (ValueError, TypeError):
+        return False
+    if not real_video or not os.path.isabs(real_video) or idx < 0:
+        return False
+    real_out = os.path.abspath(output_path)
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-threads", "2", "-max_pixels", "36000000",
+        "-i", real_video, "-map", f"0:{idx}", "-map_metadata", "-1",
+        "-frames:v", "1", "-update", "1", "-vf", REENCODE_ARTWORK_VF,
+        "-pix_fmt", "yuvj420p", "-q:v", "2", real_out,
+    ]
+    return _run_ffmpeg_to_file(cmd, real_out, timeout=timeout)
+
+
+def compute_scene_timestamps(duration, scene_offset=0):
+    """Compute distributed scene seek timestamps for normal, short (<8s), and unknown-duration videos."""
+    offset_mod = int(scene_offset or 0) % 5
+    if duration is None or duration <= 0:
+        return [round(ts + offset_mod * 15.0, 3) for ts in (10.0, 60.0, 180.0, 300.0)]
+    if duration < 8.0:
+        return [round(min(1.0, duration * 0.5), 3)]
+    shift_pct = offset_mod * 0.07
+    return [round(duration * (0.10 + ((bp + shift_pct - 0.10) % 0.76)), 3) for bp in (0.16, 0.36, 0.58, 0.78)]
+
+
+def extract_video_scene_frames(
+    real_video, video_stream_index, duration, output_dir,
+    scene_offset=0, is_bt2020=False, video_width=0, video_height=0, timeout=ARTWORK_FFMPEG_TIMEOUT,
+):
+    """Extract up to 4 fast keyframe-seeked scenes with black-frame fallback and SAR/interlace normalization."""
+    if not real_video or not os.path.isabs(real_video) or video_stream_index is None:
+        return []
+    try:
+        v_idx = int(video_stream_index)
+    except (ValueError, TypeError):
+        return []
+    if v_idx < 0:
+        return []
+
+    timestamps = compute_scene_timestamps(duration, scene_offset=scene_offset)
+    min_frame_bytes = (18 * 1024) if (int(video_height or 0) >= 720 or int(video_width or 0) >= 1280) else (4 * 1024)
+
+    def _extract_single(ts_val, dest_path):
+        def _run_vf(vf_str):
+            cmd = [
+                "ffmpeg", "-nostdin", "-y", "-threads", "2", "-ss", f"{ts_val:.3f}",
+                "-i", real_video, "-map", f"0:{v_idx}", "-map_metadata", "-1",
+                "-frames:v", "1", "-update", "1", "-vf", vf_str,
+                "-pix_fmt", "yuvj420p", "-q:v", "2", dest_path,
+            ]
+            return _run_ffmpeg_to_file(cmd, dest_path, timeout=timeout)
+
+        if is_bt2020:
+            if _run_vf(SCENE_EXTRACT_HDR_VF):
+                return True
+            if os.path.exists(dest_path):
+                try:
+                    os.remove(dest_path)
+                except OSError:
+                    pass
+        return _run_vf(SCENE_EXTRACT_VF)
+
+    frames = []
+    for idx, ts in enumerate(timestamps):
+        out_path = os.path.join(output_dir, f"scene_{idx}.jpg")
+        if not _extract_single(ts, out_path):
+            continue
+        chosen_path, chosen_ts = out_path, ts
+        try:
+            fsize = os.path.getsize(out_path)
+        except OSError:
+            continue
+
+        if fsize < min_frame_bytes and (duration is None or duration >= 8.0):
+            if duration is not None and duration > 0:
+                fb_ts = round(min(max(0.0, duration - 0.5), ts + min(10.0, max(2.0, duration * 0.04))), 3)
+            else:
+                fb_ts = round(ts + 5.0, 3)
+            if fb_ts > ts:
+                fb_path = os.path.join(output_dir, f"scene_{idx}_fb.jpg")
+                if _extract_single(fb_ts, fb_path):
+                    try:
+                        fb_size = os.path.getsize(fb_path)
+                    except OSError:
+                        fb_size = 0
+                    if fb_size > fsize:
+                        chosen_path, chosen_ts, fsize = fb_path, fb_ts, fb_size
+        frames.append({"path": chosen_path, "timestamp_sec": chosen_ts, "size": fsize})
+    return frames
+
+
+def generate_dual_2x3_posters(source_image_path, card_out_path, crop_out_path, timeout=ARTWORK_FFMPEG_TIMEOUT):
+    """Generate both the refined 2:3 poster card (y=404) and borderless 2:3 crop from a 16:9 source."""
+    real_in, real_card, real_crop = os.path.abspath(source_image_path), os.path.abspath(card_out_path), os.path.abspath(crop_out_path)
+    if not os.path.isabs(real_in):
+        return False, False
+    base = ["ffmpeg", "-nostdin", "-y", "-threads", "2", "-max_pixels", "36000000", "-i", real_in, "-map_metadata", "-1", "-frames:v", "1", "-update", "1"]
+    card_ok = _run_ffmpeg_to_file(base + ["-filter_complex", POSTER_CARD_FILTER_COMPLEX, "-q:v", "2", real_card], real_card, timeout=timeout)
+    crop_ok = _run_ffmpeg_to_file(base + ["-vf", POSTER_CROP_VF, "-q:v", "2", real_crop], real_crop, timeout=timeout)
+    return card_ok, crop_ok

@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=143">
+    <link rel="stylesheet" href="style.css?v=144">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -2214,7 +2214,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=143"></script>
+    <script type="module" src="app.js?v=144"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -2871,6 +2871,7 @@ group_add:
                         <select id="mw-wizard-artwork-match-select" class="mw-wizard-select mw-wizard-artwork-match-select hidden" aria-label="TMDb-Film für Artwork wählen"></select>
                         <input type="text" id="mw-wizard-artwork-search-input" class="mw-wizard-input mw-wizard-artwork-search-input" placeholder="Anderen Filmtitel für TMDb-Bilder suchen..." aria-label="Filmtitel für TMDb-Bilder suchen">
                         <button type="button" id="mw-wizard-artwork-search-btn" class="btn btn-secondary btn-sm">Bilder suchen</button>
+                        <button type="button" id="mw-wizard-artwork-local-reset-btn" class="btn btn-secondary btn-sm hidden">↺ Sender &amp; Video</button>
                     </div>
                     <div class="mw-wizard-tabs" role="tablist" aria-label="Artwork-Rollen">
                         <button type="button" id="mw-wizard-tab-poster" class="mw-wizard-tab active" role="tab" aria-selected="true" aria-controls="mw-wizard-artwork-poster" data-artwork-tab="poster">Poster (2:3)</button>
@@ -2879,8 +2880,11 @@ group_add:
                     </div>
                     <div id="mw-wizard-artwork-toolbar" class="mw-wizard-artwork-toolbar">
                         <button type="button" id="mw-wizard-artwork-deselect-btn" class="btn btn-secondary btn-sm" aria-pressed="false">Kein Bild für diese Rolle</button>
-                        <input type="file" id="mw-wizard-artwork-upload-input" class="hidden" accept=".jpg,.jpeg,.png,.webp" aria-label="Eigenes Bild hochladen">
-                        <button type="button" id="mw-wizard-artwork-upload-btn" class="btn btn-secondary btn-sm">Eigenes Bild wählen…</button>
+                        <div class="mw-wizard-artwork-toolbar-actions">
+                            <button type="button" id="mw-wizard-artwork-rescan-btn" class="btn btn-secondary btn-sm hidden">↻ Andere Szenen</button>
+                            <input type="file" id="mw-wizard-artwork-upload-input" class="hidden" accept=".jpg,.jpeg,.png,.webp" aria-label="Eigenes Bild hochladen">
+                            <button type="button" id="mw-wizard-artwork-upload-btn" class="btn btn-secondary btn-sm">Eigenes Bild wählen…</button>
+                        </div>
                     </div>
                     <div id="mw-wizard-artwork-poster" class="mw-wizard-artwork-panel active" role="tabpanel" aria-labelledby="mw-wizard-tab-poster"></div>
                     <div id="mw-wizard-artwork-fanart" class="mw-wizard-artwork-panel hidden" role="tabpanel" aria-labelledby="mw-wizard-tab-fanart" hidden></div>

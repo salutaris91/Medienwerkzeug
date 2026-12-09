@@ -5235,3 +5235,83 @@ body.theme-superfood-light .mw-wizard-input-google-link { color: var(--text-mute
 body.theme-superfood-light .mw-wizard-input-google-link:hover { color: var(--primary); background: var(--bg-hover); }
 body.theme-superfood-light .mw-wizard-input-google-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 body.theme-superfood-light .mw-wizard-google-file-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+/* ==========================================================================
+   ROADMAP #108 E2: Schritt-3 Artwork 5-Theme WCAG AA Kontraste & CLS-Fix
+   ========================================================================== */
+:root {
+    --artwork-active-bg: var(--accent);
+    --artwork-active-fg: #ffffff;
+    --artwork-focus-ring: var(--primary);
+}
+body.theme-deep-space {
+    --artwork-active-bg: var(--accent);
+    --artwork-active-fg: #ffffff;
+    --artwork-focus-ring: var(--primary);
+}
+body.theme-nordic-slate {
+    --artwork-active-bg: var(--accent);
+    --artwork-active-fg: var(--bg-base);
+    --artwork-focus-ring: var(--accent);
+}
+body.theme-amber-warmth {
+    --artwork-active-bg: var(--accent);
+    --artwork-active-fg: var(--bg-base);
+    --artwork-focus-ring: var(--primary);
+}
+body.theme-apple-black {
+    --artwork-active-bg: var(--accent);
+    --artwork-active-fg: #ffffff;
+    --artwork-focus-ring: #4da3ff;
+}
+body.theme-superfood-light {
+    --artwork-active-bg: var(--primary);
+    --artwork-active-fg: #ffffff;
+    --artwork-focus-ring: var(--primary);
+}
+
+.mw-wizard-tab.active {
+    background: var(--artwork-active-bg);
+    color: var(--artwork-active-fg);
+    border-color: var(--artwork-active-bg);
+    box-shadow: none;
+}
+.mw-wizard-artwork-check {
+    background: var(--artwork-active-bg);
+    color: var(--artwork-active-fg);
+    font-variant-numeric: tabular-nums;
+}
+.mw-wizard-artwork-tile.selected {
+    border-width: 2px;
+    border-color: var(--artwork-focus-ring);
+    box-shadow: 0 0 0 2px var(--artwork-focus-ring);
+}
+.mw-wizard-artwork-tile:focus-visible,
+.mw-wizard-tab:focus-visible {
+    outline: 2px solid var(--artwork-focus-ring);
+    outline-offset: 2px;
+}
+.mw-wizard-artwork-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    opacity: 1;
+    font-variant-numeric: tabular-nums;
+}
+.mw-wizard-artwork-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--artwork-focus-ring);
+    flex-shrink: 0;
+}
+.mw-wizard-artwork-toolbar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-left: auto;
+}
+.mw-wizard-tmdb-attribution.hidden {
+    display: none;
+}
