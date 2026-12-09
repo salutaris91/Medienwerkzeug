@@ -1,9 +1,9 @@
-import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=143';
-import { formatBytes } from './format.js?v=143';
+import { renderNfoEditor, buildMovieNfoOverrides, formatProviderLabel } from './nfo_editor.js?v=144';
+import { formatBytes } from './format.js?v=144';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=143';
+} from './preview_render.js?v=144';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -489,6 +489,7 @@ function buildWizardDom(doc, modalOverlay) {
                 mkEl(doc, "select", { id: "mw-wizard-artwork-match-select", cls: "mw-wizard-select mw-wizard-artwork-match-select hidden", attrs: { "aria-label": "TMDb-Film für Artwork wählen" } }),
                 artworkSearchInput,
                 mkEl(doc, "button", { id: "mw-wizard-artwork-search-btn", cls: "btn btn-secondary btn-sm", type: "button", text: "Bilder suchen" }),
+                mkEl(doc, "button", { id: "mw-wizard-artwork-local-reset-btn", cls: "btn btn-secondary btn-sm hidden", type: "button", text: "↺ Sender & Video" }),
             ]),
             mkEl(doc, "div", { cls: "mw-wizard-tabs", attrs: { role: "tablist", "aria-label": "Artwork-Rollen" } }, [
                 mkEl(doc, "button", { id: "mw-wizard-tab-poster", cls: "mw-wizard-tab active", type: "button", text: "Poster (2:3)", attrs: { "data-artwork-tab": "poster", role: "tab", "aria-selected": "true", "aria-controls": "mw-wizard-artwork-poster" } }),
@@ -497,8 +498,11 @@ function buildWizardDom(doc, modalOverlay) {
             ]),
             mkEl(doc, "div", { id: "mw-wizard-artwork-toolbar", cls: "mw-wizard-artwork-toolbar" }, [
                 mkEl(doc, "button", { id: "mw-wizard-artwork-deselect-btn", cls: "btn btn-secondary btn-sm", type: "button", text: "Kein Bild für diese Rolle", attrs: { "aria-pressed": "false" } }),
-                artworkUploadInput,
-                mkEl(doc, "button", { id: "mw-wizard-artwork-upload-btn", cls: "btn btn-secondary btn-sm", type: "button", text: "Eigenes Bild wählen…" }),
+                mkEl(doc, "div", { cls: "mw-wizard-artwork-toolbar-actions" }, [
+                    mkEl(doc, "button", { id: "mw-wizard-artwork-rescan-btn", cls: "btn btn-secondary btn-sm hidden", type: "button", text: "↻ Andere Szenen" }),
+                    artworkUploadInput,
+                    mkEl(doc, "button", { id: "mw-wizard-artwork-upload-btn", cls: "btn btn-secondary btn-sm", type: "button", text: "Eigenes Bild wählen…" }),
+                ]),
             ]),
             mkEl(doc, "div", { id: "mw-wizard-artwork-poster", cls: "mw-wizard-artwork-panel mw-wizard-artwork-placeholder active", attrs: { role: "tabpanel", "aria-labelledby": "mw-wizard-tab-poster" }, text: "Automatischer Poster-Download (TMDb) ist aktiv. Dieser Schritt kann übersprungen werden." }),
             mkEl(doc, "div", { id: "mw-wizard-artwork-fanart", cls: "mw-wizard-artwork-panel mw-wizard-artwork-placeholder hidden", attrs: { role: "tabpanel", "aria-labelledby": "mw-wizard-tab-fanart", hidden: "" }, text: "Automatischer Hintergrundbild-Download (TMDb) ist aktiv. Dieser Schritt kann übersprungen werden." }),
@@ -684,9 +688,12 @@ export function createFilmWizard(options = {}) {
     const artworkMatchSelect = getEl("mw-wizard-artwork-match-select");
     const artworkSearchInputEl = getEl("mw-wizard-artwork-search-input");
     const artworkSearchBtn = getEl("mw-wizard-artwork-search-btn");
+    const artworkLocalResetBtn = getEl("mw-wizard-artwork-local-reset-btn");
     const artworkDeselectBtn = getEl("mw-wizard-artwork-deselect-btn");
+    const artworkRescanBtn = getEl("mw-wizard-artwork-rescan-btn");
     const artworkUploadInputEl = getEl("mw-wizard-artwork-upload-input");
     const artworkUploadBtn = getEl("mw-wizard-artwork-upload-btn");
+    const artworkTmdbAttributionEl = getEl("mw-wizard-tmdb-attribution");
     const summaryBox = getEl("mw-wizard-summary");
     const resultTitleEl = getEl("mw-wizard-result-title");
     const destEl = getEl("mw-wizard-destination");
@@ -749,6 +756,7 @@ export function createFilmWizard(options = {}) {
     const ARTWORK_ROLES = ["poster", "backdrop", "logo"];
     let artworkRequestSeq = 0;
     let artworkSessionSeq = 0;
+    let activeArtworkAbortController = null;
     const uploadSeqByRole = { poster: 0, backdrop: 0, logo: 0 };
     let artworkCandidatesLoadedKey = "";
     let artworkResolvedTmdbId = "";
@@ -756,8 +764,74 @@ export function createFilmWizard(options = {}) {
     let artworkMatches = [];
     let artworkOverrideTmdbId = "";
     let artworkOverrideQuery = "";
+    let artworkSourceMode = "tmdb";
+    let artworkSourceLabel = "";
+    let artworkSceneOffset = 0;
+    let artworkHasVideoScenes = false;
+    let artworkRecommendedBackdropCount = 1;
     let artworkLoading = false;
     let artworkLoadError = "";
+
+    function getCandidateStagedId(cand) {
+        if (!cand || typeof cand !== "object") return "";
+        const direct = String(cand.staged_id || "").trim();
+        if (direct) return direct;
+        if (cand.override && typeof cand.override === "object" && String(cand.override.mode || "").toLowerCase() === "staged") {
+            return String(cand.override.id || "").trim();
+        }
+        return "";
+    }
+
+    function buildCandidateSelectionItem(cand) {
+        if (!cand || typeof cand !== "object") return null;
+        const stagedId = getCandidateStagedId(cand);
+        const url = String(cand.url || "");
+        const thumbUrl = String(cand.thumb_url || cand.preview_url || url);
+        if (stagedId) {
+            return { mode: "staged", id: stagedId, url, thumbUrl };
+        }
+        if (url) {
+            return { mode: "url", url, thumbUrl };
+        }
+        return null;
+    }
+
+    function abortActiveArtwork() {
+        if (activeArtworkAbortController) {
+            const ctrl = activeArtworkAbortController;
+            activeArtworkAbortController = null;
+            try {
+                ctrl.abort();
+            } catch (_) {}
+        }
+    }
+
+    function getStep12TmdbId() {
+        if (successfulProviders.has("tmdb") && /^\d+$/.test(String(successfulProviders.get("tmdb") || ""))) {
+            return String(successfulProviders.get("tmdb"));
+        }
+        if (
+            selectedMovie &&
+            (String(selectedMovie.provider).toLowerCase() === "tmdb" || String(selectedMovie.provider).toLowerCase() === "tmdb_movie") &&
+            /^\d+$/.test(String(selectedMovie.id || ""))
+        ) {
+            return String(selectedMovie.id);
+        }
+        return "";
+    }
+
+    function isBaseDokuArtworkContext() {
+        if (getStep12TmdbId()) return false;
+        const prov = String((selectedMovie && selectedMovie.provider) || "").trim().toLowerCase();
+        const mid = String((selectedMovie && selectedMovie.id) || "").trim();
+        return (
+            currentMediaType === "doku" ||
+            prov === "mediathek" ||
+            prov === "local_info" ||
+            mid.startsWith("mediathek_item:") ||
+            mid.startsWith("url_mediathek:")
+        );
+    }
 
     function createInitialArtworkRoleState() {
         return {
@@ -765,6 +839,7 @@ export function createFilmWizard(options = {}) {
             customUpload: null,
             selectedItems: [],
             mode: "auto",
+            selectedStagedId: "",
             selectedUrl: "",
             selectedThumbUrl: "",
             selectedDataUrl: "",
@@ -779,6 +854,7 @@ export function createFilmWizard(options = {}) {
         st.selectedItems = items;
         if (items.length === 0) {
             st.mode = st.explicit ? "none" : "auto";
+            st.selectedStagedId = "";
             st.selectedUrl = "";
             st.selectedThumbUrl = "";
             st.selectedDataUrl = "";
@@ -789,10 +865,18 @@ export function createFilmWizard(options = {}) {
             if (first.mode === "upload") {
                 st.mode = "upload";
                 st.selectedDataUrl = String(first.dataUrl || "");
+                st.selectedStagedId = "";
                 st.selectedUrl = "";
                 st.selectedThumbUrl = "";
+            } else if (first.mode === "staged") {
+                st.mode = "staged";
+                st.selectedStagedId = String(first.id || "");
+                st.selectedUrl = String(first.url || "");
+                st.selectedThumbUrl = String(first.thumbUrl || first.url || "");
+                st.selectedDataUrl = "";
             } else {
                 st.mode = "url";
+                st.selectedStagedId = "";
                 st.selectedUrl = String(first.url || "");
                 st.selectedThumbUrl = String(first.thumbUrl || first.url || "");
                 st.selectedDataUrl = "";
@@ -800,8 +884,9 @@ export function createFilmWizard(options = {}) {
             return;
         }
         st.mode = "multi";
-        st.selectedUrl = first.mode === "url" ? String(first.url || "") : "";
-        st.selectedThumbUrl = first.mode === "url" ? String(first.thumbUrl || first.url || "") : "";
+        st.selectedStagedId = first.mode === "staged" ? String(first.id || "") : "";
+        st.selectedUrl = (first.mode === "url" || first.mode === "staged") ? String(first.url || "") : "";
+        st.selectedThumbUrl = (first.mode === "url" || first.mode === "staged") ? String(first.thumbUrl || first.url || "") : "";
         st.selectedDataUrl = first.mode === "upload" ? String(first.dataUrl || "") : "";
     }
 
@@ -1065,7 +1150,12 @@ export function createFilmWizard(options = {}) {
         }
         clearLiveSearchTimer();
         abortActiveSearch();
+        abortActiveArtwork();
         searchRequestSeq += 1;
+        artworkRequestSeq += 1;
+        artworkCandidatesLoadedKey = "";
+        artworkLoadError = "";
+        artworkSourceMode = isBaseDokuArtworkContext() && !artworkOverrideTmdbId && !artworkOverrideQuery ? "doku" : "tmdb";
         lastExecutedSearchQuery = "";
 
         if (!userTouchedDestination) {
@@ -1073,6 +1163,9 @@ export function createFilmWizard(options = {}) {
         }
         prefetchedPreview = null;
         previewRequestSeq += 1;
+        if (currentStep === 3) {
+            ensureArtworkCandidatesForStep3();
+        }
         if (currentStep === 4) {
             renderSummary();
             loadStep4Preview({ force: true });
@@ -1774,6 +1867,7 @@ export function createFilmWizard(options = {}) {
             return Boolean(
                 st.explicit ||
                 (st.mode === "multi" && Array.isArray(st.selectedItems) && st.selectedItems.length > 0) ||
+                (st.mode === "staged" && st.selectedStagedId) ||
                 (st.mode === "url" && st.selectedUrl) ||
                 (st.mode === "upload" && st.selectedDataUrl) ||
                 st.mode === "none"
@@ -1784,6 +1878,12 @@ export function createFilmWizard(options = {}) {
         } else if (!hasAnySelection) {
             return undefined;
         }
+
+        const serializeItem = (it) => {
+            if (it.mode === "upload") return { mode: "upload", data_url: it.dataUrl };
+            if (it.mode === "staged") return { mode: "staged", id: it.id };
+            return { mode: "url", url: it.url };
+        };
 
         const out = {};
         for (const role of ARTWORK_ROLES) {
@@ -1797,14 +1897,12 @@ export function createFilmWizard(options = {}) {
             } else if (role === "backdrop" && Array.isArray(st.selectedItems) && st.selectedItems.length >= 2) {
                 out[role] = {
                     mode: "multi",
-                    items: st.selectedItems.map((it) =>
-                        it.mode === "upload"
-                            ? { mode: "upload", data_url: it.dataUrl }
-                            : { mode: "url", url: it.url }
-                    ),
+                    items: st.selectedItems.map(serializeItem),
                 };
             } else if (st.mode === "upload" && st.selectedDataUrl) {
                 out[role] = { mode: "upload", data_url: st.selectedDataUrl };
+            } else if (st.mode === "staged" && st.selectedStagedId) {
+                out[role] = { mode: "staged", id: st.selectedStagedId };
             } else if (st.mode === "url" && st.selectedUrl) {
                 out[role] = { mode: "url", url: st.selectedUrl };
             } else {
@@ -1821,6 +1919,22 @@ export function createFilmWizard(options = {}) {
             const baseProv = String((selectedMovie && selectedMovie.provider) || "manual").toLowerCase();
             const isTmdb = baseProv === "tmdb" || baseProv === "tmdb_movie" || successfulProviders.has("tmdb");
             if (isTmdb) return "Standard-Artwork (TMDb)";
+            const hasPreselectedStaged = ARTWORK_ROLES.some((r) => {
+                const st = artworkState[r];
+                if (!st) return false;
+                return Boolean(
+                    (st.mode === "staged" && st.selectedStagedId) ||
+                    (Array.isArray(st.selectedItems) && st.selectedItems.some((it) => it && it.mode === "staged"))
+                );
+            });
+            if (hasPreselectedStaged) {
+                const bdCount = Array.isArray(artworkState.backdrop && artworkState.backdrop.selectedItems)
+                    ? artworkState.backdrop.selectedItems.length
+                    : 0;
+                return bdCount >= 2
+                    ? `Sender-/Video-Vorauswahl · Hintergrundbild: ${bdCount} Bilder`
+                    : "Sender-/Video-Vorauswahl";
+            }
             const hasPreselectedUrl = ARTWORK_ROLES.some(
                 (r) => Boolean(
                     artworkState[r] &&
@@ -1840,6 +1954,8 @@ export function createFilmWizard(options = {}) {
                 statusText = "Kein Bild";
             } else if (st.mode === "upload") {
                 statusText = "Eigenes Bild";
+            } else if (st.mode === "staged") {
+                statusText = "Sender-/Video-Auswahl";
             } else if (st.mode === "url") {
                 statusText = "TMDb-Auswahl";
             }
@@ -2393,25 +2509,74 @@ export function createFilmWizard(options = {}) {
                 artworkDeselectBtn.setAttribute("aria-pressed", isNone ? "true" : "false");
             }
         }
+        if (artworkRescanBtn) {
+            const showRescan = Boolean(
+                isBaseDokuArtworkContext() &&
+                !artworkOverrideTmdbId &&
+                !artworkOverrideQuery &&
+                String(currentProjectName || "").trim()
+            );
+            if (artworkRescanBtn.classList) {
+                artworkRescanBtn.classList.toggle("hidden", !showRescan);
+            }
+            artworkRescanBtn.disabled = Boolean(artworkLoading);
+        }
     }
 
     function updateArtworkSourceBar() {
         const activeRole = normalizeArtworkRole(activeArtworkTab);
         const activeUploadError = artworkState[activeRole] && artworkState[activeRole].uploadError;
+        const baseDoku = isBaseDokuArtworkContext();
+        const hasManualTmdbOverride = Boolean(artworkOverrideTmdbId || artworkOverrideQuery);
+        const inDokuDisplayMode = artworkSourceMode === "doku" || (baseDoku && !hasManualTmdbOverride && !artworkResolvedTmdbId);
+
+        if (artworkSearchInputEl) {
+            const expectedPlaceholder = baseDoku
+                ? "Optional auf TMDb suchen…"
+                : "Anderen Filmtitel für TMDb-Bilder suchen...";
+            artworkSearchInputEl.placeholder = expectedPlaceholder;
+            if (typeof artworkSearchInputEl.setAttribute === "function") {
+                artworkSearchInputEl.setAttribute("placeholder", expectedPlaceholder);
+            }
+        }
+        if (artworkLocalResetBtn && artworkLocalResetBtn.classList) {
+            const showLocalReset = Boolean(baseDoku && hasManualTmdbOverride);
+            artworkLocalResetBtn.classList.toggle("hidden", !showLocalReset);
+        }
+        if (artworkTmdbAttributionEl && artworkTmdbAttributionEl.classList) {
+            const hideAttribution = Boolean(
+                !hasManualTmdbOverride &&
+                !artworkResolvedTmdbId &&
+                (artworkSourceMode === "doku" || baseDoku)
+            );
+            artworkTmdbAttributionEl.classList.toggle("hidden", hideAttribution);
+        }
+
         if (artworkSourceInfo) {
             if (artworkLoading) {
-                artworkSourceInfo.textContent = "TMDb-Bildkandidaten werden geladen…";
+                artworkSourceInfo.textContent = inDokuDisplayMode
+                    ? "Sender- & Video-Bilder werden geladen…"
+                    : "TMDb-Bildkandidaten werden geladen…";
             } else if (activeUploadError) {
                 artworkSourceInfo.textContent = activeUploadError;
             } else if (artworkLoadError) {
-                artworkSourceInfo.textContent = `TMDb-Bildabruf fehlgeschlagen: ${artworkLoadError}`;
+                artworkSourceInfo.textContent = inDokuDisplayMode
+                    ? `Bildabruf fehlgeschlagen: ${artworkLoadError}`
+                    : `TMDb-Bildabruf fehlgeschlagen: ${artworkLoadError}`;
+            } else if (artworkSourceMode === "doku" && !artworkResolvedTmdbId) {
+                const label = artworkSourceLabel || "Sender & Video-Szenen";
+                artworkSourceInfo.textContent = `Bildquelle: ${label}`;
             } else if (artworkResolvedTmdbId) {
                 const titleInfo = artworkResolvedTitle ? `${artworkResolvedTitle} · ` : "";
                 artworkSourceInfo.textContent = `TMDb-Bildquelle: ${titleInfo}#${artworkResolvedTmdbId}`;
             } else if (artworkCandidatesLoadedKey) {
-                artworkSourceInfo.textContent = "Kein passender TMDb-Eintrag für automatische Bildkandidaten gefunden.";
+                artworkSourceInfo.textContent = inDokuDisplayMode
+                    ? "Keine Sender- oder Videobilder gefunden."
+                    : "Kein passender TMDb-Eintrag für automatische Bildkandidaten gefunden.";
             } else {
-                artworkSourceInfo.textContent = "TMDb-Bildquelle (Poster, Hintergrundbild, Logo)";
+                artworkSourceInfo.textContent = baseDoku
+                    ? "Bildquelle: Sender & Video-Szenen"
+                    : "TMDb-Bildquelle (Poster, Hintergrundbild, Logo)";
             }
         }
         if (artworkMatchSelect) {
@@ -2509,6 +2674,9 @@ export function createFilmWizard(options = {}) {
             }
             if (artworkCandidatesLoadedKey) {
                 panel.classList.remove("mw-wizard-artwork-placeholder");
+                const emptyText = artworkSourceMode === "doku"
+                    ? `Kein ${artworkRoleLabel(normRole)} in Sender- oder Videodaten verfügbar.`
+                    : `Kein ${artworkRoleLabel(normRole)} bei TMDb verfügbar.`;
                 const emptyGrid = mkEl(doc, "div", {
                     cls: `mw-wizard-artwork-grid mw-wizard-artwork-grid-${normRole}`,
                     attrs: { "data-artwork-role": normRole },
@@ -2516,13 +2684,15 @@ export function createFilmWizard(options = {}) {
                     mkEl(doc, "div", {
                         cls: "mw-wizard-artwork-tile empty",
                         attrs: { "data-artwork-role": normRole },
-                        text: `Kein ${artworkRoleLabel(normRole)} bei TMDb verfügbar.`,
+                        text: emptyText,
                     }),
                 ]);
                 panel.appendChild(emptyGrid);
             } else if (!uploadErrorEl) {
                 panel.classList.add("mw-wizard-artwork-placeholder");
-                panel.textContent = `Automatischer ${artworkRoleLabel(normRole)}-Download (TMDb) ist aktiv. Dieser Schritt kann übersprungen werden.`;
+                panel.textContent = (isBaseDokuArtworkContext() && !artworkOverrideTmdbId && !artworkOverrideQuery)
+                    ? `Sender- & Video-${artworkRoleLabel(normRole)} werden beim Öffnen geladen. Dieser Schritt kann übersprungen werden.`
+                    : `Automatischer ${artworkRoleLabel(normRole)}-Download (TMDb) ist aktiv. Dieser Schritt kann übersprungen werden.`;
             }
             return;
         }
@@ -2599,12 +2769,14 @@ export function createFilmWizard(options = {}) {
                 } else {
                     if (st.mode === "upload" && st.selectedDataUrl === st.customUpload.dataUrl) {
                         st.mode = "none";
+                        st.selectedStagedId = "";
                         st.selectedDataUrl = "";
                         st.selectedUrl = "";
                         st.selectedThumbUrl = "";
                         st.selectedItems = [];
                     } else {
                         st.mode = "upload";
+                        st.selectedStagedId = "";
                         st.selectedDataUrl = st.customUpload.dataUrl;
                         st.selectedUrl = "";
                         st.selectedThumbUrl = "";
@@ -2625,36 +2797,58 @@ export function createFilmWizard(options = {}) {
 
         if (hasCandidates) {
             st.candidates.forEach((cand, idx) => {
-                if (!cand || !cand.url) return;
+                const stagedId = getCandidateStagedId(cand);
+                if (!cand || (!cand.url && !stagedId)) return;
                 let isSelected = false;
                 let checkText = "✓";
                 if (normRole === "backdrop") {
                     const selIdx = Array.isArray(st.selectedItems)
-                        ? st.selectedItems.findIndex((it) => it.mode === "url" && it.url === cand.url)
+                        ? st.selectedItems.findIndex((it) => {
+                              if (!it) return false;
+                              if (stagedId) return it.mode === "staged" && it.id === stagedId;
+                              return it.mode === "url" && it.url === cand.url;
+                          })
                         : -1;
                     isSelected = selIdx >= 0;
                     if (isSelected && st.selectedItems.length >= 2) {
                         checkText = `✓ ${selIdx + 1}`;
                     }
                 } else {
-                    isSelected = st.mode === "url" && st.selectedUrl === cand.url;
+                    isSelected = stagedId
+                        ? (st.mode === "staged" && st.selectedStagedId === stagedId)
+                        : (st.mode === "url" && st.selectedUrl === cand.url);
+                }
+                const badgeText = typeof cand.badge === "string" ? cand.badge.trim() : "";
+                const rawLang = String(cand.lang ?? cand.iso_639_1 ?? "").trim();
+                const langLabel = rawLang ? rawLang.toUpperCase() : "Neutral";
+                const dimLabel = cand.width && cand.height ? `${cand.width}×${cand.height}` : "";
+                const metaText = badgeText || [langLabel, dimLabel].filter(Boolean).join(" · ");
+                const tileAttrs = {
+                    "aria-pressed": isSelected ? "true" : "false",
+                    "data-artwork-role": normRole,
+                    "data-artwork-url": String(cand.url || ""),
+                    "data-artwork-index": String(idx),
+                };
+                if (stagedId) {
+                    tileAttrs["data-artwork-staged-id"] = stagedId;
+                }
+                if (cand.source) {
+                    tileAttrs["data-artwork-source"] = String(cand.source);
+                }
+                if (badgeText) {
+                    tileAttrs["aria-label"] = `${artworkRoleLabel(normRole)} ${idx + 1}: ${badgeText}`;
                 }
                 const tile = mkEl(doc, "button", {
                     cls: `mw-wizard-artwork-tile${isSelected ? " selected" : ""}`,
                     type: "button",
-                    attrs: {
-                        "aria-pressed": isSelected ? "true" : "false",
-                        "data-artwork-role": normRole,
-                        "data-artwork-url": cand.url,
-                        "data-artwork-index": String(idx),
-                    },
+                    attrs: tileAttrs,
                 });
-                const imgSrc = String(cand.thumb_url || cand.preview_url || cand.url);
+                const imgSrc = String(cand.thumb_url || cand.preview_url || cand.url || "");
                 const img = mkEl(doc, "img", {
                     cls: "mw-wizard-artwork-image",
                     attrs: {
                         src: imgSrc,
-                        alt: `${artworkRoleLabel(normRole)} ${idx + 1}`,
+                        alt: badgeText ? `${artworkRoleLabel(normRole)} ${idx + 1}: ${badgeText}` : `${artworkRoleLabel(normRole)} ${idx + 1}`,
                         loading: "lazy",
                     },
                 });
@@ -2684,12 +2878,21 @@ export function createFilmWizard(options = {}) {
                     img.src = nextSrc;
                 });
 
-                const rawLang = String(cand.lang ?? cand.iso_639_1 ?? "").trim();
-                const langLabel = rawLang ? rawLang.toUpperCase() : "Neutral";
-                const dimLabel = cand.width && cand.height ? `${cand.width}×${cand.height}` : "";
-                const metaText = [langLabel, dimLabel].filter(Boolean).join(" · ");
                 const checkEl = mkEl(doc, "span", { cls: "mw-wizard-artwork-check", text: checkText, attrs: { "aria-hidden": "true" } });
-                const metaEl = mkEl(doc, "span", { cls: "mw-wizard-artwork-meta", text: metaText });
+                const sourceKey = String(cand.source || "").toLowerCase();
+                const isPrimarySource = Boolean(
+                    badgeText && (
+                        sourceKey.startsWith("broadcaster_") ||
+                        sourceKey.startsWith("local_cover_") ||
+                        sourceKey === "poster_card_broadcaster"
+                    )
+                );
+                const metaEl = isPrimarySource
+                    ? mkEl(doc, "span", { cls: "mw-wizard-artwork-meta" }, [
+                          mkEl(doc, "span", { cls: "mw-wizard-artwork-dot", attrs: { "aria-hidden": "true" } }),
+                          mkEl(doc, "span", { text: metaText }),
+                      ])
+                    : mkEl(doc, "span", { cls: "mw-wizard-artwork-meta", text: metaText });
 
                 tile.appendChild(img);
                 tile.appendChild(checkEl);
@@ -2715,6 +2918,7 @@ export function createFilmWizard(options = {}) {
     }
 
     function resetArtworkState() {
+        abortActiveArtwork();
         artworkRequestSeq += 1;
         artworkSessionSeq += 1;
         uploadSeqByRole.poster += 1;
@@ -2726,6 +2930,11 @@ export function createFilmWizard(options = {}) {
         artworkMatches = [];
         artworkOverrideTmdbId = "";
         artworkOverrideQuery = "";
+        artworkSourceMode = isBaseDokuArtworkContext() ? "doku" : "tmdb";
+        artworkSourceLabel = "";
+        artworkSceneOffset = 0;
+        artworkHasVideoScenes = false;
+        artworkRecommendedBackdropCount = 1;
         artworkLoading = false;
         artworkLoadError = "";
         artworkState = {
@@ -2747,6 +2956,7 @@ export function createFilmWizard(options = {}) {
                 : [];
             snapshot[role] = {
                 mode: st.mode,
+                selectedStagedId: st.selectedStagedId,
                 selectedUrl: st.selectedUrl,
                 selectedThumbUrl: st.selectedThumbUrl,
                 selectedDataUrl: st.selectedDataUrl,
@@ -2786,16 +2996,31 @@ export function createFilmWizard(options = {}) {
             }
         }
         if (!cand && indexOrUrl) {
-            const targetUrl = String(indexOrUrl);
-            cand = st.candidates.find((c) => c && (c.url === targetUrl || c.thumb_url === targetUrl || c.preview_url === targetUrl)) || null;
+            const targetVal = String(indexOrUrl);
+            cand = st.candidates.find((c) => {
+                if (!c) return false;
+                const sid = getCandidateStagedId(c);
+                return (
+                    c.url === targetVal ||
+                    c.thumb_url === targetVal ||
+                    c.preview_url === targetVal ||
+                    (sid && sid === targetVal) ||
+                    (c.id && String(c.id) === targetVal)
+                );
+            }) || null;
         }
-        if (!cand || !cand.url) return getArtworkState();
+        const item = buildCandidateSelectionItem(cand);
+        if (!item) return getArtworkState();
 
         artworkSkipped = false;
         st.uploadError = "";
         if (normRole === "backdrop") {
             const existingIdx = Array.isArray(st.selectedItems)
-                ? st.selectedItems.findIndex((it) => it.mode === "url" && it.url === cand.url)
+                ? st.selectedItems.findIndex((it) => {
+                      if (!it) return false;
+                      if (item.mode === "staged") return it.mode === "staged" && it.id === item.id;
+                      return it.mode === "url" && it.url === item.url;
+                  })
                 : -1;
             if (existingIdx >= 0) {
                 st.selectedItems.splice(existingIdx, 1);
@@ -2804,29 +3029,28 @@ export function createFilmWizard(options = {}) {
                     setArtworkUploadError("backdrop", `Maximal ${MAX_BACKDROP_SELECTION} Hintergrundbilder auswählbar.`);
                     return getArtworkState();
                 }
-                st.selectedItems.push({
-                    mode: "url",
-                    url: String(cand.url),
-                    thumbUrl: String(cand.thumb_url || cand.preview_url || cand.url),
-                });
+                st.selectedItems.push(item);
             }
             st.explicit = true;
             syncBackdropStateFromItems(st);
         } else {
-            if (st.mode === "url" && st.selectedUrl === cand.url) {
+            const isSameSelected = item.mode === "staged"
+                ? (st.mode === "staged" && st.selectedStagedId === item.id)
+                : (st.mode === "url" && st.selectedUrl === item.url);
+            if (isSameSelected) {
                 st.mode = "none";
+                st.selectedStagedId = "";
                 st.selectedUrl = "";
                 st.selectedThumbUrl = "";
                 st.selectedDataUrl = "";
                 st.selectedItems = [];
             } else {
-                const chosenUrl = String(cand.url);
-                const chosenThumb = String(cand.thumb_url || cand.preview_url || cand.url);
-                st.mode = "url";
-                st.selectedUrl = chosenUrl;
-                st.selectedThumbUrl = chosenThumb;
+                st.mode = item.mode;
+                st.selectedStagedId = item.mode === "staged" ? item.id : "";
+                st.selectedUrl = item.url;
+                st.selectedThumbUrl = item.thumbUrl;
                 st.selectedDataUrl = "";
-                st.selectedItems = [{ mode: "url", url: chosenUrl, thumbUrl: chosenThumb }];
+                st.selectedItems = [item];
             }
             st.explicit = true;
         }
@@ -2844,6 +3068,7 @@ export function createFilmWizard(options = {}) {
         st.uploadError = "";
         st.selectedItems = [];
         st.mode = "none";
+        st.selectedStagedId = "";
         st.selectedUrl = "";
         st.selectedThumbUrl = "";
         st.selectedDataUrl = "";
@@ -2904,6 +3129,7 @@ export function createFilmWizard(options = {}) {
             st.uploadError = "";
             st.customUpload = normalizedUpload;
             st.mode = "upload";
+            st.selectedStagedId = "";
             st.selectedDataUrl = normalizedUpload.dataUrl;
             st.selectedUrl = "";
             st.selectedThumbUrl = "";
@@ -2925,14 +3151,8 @@ export function createFilmWizard(options = {}) {
         let defaultTmdbId = "";
         if (artworkOverrideTmdbId && /^\d+$/.test(artworkOverrideTmdbId)) {
             defaultTmdbId = artworkOverrideTmdbId;
-        } else if (successfulProviders.has("tmdb") && /^\d+$/.test(String(successfulProviders.get("tmdb") || ""))) {
-            defaultTmdbId = String(successfulProviders.get("tmdb"));
-        } else if (
-            selectedMovie &&
-            (String(selectedMovie.provider).toLowerCase() === "tmdb" || String(selectedMovie.provider).toLowerCase() === "tmdb_movie") &&
-            /^\d+$/.test(String(selectedMovie.id || ""))
-        ) {
-            defaultTmdbId = String(selectedMovie.id);
+        } else {
+            defaultTmdbId = getStep12TmdbId();
         }
         const query = artworkOverrideQuery || String(vals.title || (selectedMovie ? selectedMovie.name : "") || "").trim();
         const year = String(vals.year || "").trim();
@@ -2947,30 +3167,76 @@ export function createFilmWizard(options = {}) {
         const markExplicit = Boolean(opts.markExplicit);
         const resetSelection = Boolean(opts.resetSelection);
 
-        const targetKey = resolvedTmdbId ? `tmdb:${resolvedTmdbId}` : `q:${resolvedQuery}|y:${resolvedYear}`;
+        const baseDoku = isBaseDokuArtworkContext();
+        const useDokuMode = opts.sourceMode === "doku"
+            ? true
+            : (opts.sourceMode === "tmdb"
+                ? false
+                : Boolean(!resolvedTmdbId && !artworkOverrideTmdbId && !artworkOverrideQuery && baseDoku));
+
+        const prov = String((selectedMovie && selectedMovie.provider) || "").trim().toLowerCase();
+        const mid = String((selectedMovie && selectedMovie.id) || "").trim();
+        const project = String(currentProjectName || "").trim();
+        const offset = ((Number(opts.sceneOffset !== undefined ? opts.sceneOffset : artworkSceneOffset) || 0) % 5 + 5) % 5;
+
+        const targetKey = useDokuMode
+            ? `doku:${currentMediaType}|p:${prov}|id:${mid}|proj:${project}|off:${offset}|q:${resolvedQuery}|y:${resolvedYear}`
+            : (resolvedTmdbId ? `tmdb:${resolvedTmdbId}` : `q:${resolvedQuery}|y:${resolvedYear}`);
+
         if (!opts.force && artworkCandidatesLoadedKey === targetKey && !artworkLoadError && !artworkLoading) {
             renderAllArtworkPanels();
             return null;
         }
-        if (!fetchFn || (!resolvedTmdbId && !resolvedQuery)) {
+        if (!fetchFn) {
+            renderAllArtworkPanels();
+            return null;
+        }
+        if (!useDokuMode && !resolvedTmdbId && !resolvedQuery) {
+            renderAllArtworkPanels();
+            return null;
+        }
+        if (useDokuMode && !project && !mid && !resolvedQuery) {
             renderAllArtworkPanels();
             return null;
         }
 
+        abortActiveArtwork();
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        activeArtworkAbortController = controller;
+
         const reqSeq = ++artworkRequestSeq;
         const reqSession = sessionSeq;
+        artworkSourceMode = useDokuMode ? "doku" : "tmdb";
+        if (useDokuMode) {
+            artworkResolvedTmdbId = "";
+            artworkResolvedTitle = "";
+            artworkMatches = [];
+        }
         artworkLoading = true;
         artworkLoadError = "";
         renderAllArtworkPanels();
 
         const params = new URLSearchParams();
-        if (resolvedTmdbId) params.set("tmdb_id", resolvedTmdbId);
-        if (resolvedQuery) params.set("query", resolvedQuery);
-        if (resolvedYear) params.set("year", resolvedYear);
+        if (useDokuMode) {
+            params.set("source_mode", "doku");
+            params.set("media_type", currentMediaType || "doku");
+            if (prov) params.set("provider", prov);
+            if (mid) params.set("movie_id", mid);
+            if (project) params.set("project", project);
+            params.set("scene_offset", String(offset));
+            if (resolvedQuery) params.set("query", resolvedQuery);
+            if (resolvedYear) params.set("year", resolvedYear);
+        } else {
+            if (resolvedTmdbId) params.set("tmdb_id", resolvedTmdbId);
+            if (resolvedQuery) params.set("query", resolvedQuery);
+            if (resolvedYear) params.set("year", resolvedYear);
+        }
         const url = `/api/artwork/candidates?${params.toString()}`;
 
         try {
-            const res = await fetchFn(url);
+            const res = controller
+                ? await fetchFn(url, { signal: controller.signal })
+                : await fetchFn(url);
             if (reqSeq !== artworkRequestSeq || reqSession !== sessionSeq) return null;
             if (!res || !res.ok) {
                 let errMsg = `HTTP ${res ? res.status : "Fehler"}`;
@@ -2987,14 +3253,25 @@ export function createFilmWizard(options = {}) {
             const data = await res.json();
             if (reqSeq !== artworkRequestSeq || reqSession !== sessionSeq) return null;
             if (data && (data.status === "error" || data.error)) {
-                throw new Error(String(data.error || "TMDb-Bildabruf fehlgeschlagen"));
+                throw new Error(String(data.error || (useDokuMode ? "Bildabruf fehlgeschlagen" : "TMDb-Bildabruf fehlgeschlagen")));
             }
 
             artworkLoading = false;
             artworkLoadError = "";
             artworkCandidatesLoadedKey = targetKey;
-            artworkResolvedTmdbId = String((data && data.tmdb_id) || resolvedTmdbId || "");
-            artworkResolvedTitle = String((data && (data.matched_title || data.resolved_title)) || resolvedQuery || "");
+            const respSourceMode = String((data && data.source_mode) || "").trim().toLowerCase();
+            artworkSourceMode = respSourceMode === "doku" || (useDokuMode && !(data && data.tmdb_id)) ? "doku" : "tmdb";
+            artworkSourceLabel = String((data && data.source_label) || "").trim();
+            artworkHasVideoScenes = Boolean(data && data.has_video_scenes);
+            if (data && data.scene_offset !== undefined && Number.isFinite(Number(data.scene_offset))) {
+                artworkSceneOffset = ((Number(data.scene_offset) % 5) + 5) % 5;
+            }
+            artworkRecommendedBackdropCount = Math.max(
+                1,
+                Math.min(MAX_BACKDROP_SELECTION, Number((data && data.recommended_backdrop_count) || 1) || 1)
+            );
+            artworkResolvedTmdbId = String((data && data.tmdb_id) || (useDokuMode ? "" : resolvedTmdbId) || "");
+            artworkResolvedTitle = String((data && (data.matched_title || data.resolved_title)) || (useDokuMode ? "" : resolvedQuery) || "");
             artworkMatches = (data && Array.isArray(data.matches)) ? data.matches : [];
 
             const candsFallback = (data && data.candidates && typeof data.candidates === "object") ? data.candidates : {};
@@ -3013,16 +3290,52 @@ export function createFilmWizard(options = {}) {
                 const list = roleLists[role] || [];
                 const st = artworkState[role];
                 st.candidates = list;
-                if (resetSelection || !st.explicit) {
-                    if (list.length > 0 && list[0] && list[0].url) {
-                        const firstUrl = String(list[0].url);
-                        const firstThumb = String(list[0].thumb_url || list[0].preview_url || list[0].url);
-                        st.selectedItems = [{ mode: "url", url: firstUrl, thumbUrl: firstThumb }];
-                        st.mode = "url";
-                        st.selectedUrl = firstUrl;
-                        st.selectedThumbUrl = firstThumb;
-                        st.selectedDataUrl = "";
-                        st.explicit = Boolean(markExplicit);
+
+                let hasOrphanedStagedSelection = false;
+                if (!resetSelection && st.explicit && st.mode !== "none" && st.mode !== "upload") {
+                    const availableStagedIds = new Set(list.map(getCandidateStagedId).filter(Boolean));
+                    if (role === "backdrop" && Array.isArray(st.selectedItems) && st.selectedItems.length > 0) {
+                        const hadStaged = st.selectedItems.some((it) => it && it.mode === "staged");
+                        if (hadStaged) {
+                            const surviving = st.selectedItems.filter(
+                                (it) => it && (it.mode !== "staged" || availableStagedIds.has(it.id))
+                            );
+                            if (surviving.length !== st.selectedItems.length) {
+                                if (surviving.length > 0) {
+                                    st.selectedItems = surviving;
+                                    syncBackdropStateFromItems(st);
+                                } else {
+                                    hasOrphanedStagedSelection = true;
+                                }
+                            }
+                        }
+                    } else if (st.mode === "staged" && st.selectedStagedId && !availableStagedIds.has(st.selectedStagedId)) {
+                        hasOrphanedStagedSelection = true;
+                    }
+                }
+
+                if (resetSelection || !st.explicit || hasOrphanedStagedSelection) {
+                    const validItems = list.map(buildCandidateSelectionItem).filter(Boolean);
+                    if (validItems.length > 0) {
+                        if (
+                            role === "backdrop" &&
+                            artworkSourceMode === "doku" &&
+                            artworkRecommendedBackdropCount >= 2 &&
+                            validItems.length >= 2
+                        ) {
+                            st.selectedItems = validItems.slice(0, 2);
+                            st.explicit = Boolean(markExplicit);
+                            syncBackdropStateFromItems(st);
+                        } else {
+                            const firstItem = validItems[0];
+                            st.selectedItems = [firstItem];
+                            st.mode = firstItem.mode;
+                            st.selectedStagedId = firstItem.mode === "staged" ? firstItem.id : "";
+                            st.selectedUrl = firstItem.url;
+                            st.selectedThumbUrl = firstItem.thumbUrl;
+                            st.selectedDataUrl = "";
+                            st.explicit = Boolean(markExplicit);
+                        }
                     } else if (st.customUpload) {
                         st.selectedItems = Array.isArray(st.selectedItems)
                             ? st.selectedItems.filter((it) => it && it.mode === "upload")
@@ -3032,10 +3345,12 @@ export function createFilmWizard(options = {}) {
                         } else if (st.selectedItems.length > 0) {
                             st.mode = "upload";
                             st.selectedDataUrl = String(st.selectedItems[0].dataUrl || "");
+                            st.selectedStagedId = "";
                             st.selectedUrl = "";
                             st.selectedThumbUrl = "";
                         } else {
                             st.mode = st.explicit ? "none" : "auto";
+                            st.selectedStagedId = "";
                             st.selectedUrl = "";
                             st.selectedThumbUrl = "";
                             st.selectedDataUrl = "";
@@ -3043,6 +3358,7 @@ export function createFilmWizard(options = {}) {
                     } else {
                         st.selectedItems = [];
                         st.mode = "auto";
+                        st.selectedStagedId = "";
                         st.selectedUrl = "";
                         st.selectedThumbUrl = "";
                         st.selectedDataUrl = "";
@@ -3053,20 +3369,50 @@ export function createFilmWizard(options = {}) {
             renderAllArtworkPanels();
             return data;
         } catch (err) {
-            if (reqSeq !== artworkRequestSeq || reqSession !== sessionSeq) return null;
+            if (
+                (err && err.name === "AbortError") ||
+                (controller && controller.signal && controller.signal.aborted) ||
+                reqSeq !== artworkRequestSeq ||
+                reqSession !== sessionSeq
+            ) {
+                return null;
+            }
             artworkLoading = false;
-            artworkLoadError = err && err.message ? String(err.message) : String(err || "TMDb nicht erreichbar");
+            artworkLoadError = err && err.message ? String(err.message) : String(err || (useDokuMode ? "Bildabruf fehlgeschlagen" : "TMDb nicht erreichbar"));
             renderAllArtworkPanels();
             return null;
+        } finally {
+            if (activeArtworkAbortController === controller) {
+                activeArtworkAbortController = null;
+            }
         }
     }
 
     function ensureArtworkCandidatesForStep3() {
         const defaults = resolveDefaultArtworkQuery();
+        const useDokuMode = !defaults.tmdbId && !artworkOverrideTmdbId && !artworkOverrideQuery && isBaseDokuArtworkContext();
+        if (useDokuMode) {
+            if (artworkSearchInputEl && !artworkOverrideTmdbId && !artworkOverrideQuery) {
+                const autoPrefilled = defaults.query || defaults.tmdbId || "";
+                if (artworkSearchInputEl.value === autoPrefilled) {
+                    artworkSearchInputEl.value = "";
+                }
+            }
+            loadArtworkCandidates({
+                sourceMode: "doku",
+                tmdbId: "",
+                query: defaults.query,
+                year: defaults.year,
+                markExplicit: false,
+                resetSelection: false,
+            });
+            return;
+        }
         if (artworkSearchInputEl && !artworkSearchInputEl.value) {
             artworkSearchInputEl.value = defaults.query || defaults.tmdbId || "";
         }
         loadArtworkCandidates({
+            sourceMode: "tmdb",
             tmdbId: defaults.tmdbId,
             query: defaults.query,
             year: defaults.year,
@@ -3083,6 +3429,7 @@ export function createFilmWizard(options = {}) {
             artworkOverrideTmdbId = rawInput;
             artworkOverrideQuery = "";
             return loadArtworkCandidates({
+                sourceMode: "tmdb",
                 tmdbId: rawInput,
                 query: "",
                 year: "",
@@ -3094,11 +3441,35 @@ export function createFilmWizard(options = {}) {
         artworkOverrideTmdbId = "";
         artworkOverrideQuery = rawInput;
         return loadArtworkCandidates({
+            sourceMode: "tmdb",
             tmdbId: "",
             query: rawInput,
             year,
             markExplicit: true,
             resetSelection: true,
+            force: true,
+        });
+    }
+
+    function resetToLocalDokuArtwork() {
+        artworkOverrideTmdbId = "";
+        artworkOverrideQuery = "";
+        if (artworkSearchInputEl) artworkSearchInputEl.value = "";
+        return loadArtworkCandidates({
+            sourceMode: "doku",
+            tmdbId: "",
+            markExplicit: false,
+            resetSelection: true,
+            force: true,
+        });
+    }
+
+    function rescanVideoScenes() {
+        if (artworkLoading) return null;
+        artworkSceneOffset = (artworkSceneOffset + 1) % 5;
+        return loadArtworkCandidates({
+            sourceMode: "doku",
+            sceneOffset: artworkSceneOffset,
             force: true,
         });
     }
@@ -3402,6 +3773,7 @@ export function createFilmWizard(options = {}) {
     async function selectMovieInWizard(movie, fetchMeta = true, comparisonMovies = null) {
         clearLiveSearchTimer();
         abortActiveSearch();
+        abortActiveArtwork();
         lastExecutedSearchQuery = "";
         searchRequestSeq += 1;
         prefetchedPreview = null;
@@ -3698,6 +4070,7 @@ export function createFilmWizard(options = {}) {
     function resetCurrentMovieState() {
         clearLiveSearchTimer();
         abortActiveSearch();
+        abortActiveArtwork();
         lastExecutedSearchQuery = "";
         updateSearchResolveHint("");
         resetSizeEstimate();
@@ -3713,14 +4086,14 @@ export function createFilmWizard(options = {}) {
         renderDurationPlausibilityCheck();
         clearPreviewCheckboxState();
         hideError();
-        artworkSkipped = false;
-        resetArtworkState();
-        switchArtworkTab("poster");
         if (searchResults) searchResults.innerHTML = "";
         selectedMovie = null;
         selectedProviders = [];
         successfulProviders.clear();
         lastSearchResults = [];
+        artworkSkipped = false;
+        resetArtworkState();
+        switchArtworkTab("poster");
         nfoEditor.clearProviderComparison();
     }
 
@@ -3926,6 +4299,7 @@ export function createFilmWizard(options = {}) {
         }
         clearLiveSearchTimer();
         abortActiveSearch();
+        abortActiveArtwork();
         lastExecutedSearchQuery = "";
         updateSearchResolveHint("");
         currentProjectIsDir = null;
@@ -4066,12 +4440,14 @@ export function createFilmWizard(options = {}) {
     bindClick(tabFanart, () => switchArtworkTab("fanart"));
     bindClick(tabLogo, () => switchArtworkTab("logo"));
     bindClick(artworkDeselectBtn, () => deselectArtworkRole(activeArtworkTab));
+    bindClick(artworkRescanBtn, () => rescanVideoScenes());
     bindClick(artworkUploadBtn, () => {
         if (artworkUploadInputEl && typeof artworkUploadInputEl.click === "function") {
             artworkUploadInputEl.click();
         }
     });
     bindClick(artworkSearchBtn, () => triggerManualArtworkSearch());
+    bindClick(artworkLocalResetBtn, () => resetToLocalDokuArtwork());
     bindClick(retryBtn, () => typeof lastRetryAction === "function" && lastRetryAction());
 
     if (artworkSearchInputEl && typeof artworkSearchInputEl.addEventListener === "function") {
@@ -4090,6 +4466,7 @@ export function createFilmWizard(options = {}) {
                 artworkOverrideTmdbId = chosenId;
                 artworkOverrideQuery = "";
                 loadArtworkCandidates({
+                    sourceMode: "tmdb",
                     tmdbId: chosenId,
                     query: "",
                     year: "",

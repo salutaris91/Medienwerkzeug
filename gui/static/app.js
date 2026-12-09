@@ -1,15 +1,15 @@
-import { applyTheme } from './js/theme.js?v=143';
-import { cleanSeriesName } from './js/utils.js?v=143';
-import { formatBytes } from './js/format.js?v=143';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=143';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=143';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=143';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=143';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=143';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=143';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=143';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=143';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=143';
+import { applyTheme } from './js/theme.js?v=144';
+import { cleanSeriesName } from './js/utils.js?v=144';
+import { formatBytes } from './js/format.js?v=144';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=144';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=144';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=144';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=144';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=144';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=144';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=144';
+import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=144';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=144';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
