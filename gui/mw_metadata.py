@@ -5278,76 +5278,155 @@ def resolve_doku_artwork_candidates(movie_id="", project="", provider="", query=
             if cached is not None:
                 return cached
 
-        bc_posters, bc_backdrops, local_posters, local_backdrops, video_scenes = [], [], [], [], []
-        channel = ""
+        base_key = ("base", project_real, mtime_ns, mid)
+        base_bundle = _doku_cache_get(base_key) if cache_enabled else None
+        if base_bundle is None:
+            with (_doku_cache_key_lock(base_key) if cache_enabled else _contextlib.nullcontext()):
+                base_bundle = _doku_cache_get(base_key) if cache_enabled else None
+                if base_bundle is None:
+                    bc_posters, bc_backdrops, local_posters, local_backdrops = [], [], [], []
+                    channel = ""
+                    probe = None
 
-        def _stage_classified(jpg_path, poster_bucket, backdrop_bucket):
-            dims = _read_image_file_dimensions(jpg_path)
-            if dims is None or dims[0] < MIN_ARTWORK_WIDTH or dims[1] < MIN_ARTWORK_HEIGHT:
-                return False
-            kind = _classify_artwork_dimensions(dims[0], dims[1])
-            if kind is None:
-                return False
-            staged = stage_artwork_file(jpg_path, ext=".jpg", width=dims[0], height=dims[1])
-            if kind == "poster_2x3" and not poster_bucket:
-                poster_bucket.append(staged)
-            elif kind == "backdrop_16x9" and not backdrop_bucket:
-                backdrop_bucket.append(staged)
-            return True
+                    def _stage_classified(jpg_path, poster_bucket, backdrop_bucket):
+                        dims = _read_image_file_dimensions(jpg_path)
+                        if dims is None or dims[0] < MIN_ARTWORK_WIDTH or dims[1] < MIN_ARTWORK_HEIGHT:
+                            return False
+                        kind = _classify_artwork_dimensions(dims[0], dims[1])
+                        if kind is None:
+                            return False
+                        staged = stage_artwork_file(jpg_path, ext=".jpg", width=dims[0], height=dims[1])
+                        if kind == "poster_2x3" and not poster_bucket:
+                            poster_bucket.append(staged)
+                        elif kind == "backdrop_16x9" and not backdrop_bucket:
+                            backdrop_bucket.append(staged)
+                        return True
 
-        with _tempfile.TemporaryDirectory(prefix="mw_art_work_") as work_dir:
-            # Step A: Broadcaster images (IP-pinned HTTPS + mandatory ffmpeg re-encode)
-            if mid.startswith(("mediathek_item:api:", "mediathek_item:url:")):
-                raw_img_urls, channel = _resolve_mediathek_artwork_source_urls(mid)
-                for g_idx, group in enumerate(_upgrade_broadcaster_image_urls(raw_img_urls)[:6]):
-                    if (bc_posters and bc_backdrops) or (group["hint"] == "poster" and bc_posters) or (group["hint"] == "backdrop" and bc_backdrops):
-                        continue
-                    for u_idx, cand_url in enumerate(group["urls"]):
-                        try:
-                            raw_bytes, ext, _, _ = _fetch_mediathek_image_bytes_safe(cand_url)
-                            in_f = os.path.join(work_dir, f"bc_{g_idx}_{u_idx}{ext}")
-                            out_f = os.path.join(work_dir, f"bc_{g_idx}_{u_idx}_out.jpg")
-                            with open(in_f, "wb") as fh:
-                                fh.write(raw_bytes)
-                            if _media.reencode_artwork_to_jpeg(in_f, out_f) and _stage_classified(out_f, bc_posters, bc_backdrops):
+                    with _tempfile.TemporaryDirectory(prefix="mw_art_base_") as base_work_dir:
+                        # Step A: Broadcaster images (IP-pinned HTTPS + mandatory ffmpeg re-encode)
+                        if mid.startswith(("mediathek_item:api:", "mediathek_item:url:")):
+                            raw_img_urls, channel = _resolve_mediathek_artwork_source_urls(mid)
+                            attempted_groups = 0
+                            for g_idx, group in enumerate(_upgrade_broadcaster_image_urls(raw_img_urls)):
+                                if bc_posters and bc_backdrops:
+                                    break
+                                if (group["hint"] == "poster" and bc_posters) or (group["hint"] == "backdrop" and bc_backdrops):
+                                    continue
+                                if attempted_groups >= 6:
+                                    break
+                                attempted_groups += 1
+                                for u_idx, cand_url in enumerate(group["urls"]):
+                                    try:
+                                        raw_bytes, ext, _, _ = _fetch_mediathek_image_bytes_safe(cand_url)
+                                        in_f = os.path.join(base_work_dir, f"bc_{g_idx}_{u_idx}{ext}")
+                                        out_f = os.path.join(base_work_dir, f"bc_{g_idx}_{u_idx}_out.jpg")
+                                        with open(in_f, "wb") as fh:
+                                            fh.write(raw_bytes)
+                                        if _media.reencode_artwork_to_jpeg(in_f, out_f) and _stage_classified(out_f, bc_posters, bc_backdrops):
+                                            break
+                                    except Exception as exc:
+                                        log_message(f"ℹ️ [Doku-Artwork] Senderbild übersprungen ({cand_url}): {exc}")
+
+                        # Step B: Local sidecars, stream probe & embedded attached_pic (offset-independent)
+                        if project_info:
+                            for sc_idx, sc_path in enumerate(project_info.get("sidecar_files") or []):
+                                if local_posters and local_backdrops:
+                                    break
+                                try:
+                                    with open(sc_path, "rb") as fh:
+                                        _validate_image_bytes_for_reencode(fh.read(_media.MAX_LOCAL_SIDECAR_BYTES + 1), max_bytes=_media.MAX_LOCAL_SIDECAR_BYTES)
+                                    out_f = os.path.join(base_work_dir, f"sidecar_{sc_idx}_out.jpg")
+                                    if _media.reencode_artwork_to_jpeg(sc_path, out_f):
+                                        _stage_classified(out_f, local_posters, local_backdrops)
+                                except Exception as exc:
+                                    log_message(f"ℹ️ [Doku-Artwork] Sidecar übersprungen ({os.path.basename(sc_path)}): {exc}")
+
+                            primary_video = project_info.get("primary_video")
+                            if primary_video:
+                                probe = _media.probe_video_streams_for_artwork(primary_video)
+                                if probe.get("attached_pic_index") is not None:
+                                    apic_out = os.path.join(base_work_dir, "attached_pic_out.jpg")
+                                    if _media.extract_attached_pic_to_jpeg(primary_video, probe["attached_pic_index"], apic_out):
+                                        _stage_classified(apic_out, local_posters, local_backdrops)
+
+                        base_posters, base_staged_ids = [], []
+
+                        def _add_base_p(cand):
+                            if len(base_posters) < 6:
+                                base_posters.append(cand)
+                                base_staged_ids.append(cand["staged_id"])
+
+                        for bp in bc_posters:
+                            _add_base_p(_make_staged_artwork_candidate(bp["id"], "broadcaster_poster_2x3", "Sender · 2:3", bp["width"], bp["height"]))
+                        for lp in local_posters:
+                            _add_base_p(_make_staged_artwork_candidate(lp["id"], "local_cover_2x3", "Datei-Cover · 2:3", lp["width"], lp["height"]))
+                        for idx, (orig, src_st) in enumerate([("broadcaster", b) for b in bc_backdrops] + [("cover", l) for l in local_backdrops]):
+                            if len(base_posters) >= 6:
                                 break
-                        except Exception as exc:
-                            log_message(f"ℹ️ [Doku-Artwork] Senderbild übersprungen ({cand_url}): {exc}")
+                            card_p = os.path.join(base_work_dir, f"dual_prim_{idx}_card.jpg")
+                            crop_p = os.path.join(base_work_dir, f"dual_prim_{idx}_crop.jpg")
+                            c_ok, r_ok = _media.generate_dual_2x3_posters(src_st["path"], card_p, crop_p)
+                            if c_ok:
+                                cw, ch = _read_image_file_dimensions(card_p) or (1000, 1500)
+                                st = stage_artwork_file(card_p, ".jpg", cw, ch)
+                                _add_base_p(_make_staged_artwork_candidate(
+                                    st["id"], f"poster_card_{orig}",
+                                    "Poster-Karte · Sender" if orig == "broadcaster" else "Poster-Karte · Cover",
+                                    st["width"], st["height"],
+                                ))
+                            if r_ok and len(base_posters) < 6:
+                                rw, rh = _read_image_file_dimensions(crop_p) or (1000, 1500)
+                                st = stage_artwork_file(crop_p, ".jpg", rw, rh)
+                                _add_base_p(_make_staged_artwork_candidate(
+                                    st["id"], f"poster_crop_{orig}",
+                                    "Ausschnitt · Sender" if orig == "broadcaster" else "Ausschnitt · Cover",
+                                    st["width"], st["height"],
+                                ))
 
-            # Step B & C: Local sidecars, embedded attached_pic & fast keyframe scenes
-            if project_info:
-                for sc_idx, sc_path in enumerate(project_info.get("sidecar_files") or []):
-                    if local_posters and local_backdrops:
-                        break
-                    try:
-                        with open(sc_path, "rb") as fh:
-                            _validate_image_bytes_for_reencode(fh.read(_media.MAX_LOCAL_SIDECAR_BYTES + 1), max_bytes=_media.MAX_LOCAL_SIDECAR_BYTES)
-                        out_f = os.path.join(work_dir, f"sidecar_{sc_idx}_out.jpg")
-                        if _media.reencode_artwork_to_jpeg(sc_path, out_f):
-                            _stage_classified(out_f, local_posters, local_backdrops)
-                    except Exception as exc:
-                        log_message(f"ℹ️ [Doku-Artwork] Sidecar übersprungen ({os.path.basename(sc_path)}): {exc}")
+                        cover_backdrops = [
+                            _make_staged_artwork_candidate(bb["id"], "broadcaster_backdrop_16x9", f"Sender · {bb['width']}×{bb['height']}", bb["width"], bb["height"])
+                            for bb in bc_backdrops
+                        ] + [
+                            _make_staged_artwork_candidate(lb["id"], "local_cover_16x9", f"Datei-Cover · {lb['width']}×{lb['height']}", lb["width"], lb["height"])
+                            for lb in local_backdrops
+                        ]
+                        for cb in cover_backdrops:
+                            base_staged_ids.append(cb["staged_id"])
 
-                primary_video = project_info.get("primary_video")
-                if primary_video:
-                    probe = _media.probe_video_streams_for_artwork(primary_video)
-                    if probe.get("attached_pic_index") is not None:
-                        apic_out = os.path.join(work_dir, "attached_pic_out.jpg")
-                        if _media.extract_attached_pic_to_jpeg(primary_video, probe["attached_pic_index"], apic_out):
-                            _stage_classified(apic_out, local_posters, local_backdrops)
-                    if probe.get("video_stream_index") is not None:
-                        raw_scenes = _media.extract_video_scene_frames(
-                            primary_video, probe["video_stream_index"], probe.get("duration"), work_dir,
-                            scene_offset=norm_offset, is_bt2020=bool(probe.get("is_bt2020")),
-                            video_width=probe.get("width", 0), video_height=probe.get("height", 0),
-                        )
-                        for sc in raw_scenes[:4]:
-                            dims = _read_image_file_dimensions(sc["path"])
-                            if dims and dims[0] >= MIN_ARTWORK_WIDTH and dims[1] >= MIN_ARTWORK_HEIGHT:
-                                video_scenes.append({"staged": stage_artwork_file(sc["path"], ".jpg", dims[0], dims[1]), "timestamp_sec": sc["timestamp_sec"]})
+                    base_bundle = {
+                        "channel": channel,
+                        "has_bc": bool(bc_posters or bc_backdrops),
+                        "has_local": bool(local_posters or local_backdrops),
+                        "base_posters": base_posters,
+                        "cover_backdrops": cover_backdrops,
+                        "probe": probe,
+                    }
+                    if cache_enabled:
+                        _doku_cache_put(base_key, base_bundle, list(dict.fromkeys(base_staged_ids)))
 
-            # Step D: Curated poster (max 6) & backdrop (max 6) assembly
-            posters, backdrops, all_staged_ids = [], [], []
+        channel = base_bundle["channel"]
+        has_bc = bool(base_bundle["has_bc"])
+        has_local = bool(base_bundle["has_local"])
+        cover_backdrops = list(base_bundle["cover_backdrops"])
+        probe = base_bundle.get("probe")
+        posters = list(base_bundle["base_posters"][:6])
+        backdrops = []
+        all_staged_ids = [c["staged_id"] for c in posters]
+        video_scenes = []
+
+        # Step C & D: Offset-specific fast keyframe scenes & scene dual posters
+        primary_video = project_info.get("primary_video") if project_info else None
+        with _tempfile.TemporaryDirectory(prefix="mw_art_work_") as work_dir:
+            if primary_video and probe and probe.get("video_stream_index") is not None:
+                raw_scenes = _media.extract_video_scene_frames(
+                    primary_video, probe["video_stream_index"], probe.get("duration"), work_dir,
+                    scene_offset=norm_offset, is_bt2020=bool(probe.get("is_bt2020")),
+                    video_width=probe.get("width", 0), video_height=probe.get("height", 0),
+                )
+                for sc in raw_scenes[:4]:
+                    dims = _read_image_file_dimensions(sc["path"])
+                    if dims and dims[0] >= MIN_ARTWORK_WIDTH and dims[1] >= MIN_ARTWORK_HEIGHT:
+                        video_scenes.append({"staged": stage_artwork_file(sc["path"], ".jpg", dims[0], dims[1]), "timestamp_sec": sc["timestamp_sec"]})
 
             def _add_p(cand):
                 if len(posters) < 6:
@@ -5359,44 +5438,21 @@ def resolve_doku_artwork_candidates(movie_id="", project="", provider="", query=
                     backdrops.append(cand)
                     all_staged_ids.append(cand["staged_id"])
 
-            def _append_dual(src_path, tag, card_src, card_badge, crop_src, crop_badge, ts=None):
+            for idx, sc_item in enumerate(video_scenes[:2]):
                 if len(posters) >= 6:
-                    return
-                card_p, crop_p = os.path.join(work_dir, f"dual_{tag}_card.jpg"), os.path.join(work_dir, f"dual_{tag}_crop.jpg")
-                c_ok, r_ok = _media.generate_dual_2x3_posters(src_path, card_p, crop_p)
+                    break
+                mmss = _format_artwork_mmss(sc_item["timestamp_sec"])
+                card_p, crop_p = os.path.join(work_dir, f"dual_sc_{idx}_card.jpg"), os.path.join(work_dir, f"dual_sc_{idx}_crop.jpg")
+                c_ok, r_ok = _media.generate_dual_2x3_posters(sc_item["staged"]["path"], card_p, crop_p)
                 if c_ok:
                     cw, ch = _read_image_file_dimensions(card_p) or (1000, 1500)
                     st = stage_artwork_file(card_p, ".jpg", cw, ch)
-                    _add_p(_make_staged_artwork_candidate(st["id"], card_src, card_badge, st["width"], st["height"], ts))
+                    _add_p(_make_staged_artwork_candidate(st["id"], "poster_card_scene", f"Poster-Karte · {mmss}", st["width"], st["height"], sc_item["timestamp_sec"]))
                 if r_ok and len(posters) < 6:
                     rw, rh = _read_image_file_dimensions(crop_p) or (1000, 1500)
                     st = stage_artwork_file(crop_p, ".jpg", rw, rh)
-                    _add_p(_make_staged_artwork_candidate(st["id"], crop_src, crop_badge, st["width"], st["height"], ts))
+                    _add_p(_make_staged_artwork_candidate(st["id"], "poster_crop_scene", f"Ausschnitt · {mmss}", st["width"], st["height"], sc_item["timestamp_sec"]))
 
-            for bp in bc_posters:
-                _add_p(_make_staged_artwork_candidate(bp["id"], "broadcaster_poster_2x3", "Sender · 2:3", bp["width"], bp["height"]))
-            for lp in local_posters:
-                _add_p(_make_staged_artwork_candidate(lp["id"], "local_cover_2x3", "Datei-Cover · 2:3", lp["width"], lp["height"]))
-            for idx, (orig, src_st) in enumerate([("broadcaster", b) for b in bc_backdrops] + [("cover", l) for l in local_backdrops]):
-                _append_dual(
-                    src_st["path"], f"prim_{idx}", f"poster_card_{orig}",
-                    "Poster-Karte · Sender" if orig == "broadcaster" else "Poster-Karte · Cover",
-                    f"poster_crop_{orig}", "Ausschnitt · Sender" if orig == "broadcaster" else "Ausschnitt · Cover",
-                )
-            for idx, sc_item in enumerate(video_scenes[:2]):
-                mmss = _format_artwork_mmss(sc_item["timestamp_sec"])
-                _append_dual(
-                    sc_item["staged"]["path"], f"sc_{idx}", "poster_card_scene", f"Poster-Karte · {mmss}",
-                    "poster_crop_scene", f"Ausschnitt · {mmss}", ts=sc_item["timestamp_sec"],
-                )
-
-            cover_backdrops = [
-                _make_staged_artwork_candidate(bb["id"], "broadcaster_backdrop_16x9", f"Sender · {bb['width']}×{bb['height']}", bb["width"], bb["height"])
-                for bb in bc_backdrops
-            ] + [
-                _make_staged_artwork_candidate(lb["id"], "local_cover_16x9", f"Datei-Cover · {lb['width']}×{lb['height']}", lb["width"], lb["height"])
-                for lb in local_backdrops
-            ]
             if cover_backdrops:
                 _add_b(cover_backdrops[0])
             for sc_item in video_scenes[:4]:
@@ -5409,13 +5465,13 @@ def resolve_doku_artwork_candidates(movie_id="", project="", provider="", query=
         has_video_scenes = len(video_scenes) > 0
         rec_bd = 2 if (has_primary_16x9 and any(b["source"] == "video_scene" for b in backdrops)) else (1 if backdrops else 0)
         bc_label = f"{channel} Mediathek" if channel and "mediathek" not in channel.lower() else (channel or "Mediathek")
-        if (bc_posters or bc_backdrops) and has_video_scenes:
+        if has_bc and has_video_scenes:
             source_label = f"{bc_label} & Video-Szenen"
-        elif bc_posters or bc_backdrops:
+        elif has_bc:
             source_label = bc_label
-        elif (local_posters or local_backdrops) and has_video_scenes:
+        elif has_local and has_video_scenes:
             source_label = "Datei-Cover & Video-Szenen"
-        elif local_posters or local_backdrops:
+        elif has_local:
             source_label = "Datei-Cover"
         elif has_video_scenes:
             source_label = "Lokale Video-Szenen"
@@ -5428,7 +5484,7 @@ def resolve_doku_artwork_candidates(movie_id="", project="", provider="", query=
             "scene_offset": norm_offset, "recommended_backdrop_count": rec_bd,
         }
         if cache_enabled:
-            _doku_cache_put(cache_key, result, all_staged_ids)
+            _doku_cache_put(cache_key, result, list(dict.fromkeys(all_staged_ids)))
         return result
 
 

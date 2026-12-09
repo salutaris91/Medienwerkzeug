@@ -846,6 +846,79 @@ class TestRoadmap108E1Artwork(unittest.TestCase):
         self.assertEqual([b["staged_id"] for b in results[0]["backdrops"]], [b["staged_id"] for b in results[1]["backdrops"]])
         self.assertEqual(len(mw_metadata._DOKU_INFLIGHT_LOCKS), 0)
 
+    def test_rueckkanal_stable_base_staged_ids_across_scene_offsets_and_ard_portrait_after_six_backdrops(self):
+        inbox = os.path.join(self.tmp.name, "inbox_rescan_stable")
+        proj = os.path.join(inbox, "Stable_Rescan")
+        os.makedirs(proj)
+        _write_bytes(os.path.join(proj, "film.mkv"), b"M" * 4096)
+        _write_bytes(os.path.join(proj, "fanart.jpg"), _make_jpeg(1280, 720, pad=1024))
+        utils._MOCK_SETTINGS = {"inbox_dir": inbox, "outbox_dir": "", "nas_root": ""}
+
+        # ARD page with 7 distinct 16:9 image-service URLs BEFORE an inline 2x3 portrait URL at index 8
+        ard_url = "https://www.ardmediathek.de/video/doku/test/ard/Y3JpZDovL2FyZC5kZS90ZXN0"
+        movie_id = mw_metadata._encode_mediathek_url_id(ard_url)
+        ld_imgs = [f"https://api.ardmediathek.de/image-service/images/urn:ard:image:bg{i}?w=960" for i in range(7)]
+        portrait_url = "https://api.ardmediathek.de/image-service/images/urn:ard:image:poster_2x3_main?w=600"
+        html_doc = (
+            f'<script type="application/ld+json">{json.dumps({"image": ld_imgs})}</script>'
+            f'<img src="{portrait_url}">'
+        )
+
+        img_fetches, probe_calls, dual_prim_calls = [], [0], [0]
+
+        def _fake_img_fetch(url, **kw):
+            img_fetches.append(url)
+            if "2x3" in url:
+                return (_make_jpeg(900, 1350), ".jpg", 900, 1350)
+            return (_make_jpeg(1920, 1080), ".jpg", 1920, 1080)
+
+        def _fake_proc(cmd, **kw):
+            if cmd[0] == "ffprobe":
+                probe_calls[0] += 1
+                p = {"format": {"duration": "2000.0"}, "streams": [{"index": 0, "codec_type": "video", "width": 1920, "height": 1080, "disposition": {"attached_pic": 0}}]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(p).encode(), b"")
+            out = cmd[-1]
+            bname = os.path.basename(out)
+            if "dual_prim_" in bname:
+                dual_prim_calls[0] += 1
+            if "bc_" in bname and len(img_fetches) > 0 and "2x3" in img_fetches[-1]:
+                blob = _make_jpeg(900, 1350, pad=20 * 1024)
+            elif "-filter_complex" in cmd or ("-vf" in cmd and "1000:1500" in cmd[cmd.index("-vf") + 1]):
+                blob = _make_jpeg(1000, 1500, pad=20 * 1024)
+            elif "sidecar_" in bname:
+                blob = _make_jpeg(1280, 720, pad=20 * 1024)
+            else:
+                blob = _make_jpeg(1920, 1080, pad=20 * 1024)
+            _write_bytes(out, blob)
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with patch.object(mw_metadata, "_fetch_mediathek_artwork_page_safe", return_value=html_doc) as m_html, \
+             patch.object(mw_metadata, "_fetch_mediathek_image_bytes_safe", side_effect=_fake_img_fetch), \
+             patch.object(media.subprocess, "run", side_effect=_fake_proc):
+            r0 = mw_metadata.resolve_doku_artwork_candidates(movie_id=movie_id, project="Stable_Rescan", provider="mediathek", scene_offset=0)
+            fetches_after_r0 = len(img_fetches)
+            r1 = mw_metadata.resolve_doku_artwork_candidates(movie_id=movie_id, project="Stable_Rescan", provider="mediathek", scene_offset=1)
+
+        # 1) ARD 2x3 portrait at position 8 was reached and staged (only 2 actual HTTP image fetches: 1 backdrop + 1 poster)
+        self.assertEqual(fetches_after_r0, 2)
+        self.assertEqual(r0["posters"][0]["source"], "broadcaster_poster_2x3")
+        self.assertEqual(r0["posters"][1]["source"], "poster_card_broadcaster")
+        self.assertEqual(r0["posters"][2]["source"], "poster_crop_broadcaster")
+
+        # 2) Rotating scene_offset 0 -> 1 performs 0 extra HTTP fetches, 0 extra ffprobes, 0 extra broadcaster/cover dual-poster blurs,
+        #    and preserves IDENTICAL staged_ids for all broadcaster & cover posters/backdrops while rotating scene staged_ids!
+        self.assertEqual(m_html.call_count, 1)
+        self.assertEqual(len(img_fetches), fetches_after_r0)
+        self.assertEqual(probe_calls[0], 1)
+        self.assertEqual(dual_prim_calls[0], 4)  # 2 sources (broadcaster + local cover) * (card + crop) computed once
+        self.assertEqual([p["staged_id"] for p in r0["posters"][:5]], [p["staged_id"] for p in r1["posters"][:5]])
+        self.assertEqual(r0["backdrops"][0]["staged_id"], r1["backdrops"][0]["staged_id"])
+        self.assertEqual(r0["backdrops"][-1]["staged_id"], r1["backdrops"][-1]["staged_id"])
+        r0_scenes = [b["staged_id"] for b in r0["backdrops"] if b["source"] == "video_scene"]
+        r1_scenes = [b["staged_id"] for b in r1["backdrops"] if b["source"] == "video_scene"]
+        self.assertTrue(len(r0_scenes) >= 4 and len(r1_scenes) >= 4)
+        self.assertTrue(set(r0_scenes).isdisjoint(set(r1_scenes)))
+
 
 if __name__ == "__main__":
     unittest.main()
