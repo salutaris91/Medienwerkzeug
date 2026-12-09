@@ -189,6 +189,12 @@ MEDIATHEK_URL_DOMAINS = (
     "kika.de", "br.de", "ndr.de", "wdr.de", "swr.de", "mdr.de",
     "hr-fernsehen.de", "rbb-online.de", "sr-mediathek.de", "orf.at", "srf.ch", "mediathekviewweb.de",
 )
+MEDIATHEK_IMAGE_DOMAINS = MEDIATHEK_URL_DOMAINS + ("ard.de", "srgssr.ch", "apa.at")
+MAX_REMOTE_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MiB
+MAX_ARTWORK_URL_LENGTH = 2048
+MIN_ARTWORK_WIDTH = 320
+MIN_ARTWORK_HEIGHT = 180
+MAX_ARTWORK_PIXELS = 36_000_000  # 36 MP
 
 
 def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=None, backoff_base=1.0, jitter=0.0, max_bytes=None):
@@ -1425,6 +1431,16 @@ def _parse_artwork_override_spec(spec, role=None, _allow_multi=True):
             return "url", str(spec.get("url") or "").strip()
         if mode == "upload":
             return "upload", str(spec.get("data_url") or spec.get("dataUrl") or "").strip()
+        if mode == "staged":
+            staged_id = str(
+                spec.get("id")
+                or spec.get("artifact_id")
+                or spec.get("candidate_id")
+                or ""
+            ).strip()
+            if not _STAGED_ID_RE.fullmatch(staged_id):
+                raise ValueError(f"Ungültige Staged-Artwork-ID: {staged_id or '(leer)'}")
+            return "staged", staged_id
         if mode == "multi":
             if not _allow_multi:
                 raise ValueError("Verschachtelte 'multi'-Spezifikation ist nicht erlaubt.")
@@ -1442,8 +1458,8 @@ def _parse_artwork_override_spec(spec, role=None, _allow_multi=True):
             parsed_items = []
             for item_spec in raw_items:
                 item_mode, item_payload = _parse_artwork_override_spec(item_spec, role="backdrop", _allow_multi=False)
-                if item_mode not in ("url", "upload") or not item_payload:
-                    raise ValueError("Jeder Eintrag in 'items' muss eine gültige 'url'- oder 'upload'-Spezifikation sein.")
+                if item_mode not in ("url", "upload", "staged") or not item_payload:
+                    raise ValueError("Jeder Eintrag in 'items' muss eine gültige 'url'-, 'upload'- oder 'staged'-Spezifikation sein.")
                 parsed_items.append((item_mode, item_payload))
             return "multi", parsed_items
         raise ValueError(f"Unbekannter Artwork-Modus: {mode}")
@@ -1466,7 +1482,7 @@ def _get_explicit_artwork_modes(artwork_overrides):
             mode, _ = _parse_artwork_override_spec(raw_spec, role=role)
         except ValueError:
             mode = "invalid"
-        if mode in ("none", "url", "upload", "multi", "invalid"):
+        if mode in ("none", "url", "upload", "staged", "multi", "invalid"):
             modes[role] = mode
     return modes
 
@@ -1491,6 +1507,14 @@ def _save_single_artwork_item(item_mode, item_payload, folder_path, target_base,
             tmp_part_path = f"{target_path}.part"
             with open(tmp_part_path, "wb") as f:
                 f.write(raw_bytes)
+        elif item_mode == "staged":
+            entry = get_staged_artwork_entry(item_payload)
+            if not entry:
+                raise ValueError(f"Staged-Artwork nicht gefunden oder abgelaufen: {item_payload}")
+            ext = entry["ext"]
+            target_path = os.path.join(folder_path, f"{target_base}{ext}")
+            tmp_part_path = f"{target_path}.part"
+            _shutil.copyfile(entry["path"], tmp_part_path)
         else:
             raise ValueError(f"Unbekannter Artwork-Modus: {item_mode}")
 
@@ -3733,6 +3757,7 @@ def resolve_mediathek_url_metadata(url):
         return {
             "url": val, "title": fb, "plot": "", "year": "", "release_date": "",
             "channel": _infer_mediathek_channel_from_url(val), "duration_seconds": None, "genres": ["Dokumentarfilm"],
+            "image_urls": [],
         } if fb else None
 
     jsonld = _extract_jsonld_video_info(html_text, max_depth=6)
@@ -3758,10 +3783,12 @@ def resolve_mediathek_url_metadata(url):
         channel = _infer_mediathek_channel_from_url(val) or channel
     release_date = str(jsonld.get("release_date") or "").strip()
     year = str(jsonld.get("year") or "").strip() or (release_date[:4] if len(release_date) >= 4 else "")
+    image_urls = _extract_mediathek_image_urls_from_html(html_text, base_url=val)
     return {
         "url": val, "title": title, "plot": plot, "year": year, "release_date": release_date,
         "channel": channel, "duration_seconds": jsonld.get("duration_seconds"),
         "genres": list(jsonld.get("genres") or ["Dokumentarfilm"]),
+        "image_urls": image_urls,
     }
 
 
@@ -4189,6 +4216,1221 @@ def fetch_mediathek_episodes(topic):
     except Exception as e:
         print(f"[fetch_mediathek_episodes] Error: {e}", file=sys.stderr)
         return {}
+
+
+# --- Ephemeral Artwork Staging Store, IP-Pinned Broadcaster Fetch & Doku Artwork Pipeline (ROADMAP #108) ---
+
+import contextlib as _contextlib
+import copy as _copy
+import http.client as _http_client
+import secrets as _secrets
+import shutil as _shutil
+import ssl as _ssl
+import stat as _stat
+import struct as _struct
+import tempfile as _tempfile
+import urllib.error as _urllib_error
+
+ARTWORK_STAGE_DIR = os.path.join(_tempfile.gettempdir(), "mw_artwork_stage")
+MAX_STAGED_FILES = 200
+MAX_STAGED_BYTES = 150 * 1024 * 1024  # 150 MiB
+STAGED_TTL_SECONDS = 86400  # 24 h
+_STAGED_ID_RE = re.compile(r"^[a-f0-9]{32}$")
+_STAGED_FILENAME_RE = re.compile(r"^([a-f0-9]{32})(\.jpg|\.png)$")
+_STAGED_EXT_TO_MIME = {".jpg": "image/jpeg", ".png": "image/png"}
+_STAGED_ARTWORK_LOCK = _threading.Lock()
+_STAGED_ARTWORK_REGISTRY = _collections.OrderedDict()
+_STAGED_ARTWORK_TOTAL_BYTES = 0
+_STAGED_ARTWORK_INITIALIZED_DIR = None
+_DOKU_ARTWORK_CACHE = _collections.OrderedDict()
+_DOKU_ARTWORK_CACHE_MAX = 64
+_DOKU_INFLIGHT_LOCKS = {}
+
+
+def _ensure_staged_dir_initialized_locked():
+    """Ensure the ephemeral staging directory exists (0o700), sweep stale/stray files, and adopt surviving entries."""
+    global _STAGED_ARTWORK_INITIALIZED_DIR, _STAGED_ARTWORK_TOTAL_BYTES
+    stage_dir = ARTWORK_STAGE_DIR
+    os.makedirs(stage_dir, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(stage_dir, 0o700)
+    except OSError:
+        pass
+    if _STAGED_ARTWORK_INITIALIZED_DIR != stage_dir:
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        adopted = []
+        try:
+            real_stage = os.path.realpath(stage_dir)
+            for fname in os.listdir(stage_dir):
+                fpath = os.path.join(stage_dir, fname)
+                try:
+                    if os.path.islink(fpath):
+                        continue
+                    st = os.lstat(fpath)
+                    if not _stat.S_ISREG(st.st_mode):
+                        continue
+                    age = now_wall - st.st_mtime
+                    match = _STAGED_FILENAME_RE.fullmatch(fname)
+                    if age > STAGED_TTL_SECONDS or match is None or st.st_size <= 0 or st.st_size > MAX_STAGED_BYTES:
+                        os.remove(fpath)
+                        continue
+                    real_file = os.path.realpath(fpath)
+                    if os.path.commonpath([real_stage, real_file]) != real_stage:
+                        continue
+                    cid, ext = match.group(1), match.group(2)
+                    adopted.append((st.st_mtime, cid, ext, real_file, st.st_size, max(0.0, age)))
+                except (OSError, ValueError):
+                    pass
+        except OSError:
+            pass
+        adopted.sort(key=lambda item: (item[0], item[1]))
+        for _, cid, ext, real_file, fsize, age in adopted:
+            if cid in _STAGED_ARTWORK_REGISTRY:
+                continue
+            _STAGED_ARTWORK_REGISTRY[cid] = {
+                "id": cid, "path": real_file, "ext": ext,
+                "content_type": _STAGED_EXT_TO_MIME[ext], "size": fsize,
+                "width": 0, "height": 0, "created_at": now_mono - age,
+            }
+            _STAGED_ARTWORK_TOTAL_BYTES += fsize
+        while _STAGED_ARTWORK_REGISTRY and (
+            len(_STAGED_ARTWORK_REGISTRY) > MAX_STAGED_FILES
+            or _STAGED_ARTWORK_TOTAL_BYTES > MAX_STAGED_BYTES
+        ):
+            _, entry = _STAGED_ARTWORK_REGISTRY.popitem(last=False)
+            _STAGED_ARTWORK_TOTAL_BYTES = max(0, _STAGED_ARTWORK_TOTAL_BYTES - entry["size"])
+            _unlink_quiet(entry["path"])
+        _STAGED_ARTWORK_INITIALIZED_DIR = stage_dir
+    return stage_dir
+
+
+def _unlink_quiet(path):
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _sweep_expired_staged_locked(now_mono):
+    global _STAGED_ARTWORK_TOTAL_BYTES
+    for cid in [k for k, e in _STAGED_ARTWORK_REGISTRY.items() if (now_mono - e["created_at"]) > STAGED_TTL_SECONDS]:
+        entry = _STAGED_ARTWORK_REGISTRY.pop(cid, None)
+        if entry:
+            _STAGED_ARTWORK_TOTAL_BYTES = max(0, _STAGED_ARTWORK_TOTAL_BYTES - entry["size"])
+            _unlink_quiet(entry["path"])
+
+
+def _evict_staged_if_needed_locked(incoming_bytes):
+    global _STAGED_ARTWORK_TOTAL_BYTES
+    while _STAGED_ARTWORK_REGISTRY and (
+        len(_STAGED_ARTWORK_REGISTRY) >= MAX_STAGED_FILES
+        or (_STAGED_ARTWORK_TOTAL_BYTES + incoming_bytes) > MAX_STAGED_BYTES
+    ):
+        _, entry = _STAGED_ARTWORK_REGISTRY.popitem(last=False)
+        _STAGED_ARTWORK_TOTAL_BYTES = max(0, _STAGED_ARTWORK_TOTAL_BYTES - entry["size"])
+        _unlink_quiet(entry["path"])
+
+
+def _stage_artwork_commit(write_part_fn, size, ext=".jpg", width=0, height=0):
+    global _STAGED_ARTWORK_TOTAL_BYTES
+    norm_ext = ".jpg" if str(ext or ".jpg").lower() == ".jpeg" else str(ext or ".jpg").lower()
+    if norm_ext not in _STAGED_EXT_TO_MIME:
+        raise ValueError(f"Nicht unterstützte Staged-Bildendung: {ext}")
+    if size <= 0 or size > MAX_STAGED_BYTES:
+        raise ValueError("Ungültige Dateigröße für Staging.")
+
+    candidate_id = _secrets.token_hex(16)
+    now_mono = time.monotonic()
+    with _STAGED_ARTWORK_LOCK:
+        stage_dir = _ensure_staged_dir_initialized_locked()
+        _sweep_expired_staged_locked(now_mono)
+        _evict_staged_if_needed_locked(size)
+        target_path = os.path.join(stage_dir, f"{candidate_id}{norm_ext}")
+        part_path = f"{target_path}.part"
+        try:
+            write_part_fn(part_path)
+            os.replace(part_path, target_path)
+            try:
+                os.chmod(target_path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            _unlink_quiet(part_path)
+            raise
+        entry = {
+            "id": candidate_id, "path": os.path.realpath(target_path), "ext": norm_ext,
+            "content_type": _STAGED_EXT_TO_MIME[norm_ext], "size": size,
+            "width": int(width or 0), "height": int(height or 0), "created_at": now_mono,
+        }
+        _STAGED_ARTWORK_REGISTRY[candidate_id] = entry
+        _STAGED_ARTWORK_REGISTRY.move_to_end(candidate_id)
+        _STAGED_ARTWORK_TOTAL_BYTES += size
+        return dict(entry)
+
+
+def stage_artwork_bytes(raw_bytes, ext=".jpg", width=0, height=0):
+    """Store validated image bytes in the ephemeral staging store under an opaque 32-hex ID."""
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+        raise ValueError("Leere Bilddaten können nicht gestaged werden.")
+    def _write(part_path):
+        with open(part_path, "wb") as fh:
+            fh.write(raw_bytes)
+    return _stage_artwork_commit(_write, len(raw_bytes), ext=ext, width=width, height=height)
+
+
+def stage_artwork_file(source_path, ext=".jpg", width=0, height=0):
+    """Copy a validated/re-encoded image file into the ephemeral staging store."""
+    if not source_path or not os.path.isfile(source_path):
+        raise ValueError("Quellbild für Staging existiert nicht.")
+    return _stage_artwork_commit(
+        lambda part_path: _shutil.copyfile(source_path, part_path),
+        os.path.getsize(source_path), ext=ext, width=width, height=height,
+    )
+
+
+def get_staged_artwork_entry(candidate_id):
+    """Look up a staged artwork entry by strict 32-hex ID with realpath confinement."""
+    global _STAGED_ARTWORK_TOTAL_BYTES
+    if not isinstance(candidate_id, str) or not _STAGED_ID_RE.fullmatch(candidate_id):
+        return None
+    now_mono = time.monotonic()
+    with _STAGED_ARTWORK_LOCK:
+        _ensure_staged_dir_initialized_locked()
+        _sweep_expired_staged_locked(now_mono)
+        entry = _STAGED_ARTWORK_REGISTRY.get(candidate_id)
+        if entry is None:
+            return None
+        try:
+            real_stage = os.path.realpath(ARTWORK_STAGE_DIR)
+            real_file = os.path.realpath(entry["path"])
+            confined = os.path.commonpath([real_stage, real_file]) == real_stage and os.path.isfile(real_file)
+        except (OSError, ValueError):
+            confined = False
+        if not confined:
+            removed = _STAGED_ARTWORK_REGISTRY.pop(candidate_id, None)
+            if removed:
+                _STAGED_ARTWORK_TOTAL_BYTES = max(0, _STAGED_ARTWORK_TOTAL_BYTES - removed["size"])
+            return None
+        _STAGED_ARTWORK_REGISTRY.move_to_end(candidate_id)
+        out = dict(entry)
+        out["path"] = real_file
+        return out
+
+
+def _detect_image_magic(raw_bytes):
+    """Detect genuine JPEG, PNG, or WebP magic bytes; reject SVG, HTML, GIF, and others."""
+    if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) < 12:
+        return None
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def _parse_image_dimensions(raw_bytes):
+    """Pure-Python header dimension parser for PNG (IHDR), WebP (VP8/VP8L/VP8X), and JPEG (length-skipping APP0..15)."""
+    fmt = _detect_image_magic(raw_bytes)
+    if fmt is None:
+        return None
+    data, length = bytes(raw_bytes), len(raw_bytes)
+    if fmt == ".png":
+        if length < 24 or _struct.unpack(">I", data[8:12])[0] != 13 or data[12:16] != b"IHDR":
+            return None
+        w, h = _struct.unpack(">II", data[16:24])
+        return (w, h) if (w > 0 and h > 0) else None
+    if fmt == ".webp":
+        if length < 24:
+            return None
+        cid = data[12:16]
+        if cid == b"VP8X" and length >= 30:
+            w, h = 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
+            return (w, h) if (w > 0 and h > 0) else None
+        if cid == b"VP8L" and length >= 25 and data[20] == 0x2F:
+            bits = _struct.unpack("<I", data[21:25])[0]
+            w, h = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+            return (w, h) if (w > 0 and h > 0) else None
+        if cid == b"VP8 " and length >= 30 and data[23:26] == b"\x9d\x01\x2a":
+            rw, rh = _struct.unpack("<HH", data[26:30])
+            w, h = rw & 0x3FFF, rh & 0x3FFF
+            return (w, h) if (w > 0 and h > 0) else None
+        return None
+
+    # JPEG segment scanner: jumps APP0..APP15 by declared length to avoid EXIF thumbnail SOF0 spoofing
+    sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+    pos = 2
+    while pos < length and data[pos] == 0xFF:
+        while pos < length and data[pos] == 0xFF:
+            pos += 1
+        if pos >= length:
+            break
+        marker = data[pos]
+        pos += 1
+        if marker in (0x00, 0x01, 0xD8) or (0xD0 <= marker <= 0xD7):
+            continue
+        if marker in (0xD9, 0xDA) or pos + 2 > length:
+            break
+        seg_len = _struct.unpack(">H", data[pos:pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > length:
+            break
+        if marker in sof_markers:
+            if seg_len < 7:
+                return None
+            h, w = _struct.unpack(">HH", data[pos + 3:pos + 7])
+            return (w, h) if (w > 0 and h > 0) else None
+        pos += seg_len
+    return None
+
+
+def _validate_image_bytes_for_reencode(raw_bytes, max_bytes=MAX_REMOTE_IMAGE_BYTES):
+    """Verify magic bytes, byte bound, minimum dimensions (>= 320x180), and pixel-flood cap (<= 36 MP)."""
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+        raise ValueError("Leere Bilddaten.")
+    if len(raw_bytes) > max_bytes:
+        raise ValueError(f"Bild überschreitet das Größenlimit ({max_bytes} Bytes).")
+    ext = _detect_image_magic(raw_bytes)
+    if ext is None:
+        raise ValueError("Ungültiges Bildformat: Nur echte JPEG-, PNG- oder WebP-Daten erlaubt.")
+    dims = _parse_image_dimensions(raw_bytes)
+    if dims is None:
+        raise ValueError("Bildabmessungen konnten nicht sicher aus dem Header gelesen werden.")
+    width, height = dims
+    if width < MIN_ARTWORK_WIDTH or height < MIN_ARTWORK_HEIGHT:
+        raise ValueError(f"Bild zu klein ({width}x{height}, mindestens {MIN_ARTWORK_WIDTH}x{MIN_ARTWORK_HEIGHT}).")
+    if (width * height) > MAX_ARTWORK_PIXELS:
+        raise ValueError(f"Bild überschreitet die maximale Pixelzahl ({width}x{height} > {MAX_ARTWORK_PIXELS} px).")
+    return ext, width, height
+
+
+def _is_hostname_in_domains(hostname, allowed_domains):
+    host = (hostname or "").lower().rstrip(".")
+    return bool(host) and any(host == d or host.endswith("." + d) for d in allowed_domains)
+
+
+class _DeadlineGuard:
+    """Enforces a hard total wall-clock deadline by closing registered sockets/streams on expiry."""
+
+    def __init__(self, deadline):
+        self.deadline = float(deadline)
+        self._lock = _threading.Lock()
+        self._targets = []
+        self._expired = False
+        self._cancelled = False
+        remaining = max(0.0, self.deadline - time.monotonic())
+        self._timer = _threading.Timer(remaining, self._on_expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    @property
+    def expired(self):
+        return self._expired or time.monotonic() >= self.deadline
+
+    def remaining(self):
+        rem = self.deadline - time.monotonic()
+        if rem <= 0 or self._expired:
+            raise TimeoutError("Gesamt-Zeitbudget überschritten.")
+        return rem
+
+    def register(self, obj):
+        if obj is None:
+            return
+        should_abort = False
+        with self._lock:
+            if self._expired:
+                should_abort = True
+            elif not self._cancelled:
+                self._targets.append(obj)
+        if should_abort:
+            self._abort_target(obj)
+
+    @staticmethod
+    def _abort_target(obj):
+        try:
+            if hasattr(obj, "shutdown"):
+                obj.shutdown(_socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            if hasattr(obj, "close"):
+                obj.close()
+        except Exception:
+            pass
+
+    def _on_expire(self):
+        with self._lock:
+            if self._cancelled:
+                return
+            self._expired = True
+            targets = list(self._targets)
+            self._targets.clear()
+        for obj in targets:
+            self._abort_target(obj)
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            self._targets.clear()
+        self._timer.cancel()
+
+
+def _resolve_addrinfo_with_deadline(hostname, port, deadline=None):
+    """Resolve DNS bounded by a shared monotonic deadline without blocking past timeout."""
+    if deadline is None:
+        return _socket.getaddrinfo(hostname, port)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(f"DNS-Zeitbudget für '{hostname}' überschritten.")
+    result_box, error_box = [], []
+
+    def _worker():
+        try:
+            result_box.append(_socket.getaddrinfo(hostname, port))
+        except Exception as exc:
+            error_box.append(exc)
+
+    worker = _threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    worker.join(timeout=remaining)
+    if worker.is_alive():
+        raise TimeoutError(f"DNS-Auflösung für '{hostname}' überschreitet das Gesamt-Zeitbudget.")
+    if error_box:
+        raise error_box[0]
+    return result_box[0] if result_box else []
+
+
+def _validate_pinned_url(url, allowed_domains, allowed_schemes=("https",), deadline=None):
+    """Validate URL syntax, allowlist, port, credentials, and all DNS IPs; return pinned IP."""
+    if not isinstance(url, str) or len(url) > MAX_ARTWORK_URL_LENGTH or any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        raise ValueError("Ungültige URL (Länge oder Steuerzeichen).")
+    val = url.strip()
+    if not val:
+        raise ValueError("Leere URL.")
+    parsed = urllib.parse.urlparse(val)
+    scheme = parsed.scheme.lower()
+    if scheme not in allowed_schemes:
+        raise ValueError(f"Nicht erlaubtes URL-Schema: {scheme or '(leer)'}")
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        raise ValueError("URL-Zugangsdaten sind nicht erlaubt.")
+    try:
+        explicit_port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Ungültiger Port in URL: {exc}") from exc
+    expected_port = 443 if scheme == "https" else 80
+    if explicit_port not in (None, expected_port):
+        raise ValueError(f"Nicht erlaubter Port: {explicit_port}")
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not _is_hostname_in_domains(hostname, allowed_domains):
+        raise ValueError(f"Domain nicht auf der Allowlist: {hostname or val}")
+    try:
+        addrinfo = _resolve_addrinfo_with_deadline(hostname, expected_port, deadline=deadline)
+    except TimeoutError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"DNS-Auflösung für '{hostname}' fehlgeschlagen: {exc}") from exc
+    if not addrinfo:
+        raise ValueError(f"Keine Ziel-IPs für '{hostname}' gefunden.")
+    validated_ips = []
+    for entry in addrinfo:
+        ip_str = entry[4][0] if len(entry) > 4 and entry[4] else ""
+        if not _is_public_global_ip(ip_str):
+            raise ValueError(f"Nicht-öffentliche Ziel-IP blockiert ({hostname} -> {ip_str}).")
+        validated_ips.append(ip_str)
+    return val, scheme, hostname, expected_port, validated_ips[0]
+
+
+def _remaining_conn_timeout(conn):
+    guard = getattr(conn, "_deadline_guard", None)
+    deadline = getattr(conn, "_deadline", None)
+    if guard is not None:
+        rem = guard.remaining()
+        return min(conn.timeout, rem) if isinstance(conn.timeout, (int, float)) else rem
+    if deadline is not None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("Gesamt-Zeitbudget überschritten.")
+        return min(conn.timeout, rem) if isinstance(conn.timeout, (int, float)) else rem
+    return conn.timeout
+
+
+def _conn_deadline_expired(conn):
+    guard = getattr(conn, "_deadline_guard", None)
+    deadline = getattr(conn, "_deadline", None)
+    return bool((guard is not None and guard.expired) or (deadline is not None and time.monotonic() >= deadline))
+
+
+class _PinnedHTTPConnection(_http_client.HTTPConnection):
+    def __init__(self, host, port=None, pinned_ip=None, deadline=None, deadline_guard=None, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ip = pinned_ip
+        self._deadline = deadline
+        self._deadline_guard = deadline_guard
+
+    def connect(self):
+        if not self._pinned_ip:
+            raise ValueError("Keine gepinnte Ziel-IP für HTTP-Verbindung gesetzt.")
+        tcp_timeout = _remaining_conn_timeout(self)
+        self.sock = _socket.create_connection((self._pinned_ip, self.port), tcp_timeout, self.source_address)
+        if self._deadline_guard is not None:
+            self._deadline_guard.register(self.sock)
+        if self._deadline is not None or self._deadline_guard is not None:
+            try:
+                self.sock.settimeout(_remaining_conn_timeout(self))
+            except TimeoutError:
+                self.close()
+                raise
+        if self._tunnel_host:
+            self._tunnel()
+
+    def getresponse(self, *args, **kwargs):
+        if self.sock is not None and (self._deadline is not None or self._deadline_guard is not None):
+            self.sock.settimeout(_remaining_conn_timeout(self))
+        try:
+            resp = super().getresponse(*args, **kwargs)
+        except Exception:
+            if _conn_deadline_expired(self):
+                raise TimeoutError("Gesamt-Zeitbudget beim Header-Lesen überschritten.")
+            raise
+        if _conn_deadline_expired(self):
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise TimeoutError("Gesamt-Zeitbudget beim Header-Lesen überschritten.")
+        return resp
+
+
+class _PinnedHTTPSConnection(_http_client.HTTPSConnection):
+    def __init__(self, host, port=None, pinned_ip=None, server_hostname=None, deadline=None, deadline_guard=None, **kwargs):
+        if kwargs.get("context") is None:
+            kwargs["context"] = _ssl.create_default_context()
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ip = pinned_ip
+        self._server_hostname = server_hostname or self.host
+        self._deadline = deadline
+        self._deadline_guard = deadline_guard
+
+    def connect(self):
+        if not self._pinned_ip:
+            raise ValueError("Keine gepinnte Ziel-IP für HTTPS-Verbindung gesetzt.")
+        tcp_timeout = _remaining_conn_timeout(self)
+        raw_sock = _socket.create_connection((self._pinned_ip, self.port), tcp_timeout, self.source_address)
+        try:
+            if self._deadline_guard is not None:
+                self._deadline_guard.register(raw_sock)
+            if self._deadline is not None or self._deadline_guard is not None:
+                raw_sock.settimeout(_remaining_conn_timeout(self))
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._server_hostname)
+            if self._deadline_guard is not None:
+                self._deadline_guard.register(self.sock)
+            if self._deadline is not None or self._deadline_guard is not None:
+                self.sock.settimeout(_remaining_conn_timeout(self))
+        except Exception:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+            if _conn_deadline_expired(self):
+                raise TimeoutError("Gesamt-Zeitbudget beim TLS-Handshake überschritten.")
+            raise
+
+    def getresponse(self, *args, **kwargs):
+        if self.sock is not None and (self._deadline is not None or self._deadline_guard is not None):
+            self.sock.settimeout(_remaining_conn_timeout(self))
+        try:
+            resp = super().getresponse(*args, **kwargs)
+        except Exception:
+            if _conn_deadline_expired(self):
+                raise TimeoutError("Gesamt-Zeitbudget beim Header-Lesen überschritten.")
+            raise
+        if _conn_deadline_expired(self):
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise TimeoutError("Gesamt-Zeitbudget beim Header-Lesen überschritten.")
+        return resp
+
+
+def _clamp_req_deadline(req):
+    deadline = getattr(req, "_mw_deadline", None)
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Gesamt-Zeitbudget überschritten.")
+        req.timeout = min(req.timeout or remaining, remaining)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, allow_http=False):
+        super().__init__()
+        self._allow_http = bool(allow_http)
+
+    def http_open(self, req):
+        if not self._allow_http:
+            raise ValueError("HTTP ist für diesen Abruf nicht erlaubt.")
+        pinned_ip = getattr(req, "_mw_pinned_ip", None)
+        if not pinned_ip:
+            raise ValueError("Keine gepinnte Ziel-IP für HTTP-Request gesetzt.")
+        _clamp_req_deadline(req)
+        return self.do_open(
+            _PinnedHTTPConnection, req, pinned_ip=pinned_ip,
+            deadline=getattr(req, "_mw_deadline", None),
+            deadline_guard=getattr(req, "_mw_deadline_guard", None),
+        )
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context=None):
+        super().__init__(context=context or _ssl.create_default_context())
+
+    def https_open(self, req):
+        pinned_ip = getattr(req, "_mw_pinned_ip", None)
+        server_hostname = getattr(req, "_mw_server_hostname", None)
+        if not pinned_ip or not server_hostname:
+            raise ValueError("Keine gepinnte Ziel-IP für HTTPS-Request gesetzt.")
+        _clamp_req_deadline(req)
+        return self.do_open(
+            _PinnedHTTPSConnection, req, context=self._context,
+            pinned_ip=pinned_ip, server_hostname=server_hostname,
+            deadline=getattr(req, "_mw_deadline", None),
+            deadline_guard=getattr(req, "_mw_deadline_guard", None),
+        )
+
+
+class _PinnedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler re-validating allowlist, scheme, port, and DNS IP pinning on every hop."""
+
+    def __init__(self, allowed_domains, allowed_schemes=("https",), max_redirects=2):
+        super().__init__()
+        self._allowed_domains = allowed_domains
+        self._allowed_schemes = allowed_schemes
+        self.max_redirects = self.max_redirections = max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_url = urllib.parse.urljoin(req.full_url, newurl)
+        hop_count = getattr(req, "_mw_redirect_count", 0) + 1
+        if hop_count > self.max_redirects:
+            raise ValueError(f"Zu viele Weiterleitungen (max. {self.max_redirects}): {resolved_url}")
+        deadline = getattr(req, "_mw_deadline", None)
+        guard = getattr(req, "_mw_deadline_guard", None)
+        if (guard is not None and guard.expired) or (deadline is not None and (deadline - time.monotonic()) <= 0):
+            raise TimeoutError("Gesamt-Zeitbudget bei Weiterleitung überschritten.")
+        val, _, hostname, _, pinned_ip = _validate_pinned_url(
+            resolved_url, self._allowed_domains, self._allowed_schemes, deadline=deadline
+        )
+        if (guard is not None and guard.expired) or (deadline is not None and (deadline - time.monotonic()) <= 0):
+            raise TimeoutError("Gesamt-Zeitbudget bei Weiterleitung überschritten.")
+        new_req = super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, val)
+        if new_req is not None:
+            new_req._mw_redirect_count, new_req._mw_pinned_ip = hop_count, pinned_ip
+            new_req._mw_server_hostname, new_req._mw_deadline = hostname, deadline
+            new_req._mw_deadline_guard = guard
+        return new_req
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        newurl = next((headers.get(k) for k in ("location", "Location", "LOCATION", "uri", "URI") if headers and hasattr(headers, "get") and headers.get(k)), None)
+        if not newurl:
+            raise _urllib_error.HTTPError(req.full_url, code, msg, headers, fp)
+        new_req = self.redirect_request(req, fp, code, msg, headers, urllib.parse.urljoin(req.full_url, newurl))
+        if new_req is None:
+            return None
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
+        deadline = getattr(new_req, "_mw_deadline", None)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Gesamt-Zeitbudget bei Weiterleitung überschritten.")
+            return self.parent.open(new_req, timeout=remaining)
+        return self.parent.open(new_req)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _build_pinned_opener(allowed_domains, allowed_schemes=("https",), max_redirects=2):
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        _PinnedHTTPHandler(allow_http=("http" in allowed_schemes)),
+        _PinnedHTTPSHandler(),
+        _PinnedRedirectHandler(allowed_domains, allowed_schemes, max_redirects=max_redirects),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.UnknownHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+def _extract_response_socket(response):
+    for candidate in (
+        getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None),
+        getattr(getattr(response, "fp", None), "_sock", None),
+        getattr(response, "_sock", None),
+    ):
+        if candidate is not None and hasattr(candidate, "settimeout"):
+            return candidate
+    return None
+
+
+def _read_stream_bounded(response, max_bytes, deadline=None, chunk_size=65536, deadline_guard=None):
+    chunks, total = [], 0
+    sock = _extract_response_socket(response)
+    if deadline_guard is not None:
+        deadline_guard.register(sock)
+        deadline_guard.register(response)
+    read_fn = getattr(response, "read1", None)
+    if not callable(read_fn):
+        read_fn = response.read
+
+    while True:
+        if (deadline_guard is not None and deadline_guard.expired) or (deadline is not None and time.monotonic() >= deadline):
+            raise TimeoutError("Gesamt-Zeitbudget beim Lesen überschritten.")
+        if sock is not None and deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Gesamt-Zeitbudget beim Lesen überschritten.")
+            try:
+                sock.settimeout(remaining)
+            except OSError:
+                pass
+        try:
+            chunk = read_fn(min(chunk_size, (max_bytes - total) + 1))
+        except TypeError:
+            chunk = response.read()
+            if (deadline_guard is not None and deadline_guard.expired) or (deadline is not None and time.monotonic() > deadline):
+                raise TimeoutError("Gesamt-Zeitbudget beim Lesen überschritten.")
+            if len(chunk or b"") > max_bytes:
+                raise ValueError(f"Antwort überschreitet Größenlimit (> {max_bytes} Bytes).")
+            return chunk or b""
+        except Exception:
+            if (deadline_guard is not None and deadline_guard.expired) or (deadline is not None and time.monotonic() >= deadline):
+                raise TimeoutError("Gesamt-Zeitbudget beim Lesen überschritten.")
+            raise
+        if (deadline_guard is not None and deadline_guard.expired) or (deadline is not None and time.monotonic() > deadline):
+            raise TimeoutError("Gesamt-Zeitbudget beim Lesen überschritten.")
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"Antwort überschreitet Größenlimit (> {max_bytes} Bytes).")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _fetch_pinned_bytes(url, allowed_domains, allowed_schemes=("https",), max_bytes=MAX_REMOTE_IMAGE_BYTES, max_redirects=2, total_timeout=3.0, accept_header="*/*", context=""):
+    """Fetch bytes via socket-IP-pinned opener with hard <=3s total budget and retry ONLY on 502/503 (max 1)."""
+    deadline = time.monotonic() + float(total_timeout)
+    guard = _DeadlineGuard(deadline)
+    try:
+        val, _, hostname, _, pinned_ip = _validate_pinned_url(url, allowed_domains, allowed_schemes, deadline=deadline)
+        opener = _build_pinned_opener(allowed_domains, allowed_schemes, max_redirects=max_redirects)
+        for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or guard.expired:
+                raise TimeoutError(f"Zeitbudget ({total_timeout}s) überschritten ({context or val}).")
+            if attempt > 0:
+                val, _, hostname, _, pinned_ip = _validate_pinned_url(val, allowed_domains, allowed_schemes, deadline=deadline)
+            req = urllib.request.Request(
+                val,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
+                    "Accept": accept_header,
+                },
+            )
+            req._mw_pinned_ip, req._mw_server_hostname = pinned_ip, hostname
+            req._mw_deadline, req._mw_deadline_guard, req._mw_redirect_count = deadline, guard, 0
+            try:
+                with opener.open(req, timeout=remaining) as resp:
+                    return (
+                        _read_stream_bounded(resp, max_bytes=max_bytes, deadline=deadline, deadline_guard=guard),
+                        getattr(resp, "headers", None),
+                    )
+            except _urllib_error.HTTPError as exc:
+                if exc.code in (502, 503) and attempt == 0 and (deadline - time.monotonic()) > 0.25:
+                    time.sleep(min(0.15, (deadline - time.monotonic()) / 4.0))
+                    continue
+                raise
+            except (_urllib_error.URLError, _http_client.HTTPException, OSError):
+                if guard.expired or time.monotonic() >= deadline:
+                    raise TimeoutError(f"Zeitbudget ({total_timeout}s) überschritten ({context or val}).")
+                raise
+        raise TimeoutError(f"Zeitbudget ({total_timeout}s) überschritten ({context or val}).")
+    finally:
+        guard.cancel()
+
+
+def _fetch_mediathek_artwork_page_safe(url, max_bytes=MAX_HTML_RESPONSE_BYTES, max_redirects=2, timeout=3.0):
+    """On-demand Step-3 HTML fetch on MEDIATHEK_URL_DOMAINS using IP pinning and strict <=3s budget."""
+    raw, _ = _fetch_pinned_bytes(
+        url, MEDIATHEK_URL_DOMAINS, ("http", "https"), max_bytes=max_bytes,
+        max_redirects=max_redirects, total_timeout=timeout,
+        accept_header="text/html,application/xhtml+xml;q=0.9,*/*;q=0.8", context=f"Mediathek Artwork-HTML {url}",
+    )
+    return raw.decode("utf-8", errors="replace")
+
+
+def _fetch_mediathek_image_bytes_safe(url, max_bytes=MAX_REMOTE_IMAGE_BYTES, max_redirects=2, timeout=3.0):
+    """Fetch a remote broadcaster image over HTTPS:443 with IP pinning, byte cap, magic & dimension validation."""
+    raw, headers = _fetch_pinned_bytes(
+        url, MEDIATHEK_IMAGE_DOMAINS, ("https",), max_bytes=max_bytes,
+        max_redirects=max_redirects, total_timeout=timeout,
+        accept_header="image/jpeg,image/png,image/webp;q=0.9,*/*;q=0.1", context=f"Mediathek Senderbild {url}",
+    )
+    if headers is not None and hasattr(headers, "get"):
+        ctype = str(headers.get("Content-Type") or headers.get("content-type") or "").split(";")[0].strip().lower()
+        if ctype in ("image/svg+xml", "text/html", "application/xhtml+xml", "image/gif"):
+            raise ValueError(f"Nicht erlaubter Bild-Content-Type: {ctype}")
+    ext, width, height = _validate_image_bytes_for_reencode(raw, max_bytes=max_bytes)
+    return raw, ext, width, height
+
+
+_INLINE_BROADCASTER_CDN_RE = re.compile(
+    r"""https://(?:api-cdn\.arte\.tv/img/v2/image/|api\.ardmediathek\.de/image-service/)[^\s"'<>\\)]+""",
+    re.IGNORECASE,
+)
+_ARTE_IMG_BASE_RE = re.compile(r"^(https://api-cdn\.arte\.tv/img/v2/image/[A-Za-z0-9_-]+)(?:/|$)", re.IGNORECASE)
+_ZDF_DIM_SUFFIX_RE = re.compile(r"~(?:\d+x\d+|original)$", re.IGNORECASE)
+_SRF_WIDTH_PATH_RE = re.compile(r"/width/\d+", re.IGNORECASE)
+
+
+def _extract_mediathek_image_urls_from_html(html_text, base_url=""):
+    """Extract og:image / twitter:image, JSON-LD image/thumbnailUrl, and known broadcaster CDN URLs."""
+    if not html_text or not isinstance(html_text, str):
+        return []
+    seen, urls = set(), []
+
+    def _add(raw_url):
+        if not isinstance(raw_url, str):
+            return
+        cleaned = _html.unescape(raw_url).replace("\\/", "/").strip().strip("\"'")
+        if not cleaned or cleaned.lower().startswith("data:"):
+            return
+        if base_url:
+            cleaned = urllib.parse.urljoin(base_url, cleaned)
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc and len(cleaned) <= MAX_ARTWORK_URL_LENGTH and cleaned not in seen:
+            seen.add(cleaned)
+            urls.append(cleaned)
+
+    wanted_meta = {"og:image", "og:image:secure_url", "twitter:image", "twitter:image:src"}
+    for tag_m in re.finditer(r"<meta\b[^>]*>", html_text, re.IGNORECASE | re.DOTALL):
+        tag = tag_m.group(0)
+        km = re.search(r"""\b(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.IGNORECASE)
+        if not km or (km.group(1) if km.group(1) is not None else km.group(2) or "").strip().lower() not in wanted_meta:
+            continue
+        cm = re.search(r"""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.IGNORECASE | re.DOTALL)
+        if cm:
+            _add(cm.group(1) if cm.group(1) is not None else cm.group(2))
+
+    def _collect_val(val, depth=0):
+        if depth > 4 or val is None:
+            return
+        if isinstance(val, str):
+            _add(val)
+        elif isinstance(val, dict):
+            for k in ("url", "contentUrl"):
+                if isinstance(val.get(k), str):
+                    _add(val[k])
+        elif isinstance(val, list):
+            for item in val:
+                _collect_val(item, depth + 1)
+
+    def _walk_ld(node, depth=0):
+        if depth > 6 or node is None:
+            return
+        if isinstance(node, list):
+            for item in node:
+                _walk_ld(item, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        for k in ("thumbnailUrl", "image"):
+            if k in node:
+                _collect_val(node[k])
+        if "@graph" in node:
+            _walk_ld(node["@graph"], depth + 1)
+        for k, v in node.items():
+            if k not in ("@graph", "thumbnailUrl", "image") and isinstance(v, (dict, list)):
+                _walk_ld(v, depth + 1)
+
+    for sm in re.finditer(r"""<script\b[^>]*type\s*=\s*(?:"application/ld\+json"|'application/ld\+json')[^>]*>(.*?)</script>""", html_text, re.IGNORECASE | re.DOTALL):
+        try:
+            _walk_ld(json.loads((sm.group(1) or "").strip()))
+        except Exception:
+            continue
+
+    for cdn_m in _INLINE_BROADCASTER_CDN_RE.finditer(html_text):
+        _add(cdn_m.group(0))
+    return urls[:24]
+
+
+def _rewrite_query_param(url, param_name, new_value=None):
+    parsed = urllib.parse.urlparse(url)
+    pairs = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if k.lower() != param_name.lower()]
+    if new_value is not None:
+        pairs.append((param_name, str(new_value)))
+    return urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(pairs)))
+
+
+def _upgrade_broadcaster_image_urls(raw_urls):
+    """Build fault-tolerant high-res 2:3 & 16:9 candidate URL groups with silent fallback to originals."""
+    groups, seen = [], set()
+
+    def _push(hint, cands):
+        dedup = list(dict.fromkeys(u for u in cands if u))
+        key = (hint, tuple(dedup))
+        if dedup and key not in seen:
+            seen.add(key)
+            groups.append({"hint": hint, "urls": dedup})
+
+    for raw in raw_urls or []:
+        url = str(raw or "").strip()
+        if not url:
+            continue
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if parsed.scheme.lower() != "https" or not _is_hostname_in_domains(host, MEDIATHEK_IMAGE_DOMAINS):
+            continue
+
+        arte_m = _ARTE_IMG_BASE_RE.match(url)
+        if arte_m:
+            base = arte_m.group(1)
+            _push("poster", [f"{base}/940x1410"])
+            _push("backdrop", [f"{base}/1920x1080", _rewrite_query_param(url, "type", None), url])
+            continue
+        if host == "api.ardmediathek.de" and "/image-service/" in parsed.path.lower():
+            u_w = url.replace("{width}", "1920").replace("%7Bwidth%7D", "1920")
+            if any(tok in u_w.lower() for tok in ("2x3", "portrait", "poster")):
+                _push("poster", [_rewrite_query_param(u_w, "w", "1200"), u_w, url])
+            else:
+                _push("backdrop", [_rewrite_query_param(u_w, "w", "1920"), u_w, url])
+            continue
+        if any(host == d or host.endswith("." + d) for d in ("zdf.de", "3sat.de")) and "/assets/" in parsed.path.lower() and _ZDF_DIM_SUFFIX_RE.search(parsed.path):
+            _push("backdrop", [
+                urllib.parse.urlunparse(parsed._replace(path=_ZDF_DIM_SUFFIX_RE.sub("~2400x1350", parsed.path))),
+                urllib.parse.urlunparse(parsed._replace(path=_ZDF_DIM_SUFFIX_RE.sub("~1920x1080", parsed.path))),
+                url,
+            ])
+            continue
+        if host == "il.srgssr.ch" or host.endswith(".srgssr.ch"):
+            if _SRF_WIDTH_PATH_RE.search(parsed.path):
+                _push("backdrop", [urllib.parse.urlunparse(parsed._replace(path=_SRF_WIDTH_PATH_RE.sub("/width/1920", parsed.path))), url])
+                continue
+            if "width=" in parsed.query.lower():
+                _push("backdrop", [_rewrite_query_param(url, "width", "1920"), url])
+                continue
+        _push("auto", [url])
+    return groups
+
+
+def _resolve_mediathek_artwork_source_urls(movie_id):
+    """Resolve raw broadcaster image URLs & channel label for both mediathek_item:api: and mediathek_item:url:."""
+    mid = str(movie_id or "").strip()
+    if not mid.startswith(("mediathek_item:url:", "mediathek_item:api:")):
+        return [], ""
+    cached = _cache_get_mediathek_item(mid)
+    page_url, channel = "", ""
+    if mid.startswith("mediathek_item:url:"):
+        if cached:
+            channel, page_url = str(cached.get("channel") or "").strip(), str(cached.get("url") or "").strip()
+            if isinstance(cached.get("image_urls"), list) and (cached["image_urls"] or cached.get("_artwork_html_fetched")):
+                return list(cached["image_urls"]), channel or _infer_mediathek_channel_from_url(page_url)
+        page_url = page_url or (_decode_mediathek_url_id(mid) or "")
+        channel = channel or _infer_mediathek_channel_from_url(page_url)
+    else:
+        if cached is None:
+            try:
+                cached, _ = _resolve_mediathek_item(mid)
+            except Exception as exc:
+                log_message(f"ℹ️ [Doku-Artwork] Mediathek-Item Re-Lookup fehlgeschlagen ({mid}): {exc}")
+                cached = None
+        if cached:
+            channel, page_url = str(cached.get("channel") or "").strip(), str(cached.get("url_website") or "").strip()
+            if isinstance(cached.get("image_urls"), list) and (cached["image_urls"] or cached.get("_artwork_html_fetched")):
+                return list(cached["image_urls"]), channel
+        channel = channel or str(_fallback_info_from_mediathek_id(mid).get("channel") or "").strip()
+
+    if not page_url or not _is_supported_mediathek_url(page_url):
+        return [], channel
+    try:
+        html_text = _fetch_mediathek_artwork_page_safe(page_url, max_bytes=MAX_HTML_RESPONSE_BYTES, max_redirects=2, timeout=3.0)
+        extracted = _extract_mediathek_image_urls_from_html(html_text, base_url=page_url)
+        updated = dict(cached or {"id": mid})
+        updated.setdefault("url" if mid.startswith("mediathek_item:url:") else "url_website", page_url)
+        if channel:
+            updated.setdefault("channel", channel)
+        updated["image_urls"], updated["_artwork_html_fetched"] = extracted, True
+        _cache_put_mediathek_item(mid, updated)
+        return extracted, channel or _infer_mediathek_channel_from_url(page_url)
+    except Exception as exc:
+        log_message(f"ℹ️ [Doku-Artwork] Senderseite nicht abrufbar ({page_url}): {exc}")
+        return [], channel
+
+
+def _classify_artwork_dimensions(width, height):
+    if not width or not height or width <= 0 or height <= 0:
+        return None
+    if height >= 450 and 0.55 <= (width / float(height)) <= 0.80:
+        return "poster_2x3"
+    return "backdrop_16x9" if width > height else None
+
+
+def _read_image_file_dimensions(filepath):
+    try:
+        with open(filepath, "rb") as fh:
+            return _parse_image_dimensions(fh.read(131072))
+    except OSError:
+        return None
+
+
+def _format_artwork_mmss(timestamp_sec):
+    mins, secs = divmod(max(0, int(round(float(timestamp_sec or 0)))), 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+def _make_staged_artwork_candidate(staged_id, source, badge, width, height, timestamp_sec=None):
+    url = f"/api/artwork/staged/{staged_id}"
+    return {
+        "id": staged_id, "staged_id": staged_id, "override": {"mode": "staged", "id": staged_id},
+        "url": url, "thumb_url": url, "preview_url": url, "source": source, "badge": badge,
+        "width": int(width or 0), "height": int(height or 0), "timestamp_sec": timestamp_sec,
+    }
+
+
+def _doku_cache_get(cache_key):
+    now_mono = time.monotonic()
+    with _STAGED_ARTWORK_LOCK:
+        entry = _DOKU_ARTWORK_CACHE.get(cache_key)
+        if entry is None or (now_mono - entry["created_at"]) > STAGED_TTL_SECONDS:
+            _DOKU_ARTWORK_CACHE.pop(cache_key, None)
+            return None
+        staged_ids, cached_res = list(entry["staged_ids"]), _copy.deepcopy(entry["result"])
+        _DOKU_ARTWORK_CACHE.move_to_end(cache_key)
+    for sid in staged_ids:
+        if get_staged_artwork_entry(sid) is None:
+            with _STAGED_ARTWORK_LOCK:
+                _DOKU_ARTWORK_CACHE.pop(cache_key, None)
+            return None
+    return cached_res
+
+
+def _doku_cache_put(cache_key, result, staged_ids):
+    with _STAGED_ARTWORK_LOCK:
+        _DOKU_ARTWORK_CACHE[cache_key] = {"created_at": time.monotonic(), "result": _copy.deepcopy(result), "staged_ids": list(staged_ids)}
+        _DOKU_ARTWORK_CACHE.move_to_end(cache_key)
+        while len(_DOKU_ARTWORK_CACHE) > _DOKU_ARTWORK_CACHE_MAX:
+            _DOKU_ARTWORK_CACHE.popitem(last=False)
+
+
+@_contextlib.contextmanager
+def _doku_cache_key_lock(cache_key):
+    """Serialize concurrent cache-miss computations per cache_key without holding _STAGED_ARTWORK_LOCK."""
+    with _STAGED_ARTWORK_LOCK:
+        slot = _DOKU_INFLIGHT_LOCKS.get(cache_key)
+        if slot is None:
+            slot = {"lock": _threading.Lock(), "waiters": 0}
+            _DOKU_INFLIGHT_LOCKS[cache_key] = slot
+        slot["waiters"] += 1
+        key_lock = slot["lock"]
+    key_lock.acquire()
+    try:
+        yield
+    finally:
+        key_lock.release()
+        with _STAGED_ARTWORK_LOCK:
+            cur = _DOKU_INFLIGHT_LOCKS.get(cache_key)
+            if cur is slot:
+                cur["waiters"] -= 1
+                if cur["waiters"] <= 0:
+                    _DOKU_INFLIGHT_LOCKS.pop(cache_key, None)
+
+
+def resolve_doku_artwork_candidates(movie_id="", project="", provider="", query="", year="", scene_offset=0, settings=None):
+    """Resolve curated broadcaster images, local covers, video scenes, and dual 2:3 posters without TMDb auto-match."""
+    from gui.core import media as _media
+
+    try:
+        norm_offset = int(scene_offset or 0) % 5
+    except (ValueError, TypeError):
+        norm_offset = 0
+    mid, proj = str(movie_id or "").strip(), str(project or "").strip()
+    inbox_dir = str((settings if isinstance(settings, dict) else load_settings()).get("inbox_dir") or "").strip()
+    project_info = _media.resolve_inbox_project_media(inbox_dir, proj) if (inbox_dir and proj) else None
+    project_real = project_info["project_real"] if project_info else ""
+    mtime_ns = int(project_info["mtime_ns"]) if project_info else 0
+    cache_enabled = bool(project_real or mid)
+    cache_key = (project_real, mtime_ns, mid, norm_offset)
+    if cache_enabled:
+        cached = _doku_cache_get(cache_key)
+        if cached is not None:
+            return cached
+
+    with (_doku_cache_key_lock(cache_key) if cache_enabled else _contextlib.nullcontext()):
+        if cache_enabled:
+            cached = _doku_cache_get(cache_key)
+            if cached is not None:
+                return cached
+
+        bc_posters, bc_backdrops, local_posters, local_backdrops, video_scenes = [], [], [], [], []
+        channel = ""
+
+        def _stage_classified(jpg_path, poster_bucket, backdrop_bucket):
+            dims = _read_image_file_dimensions(jpg_path)
+            if dims is None or dims[0] < MIN_ARTWORK_WIDTH or dims[1] < MIN_ARTWORK_HEIGHT:
+                return False
+            kind = _classify_artwork_dimensions(dims[0], dims[1])
+            if kind is None:
+                return False
+            staged = stage_artwork_file(jpg_path, ext=".jpg", width=dims[0], height=dims[1])
+            if kind == "poster_2x3" and not poster_bucket:
+                poster_bucket.append(staged)
+            elif kind == "backdrop_16x9" and not backdrop_bucket:
+                backdrop_bucket.append(staged)
+            return True
+
+        with _tempfile.TemporaryDirectory(prefix="mw_art_work_") as work_dir:
+            # Step A: Broadcaster images (IP-pinned HTTPS + mandatory ffmpeg re-encode)
+            if mid.startswith(("mediathek_item:api:", "mediathek_item:url:")):
+                raw_img_urls, channel = _resolve_mediathek_artwork_source_urls(mid)
+                for g_idx, group in enumerate(_upgrade_broadcaster_image_urls(raw_img_urls)[:6]):
+                    if (bc_posters and bc_backdrops) or (group["hint"] == "poster" and bc_posters) or (group["hint"] == "backdrop" and bc_backdrops):
+                        continue
+                    for u_idx, cand_url in enumerate(group["urls"]):
+                        try:
+                            raw_bytes, ext, _, _ = _fetch_mediathek_image_bytes_safe(cand_url)
+                            in_f = os.path.join(work_dir, f"bc_{g_idx}_{u_idx}{ext}")
+                            out_f = os.path.join(work_dir, f"bc_{g_idx}_{u_idx}_out.jpg")
+                            with open(in_f, "wb") as fh:
+                                fh.write(raw_bytes)
+                            if _media.reencode_artwork_to_jpeg(in_f, out_f) and _stage_classified(out_f, bc_posters, bc_backdrops):
+                                break
+                        except Exception as exc:
+                            log_message(f"ℹ️ [Doku-Artwork] Senderbild übersprungen ({cand_url}): {exc}")
+
+            # Step B & C: Local sidecars, embedded attached_pic & fast keyframe scenes
+            if project_info:
+                for sc_idx, sc_path in enumerate(project_info.get("sidecar_files") or []):
+                    if local_posters and local_backdrops:
+                        break
+                    try:
+                        with open(sc_path, "rb") as fh:
+                            _validate_image_bytes_for_reencode(fh.read(_media.MAX_LOCAL_SIDECAR_BYTES + 1), max_bytes=_media.MAX_LOCAL_SIDECAR_BYTES)
+                        out_f = os.path.join(work_dir, f"sidecar_{sc_idx}_out.jpg")
+                        if _media.reencode_artwork_to_jpeg(sc_path, out_f):
+                            _stage_classified(out_f, local_posters, local_backdrops)
+                    except Exception as exc:
+                        log_message(f"ℹ️ [Doku-Artwork] Sidecar übersprungen ({os.path.basename(sc_path)}): {exc}")
+
+                primary_video = project_info.get("primary_video")
+                if primary_video:
+                    probe = _media.probe_video_streams_for_artwork(primary_video)
+                    if probe.get("attached_pic_index") is not None:
+                        apic_out = os.path.join(work_dir, "attached_pic_out.jpg")
+                        if _media.extract_attached_pic_to_jpeg(primary_video, probe["attached_pic_index"], apic_out):
+                            _stage_classified(apic_out, local_posters, local_backdrops)
+                    if probe.get("video_stream_index") is not None:
+                        raw_scenes = _media.extract_video_scene_frames(
+                            primary_video, probe["video_stream_index"], probe.get("duration"), work_dir,
+                            scene_offset=norm_offset, is_bt2020=bool(probe.get("is_bt2020")),
+                            video_width=probe.get("width", 0), video_height=probe.get("height", 0),
+                        )
+                        for sc in raw_scenes[:4]:
+                            dims = _read_image_file_dimensions(sc["path"])
+                            if dims and dims[0] >= MIN_ARTWORK_WIDTH and dims[1] >= MIN_ARTWORK_HEIGHT:
+                                video_scenes.append({"staged": stage_artwork_file(sc["path"], ".jpg", dims[0], dims[1]), "timestamp_sec": sc["timestamp_sec"]})
+
+            # Step D: Curated poster (max 6) & backdrop (max 6) assembly
+            posters, backdrops, all_staged_ids = [], [], []
+
+            def _add_p(cand):
+                if len(posters) < 6:
+                    posters.append(cand)
+                    all_staged_ids.append(cand["staged_id"])
+
+            def _add_b(cand):
+                if len(backdrops) < 6:
+                    backdrops.append(cand)
+                    all_staged_ids.append(cand["staged_id"])
+
+            def _append_dual(src_path, tag, card_src, card_badge, crop_src, crop_badge, ts=None):
+                if len(posters) >= 6:
+                    return
+                card_p, crop_p = os.path.join(work_dir, f"dual_{tag}_card.jpg"), os.path.join(work_dir, f"dual_{tag}_crop.jpg")
+                c_ok, r_ok = _media.generate_dual_2x3_posters(src_path, card_p, crop_p)
+                if c_ok:
+                    cw, ch = _read_image_file_dimensions(card_p) or (1000, 1500)
+                    st = stage_artwork_file(card_p, ".jpg", cw, ch)
+                    _add_p(_make_staged_artwork_candidate(st["id"], card_src, card_badge, st["width"], st["height"], ts))
+                if r_ok and len(posters) < 6:
+                    rw, rh = _read_image_file_dimensions(crop_p) or (1000, 1500)
+                    st = stage_artwork_file(crop_p, ".jpg", rw, rh)
+                    _add_p(_make_staged_artwork_candidate(st["id"], crop_src, crop_badge, st["width"], st["height"], ts))
+
+            for bp in bc_posters:
+                _add_p(_make_staged_artwork_candidate(bp["id"], "broadcaster_poster_2x3", "Sender · 2:3", bp["width"], bp["height"]))
+            for lp in local_posters:
+                _add_p(_make_staged_artwork_candidate(lp["id"], "local_cover_2x3", "Datei-Cover · 2:3", lp["width"], lp["height"]))
+            for idx, (orig, src_st) in enumerate([("broadcaster", b) for b in bc_backdrops] + [("cover", l) for l in local_backdrops]):
+                _append_dual(
+                    src_st["path"], f"prim_{idx}", f"poster_card_{orig}",
+                    "Poster-Karte · Sender" if orig == "broadcaster" else "Poster-Karte · Cover",
+                    f"poster_crop_{orig}", "Ausschnitt · Sender" if orig == "broadcaster" else "Ausschnitt · Cover",
+                )
+            for idx, sc_item in enumerate(video_scenes[:2]):
+                mmss = _format_artwork_mmss(sc_item["timestamp_sec"])
+                _append_dual(
+                    sc_item["staged"]["path"], f"sc_{idx}", "poster_card_scene", f"Poster-Karte · {mmss}",
+                    "poster_crop_scene", f"Ausschnitt · {mmss}", ts=sc_item["timestamp_sec"],
+                )
+
+            cover_backdrops = [
+                _make_staged_artwork_candidate(bb["id"], "broadcaster_backdrop_16x9", f"Sender · {bb['width']}×{bb['height']}", bb["width"], bb["height"])
+                for bb in bc_backdrops
+            ] + [
+                _make_staged_artwork_candidate(lb["id"], "local_cover_16x9", f"Datei-Cover · {lb['width']}×{lb['height']}", lb["width"], lb["height"])
+                for lb in local_backdrops
+            ]
+            if cover_backdrops:
+                _add_b(cover_backdrops[0])
+            for sc_item in video_scenes[:4]:
+                st = sc_item["staged"]
+                _add_b(_make_staged_artwork_candidate(st["id"], "video_scene", f"Szene · {_format_artwork_mmss(sc_item['timestamp_sec'])}", st["width"], st["height"], sc_item["timestamp_sec"]))
+            for extra_cover in cover_backdrops[1:]:
+                _add_b(extra_cover)
+
+        has_primary_16x9 = any(b["source"] in ("broadcaster_backdrop_16x9", "local_cover_16x9") for b in backdrops)
+        has_video_scenes = len(video_scenes) > 0
+        rec_bd = 2 if (has_primary_16x9 and any(b["source"] == "video_scene" for b in backdrops)) else (1 if backdrops else 0)
+        bc_label = f"{channel} Mediathek" if channel and "mediathek" not in channel.lower() else (channel or "Mediathek")
+        if (bc_posters or bc_backdrops) and has_video_scenes:
+            source_label = f"{bc_label} & Video-Szenen"
+        elif bc_posters or bc_backdrops:
+            source_label = bc_label
+        elif (local_posters or local_backdrops) and has_video_scenes:
+            source_label = "Datei-Cover & Video-Szenen"
+        elif local_posters or local_backdrops:
+            source_label = "Datei-Cover"
+        elif has_video_scenes:
+            source_label = "Lokale Video-Szenen"
+        else:
+            source_label = bc_label if channel else "Lokale Medien"
+
+        result = {
+            "tmdb_id": "", "matched_title": "", "matches": [], "posters": posters, "backdrops": backdrops, "logos": [],
+            "source_mode": "doku", "source_label": source_label, "has_video_scenes": has_video_scenes,
+            "scene_offset": norm_offset, "recommended_backdrop_count": rec_bd,
+        }
+        if cache_enabled:
+            _doku_cache_put(cache_key, result, all_staged_ids)
+        return result
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:

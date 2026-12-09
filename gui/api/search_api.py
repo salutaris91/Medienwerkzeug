@@ -915,6 +915,33 @@ def handle_api_series_detect():
 
 
 
+def _extract_numeric_tmdb_id(raw_value):
+    cleaned = str(raw_value or "").strip()
+    if cleaned.lower().startswith("tmdb:"):
+        cleaned = cleaned[5:].strip()
+    return cleaned if cleaned.isdigit() else ""
+
+
+@search_api.route('/artwork/staged/<path:candidate_id>', methods=['GET'])
+def handle_api_artwork_staged(candidate_id):
+    if not isinstance(candidate_id, str) or not mw_metadata._STAGED_ID_RE.fullmatch(candidate_id):
+        return jsonify({"error": "Staged-Artwork nicht gefunden."}), 404
+    entry = mw_metadata.get_staged_artwork_entry(candidate_id)
+    if not entry:
+        return jsonify({"error": "Staged-Artwork nicht gefunden oder abgelaufen."}), 404
+    try:
+        with open(entry["path"], "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return jsonify({"error": "Staged-Artwork nicht mehr verfügbar."}), 404
+    resp = Response(data, status=200, mimetype=entry["content_type"])
+    resp.headers["Content-Type"] = entry["content_type"]
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Content-Security-Policy"] = "default-src 'none'"
+    resp.headers["Cache-Control"] = "private, max-age=900"
+    return resp
+
+
 @search_api.route('/artwork/candidates', methods=['GET', 'POST'])
 def handle_api_artwork_candidates():
     try:
@@ -923,26 +950,58 @@ def handle_api_artwork_candidates():
             return jsonify({"error": "Ungültiger JSON-Body: JSON-Objekt erwartet."}), 400
         params = raw_params or {}
         query_args = request.args
-        tmdb_id = (
-            query_args.get("tmdb_id")
-            or query_args.get("movie_id")
-            or params.get("tmdb_id")
-            or params.get("movie_id")
-            or ""
-        )
-        query = (
+
+        raw_tmdb_id = str(query_args.get("tmdb_id") or params.get("tmdb_id") or "").strip()
+        raw_movie_id = str(query_args.get("movie_id") or params.get("movie_id") or "").strip()
+        query = str(
             query_args.get("query")
             or query_args.get("title")
             or params.get("query")
             or params.get("title")
             or ""
+        ).strip()
+        year = str(query_args.get("year") or params.get("year") or "").strip()
+        source_mode = str(query_args.get("source_mode") or params.get("source_mode") or "").strip().lower()
+        media_type = str(query_args.get("media_type") or params.get("media_type") or "").strip().lower()
+        provider = str(query_args.get("provider") or params.get("provider") or "").strip().lower()
+        project = str(query_args.get("project") or params.get("project") or "").strip()
+        raw_scene_offset = query_args.get("scene_offset") if "scene_offset" in query_args else params.get("scene_offset", 0)
+        try:
+            scene_offset = int(raw_scene_offset or 0) % 5
+        except (ValueError, TypeError):
+            scene_offset = 0
+
+        clean_tmdb_id = _extract_numeric_tmdb_id(raw_tmdb_id) or _extract_numeric_tmdb_id(raw_movie_id)
+        if clean_tmdb_id:
+            result = mw_metadata.resolve_movie_artwork_candidates(
+                tmdb_id=clean_tmdb_id,
+                query=query,
+                year=year,
+            )
+            return jsonify(result), 200
+
+        effective_id = raw_movie_id or raw_tmdb_id
+        is_doku_mode = (
+            source_mode in ("doku", "local")
+            or media_type == "doku"
+            or provider in ("mediathek", "local_info")
+            or effective_id.startswith(("mediathek_item:", "url_mediathek:"))
         )
-        year = query_args.get("year") or params.get("year") or ""
+        if is_doku_mode:
+            result = mw_metadata.resolve_doku_artwork_candidates(
+                movie_id=effective_id,
+                project=project,
+                provider=provider,
+                query=query,
+                year=year,
+                scene_offset=scene_offset,
+            )
+            return jsonify(result), 200
 
         result = mw_metadata.resolve_movie_artwork_candidates(
-            tmdb_id=str(tmdb_id),
-            query=str(query),
-            year=str(year),
+            tmdb_id=str(raw_tmdb_id or raw_movie_id),
+            query=query,
+            year=year,
         )
         return jsonify(result), 200
     except mw_metadata.MetadataKeyMissing as e:
