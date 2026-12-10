@@ -136,6 +136,67 @@ def _record_retained_inbox_originals_if_complete(
             log_message(f"⚠️ Sync-Ledger-Eintrag für Inbox-Original fehlgeschlagen ({inbox_abs}): {exc}")
 
 
+def _extract_collections_patch_fields(overrides):
+    """Extract normalized patch dict for ``collections`` when explicitly provided."""
+    if not isinstance(overrides, dict) or "collections" not in overrides:
+        return None
+    if overrides.get("collections") is None:
+        return None
+    fields = {"collections": overrides.get("collections")}
+    if overrides.get("collections_explicit") is True:
+        fields["collections_explicit"] = True
+    return fields
+
+
+def _infer_movie_collection_media_type(params, *, provider=None, rel_sub=""):
+    if (
+        params.get("is_doku")
+        or str(params.get("media_mode") or "").strip().lower() == "doku"
+        or provider == "mediathek"
+        or "doku" in str(rel_sub or "").lower()
+    ):
+        return "doku"
+    return "movie"
+
+
+def _sync_collections_index_safe(
+    nfo_path,
+    overrides,
+    *,
+    media_type="movie",
+    title="",
+    allow_clear=False,
+    log_fn=None,
+):
+    """Synchronize canonical reverse-index ``items[]`` from verified NFO ``<set>`` content."""
+    col_fields = _extract_collections_patch_fields(overrides)
+    if col_fields is None or not nfo_path:
+        return True
+    raw_collections = col_fields.get("collections") or []
+    is_explicit_clear = bool(allow_clear or col_fields.get("collections_explicit") is True)
+    if not raw_collections and not is_explicit_clear:
+        return True
+    effective_log = log_fn or log_message
+    try:
+        from gui.core.collections import sync_media_collections
+        from gui.core.nfo_mutation import extract_nfo_collections
+
+        actual_collections = extract_nfo_collections(nfo_path, strict=True)
+        sync_media_collections(
+            nfo_path,
+            actual_collections,
+            media_type=media_type,
+            title=title,
+        )
+        return True
+    except Exception as exc:
+        if effective_log:
+            effective_log(
+                f"⚠️ [Sammlungen] Reverse-Index konnte für {os.path.basename(nfo_path)} nicht aktualisiert werden: {exc}"
+            )
+        return False
+
+
 def _handle_transfer_task(
     task,
     task_id,
@@ -236,6 +297,63 @@ def _handle_transfer_task(
             if success:
                 os.makedirs(dest_movie_dir_nas, exist_ok=True)
                 _record_outbox_sync_safe(dest_movie_dir_outbox, target_id, log_message)
+                try:
+                    from gui.core.health import find_primary_nfo
+                    from gui.core.collections import promote_collection_item_path
+                    from gui.core.nfo_mutation import patch_nfo_fields
+
+                    outbox_nfo_path = task.get("outbox_nfo_path")
+                    if not outbox_nfo_path:
+                        clean_name = task.get("clean_movie_name") or os.path.splitext(final_filename)[0]
+                        cand = os.path.join(dest_movie_dir_outbox, f"{clean_name}.nfo")
+                        outbox_nfo_path = cand if os.path.isfile(cand) else find_primary_nfo(dest_movie_dir_outbox, is_movie=True)
+
+                    nas_nfo_path = (
+                        os.path.join(dest_movie_dir_nas, os.path.basename(outbox_nfo_path))
+                        if outbox_nfo_path
+                        else find_primary_nfo(dest_movie_dir_nas, is_movie=True)
+                    )
+                    movie_overrides_task = task.get("movie_overrides")
+                    col_fields_task = _extract_collections_patch_fields(movie_overrides_task)
+                    nas_patch_ok = True
+                    if col_fields_task and nas_nfo_path and os.path.isfile(nas_nfo_path):
+                        patch_ok, patch_msg = patch_nfo_fields(
+                            nas_nfo_path,
+                            col_fields_task,
+                            allow_clear=bool(task.get("allow_clear")),
+                        )
+                        if not patch_ok:
+                            nas_patch_ok = False
+                            log_message(
+                                f"⚠️ [Transfer Thread]: Sammlungs-Patch auf NAS-Film-NFO fehlgeschlagen: {patch_msg}"
+                            )
+
+                    if nas_nfo_path and os.path.isfile(nas_nfo_path):
+                        if not nas_patch_ok:
+                            log_message(
+                                "⚠️ [Transfer Thread]: Überspringe Sammlungs-Promotion/Index-Sync für Film wegen fehlgeschlagenem NAS-NFO-Patch."
+                            )
+                        else:
+                            if col_fields_task is not None:
+                                from gui.core.nfo_mutation import extract_nfo_collections
+                                extract_nfo_collections(nas_nfo_path, strict=True)
+                            if outbox_nfo_path:
+                                promote_collection_item_path(
+                                    outbox_nfo_path,
+                                    nas_nfo_path,
+                                    media_type=task.get("media_type"),
+                                    title=task.get("title"),
+                                )
+                            _sync_collections_index_safe(
+                                nas_nfo_path,
+                                movie_overrides_task,
+                                media_type=task.get("media_type") or "movie",
+                                title=task.get("title") or "",
+                                allow_clear=bool(task.get("allow_clear")),
+                                log_fn=log_message,
+                            )
+                except Exception as col_err:
+                    log_message(f"⚠️ [Transfer Thread]: Sammlungs-Promotion für Film fehlgeschlagen: {col_err}")
                 log_message(f"[Transfer Thread]: Kopieren auf {target_id} fertig für {final_filename}.")
                 with progress_lock:
                     target_progresses[target_id][file_idx] = 100
@@ -264,38 +382,118 @@ def _handle_transfer_task(
         show_id = task.get("show_id")
         source_url = task.get("source_url")
         resolved_topic = task.get("resolved_topic")
+        show_overrides = task.get("show_overrides") if isinstance(task.get("show_overrides"), dict) else None
+        show_name_task = task.get("show_name") or os.path.basename(os.path.normpath(dest_show_dir_nas))
+        col_fields_show = _extract_collections_patch_fields(show_overrides)
 
         log_message(f"[Transfer Thread]: Kopiere Serien-Metadaten auf {dest_show_dir_nas}...")
         os.makedirs(dest_show_dir_nas, exist_ok=True)
         settings = load_settings()
         meta_files = _get_series_meta_files(settings)
+        tvshow_handled = False
+        nas_patch_ok = True
         for f in meta_files:
             p_src = os.path.join(dest_show_dir_outbox, f)
             if os.path.exists(p_src):
                 p_dest = os.path.join(dest_show_dir_nas, f)
                 if os.path.exists(p_dest):
                     log_message(f"[Transfer Thread]: {f} existiert bereits. Wird nicht überschrieben.")
-                    if f == "tvshow.nfo" and provider and show_id:
-                        try:
-                            from gui.core.nfo_helper import update_nfo_mw_data, read_nfo_metadata
-                            outbox_meta = read_nfo_metadata(p_src)
-                            mw = outbox_meta.get("mw_data", {})
-                            final_url = source_url or mw.get("source_url")
-                            final_topic = resolved_topic or mw.get("resolved_topic")
-                            update_nfo_mw_data(
-                                p_dest,
-                                provider=provider,
-                                show_id=show_id,
-                                source_url=final_url,
-                                resolved_topic=final_topic
-                            )
-                            log_message(f"[Transfer Thread]: mw_data in {f} auf NAS aktualisiert.")
-                        except JobCancelledError:
-                            raise
-                        except Exception as e:
-                            log_message(f"⚠️ [Transfer Thread]: Fehler beim Aktualisieren von mw_data in {f} auf NAS: {e}")
+                    if f == "tvshow.nfo":
+                        tvshow_handled = True
+                        if provider and show_id:
+                            try:
+                                from gui.core.nfo_helper import update_nfo_mw_data, read_nfo_metadata
+                                outbox_meta = read_nfo_metadata(p_src)
+                                mw = outbox_meta.get("mw_data", {})
+                                final_url = source_url or mw.get("source_url")
+                                final_topic = resolved_topic or mw.get("resolved_topic")
+                                update_nfo_mw_data(
+                                    p_dest,
+                                    provider=provider,
+                                    show_id=show_id,
+                                    source_url=final_url,
+                                    resolved_topic=final_topic
+                                )
+                                log_message(f"[Transfer Thread]: mw_data in {f} auf NAS aktualisiert.")
+                            except JobCancelledError:
+                                raise
+                            except Exception as e:
+                                log_message(f"⚠️ [Transfer Thread]: Fehler beim Aktualisieren von mw_data in {f} auf NAS: {e}")
+                        if col_fields_show is not None:
+                            try:
+                                from gui.core.nfo_mutation import patch_nfo_fields
+                                patch_ok, patch_msg = patch_nfo_fields(p_dest, col_fields_show)
+                                if not patch_ok:
+                                    nas_patch_ok = False
+                                    log_message(f"⚠️ [Transfer Thread]: Sammlungs-Patch auf NAS-tvshow.nfo fehlgeschlagen: {patch_msg}")
+                                else:
+                                    log_message(f"[Transfer Thread]: Sammlungs-Patch auf NAS-tvshow.nfo: {patch_msg}")
+                            except JobCancelledError:
+                                raise
+                            except Exception as e:
+                                nas_patch_ok = False
+                                log_message(f"⚠️ [Transfer Thread]: Fehler beim Sammlungs-Patch in tvshow.nfo auf NAS: {e}")
                 else:
                     shutil.copy(p_src, p_dest)
+                    if f == "tvshow.nfo":
+                        tvshow_handled = True
+                        if col_fields_show is not None:
+                            try:
+                                from gui.core.nfo_mutation import patch_nfo_fields
+                                patch_ok, patch_msg = patch_nfo_fields(p_dest, col_fields_show)
+                                if not patch_ok:
+                                    nas_patch_ok = False
+                                    log_message(f"⚠️ [Transfer Thread]: Sammlungs-Patch auf NAS-tvshow.nfo fehlgeschlagen: {patch_msg}")
+                            except JobCancelledError:
+                                raise
+                            except Exception as e:
+                                nas_patch_ok = False
+                                log_message(f"⚠️ [Transfer Thread]: Fehler beim Sammlungs-Patch in tvshow.nfo auf NAS: {e}")
+
+        outbox_tvshow_nfo = os.path.join(dest_show_dir_outbox, "tvshow.nfo")
+        nas_tvshow_nfo = os.path.join(dest_show_dir_nas, "tvshow.nfo")
+        if not tvshow_handled and col_fields_show is not None and os.path.isfile(nas_tvshow_nfo):
+            try:
+                from gui.core.nfo_mutation import patch_nfo_fields
+                patch_ok, patch_msg = patch_nfo_fields(nas_tvshow_nfo, col_fields_show)
+                if not patch_ok:
+                    nas_patch_ok = False
+                    log_message(f"⚠️ [Transfer Thread]: Sammlungs-Patch auf bestehender NAS-tvshow.nfo fehlgeschlagen: {patch_msg}")
+                else:
+                    log_message(f"[Transfer Thread]: Sammlungs-Patch auf bestehender NAS-tvshow.nfo: {patch_msg}")
+            except JobCancelledError:
+                raise
+            except Exception as e:
+                nas_patch_ok = False
+                log_message(f"⚠️ [Transfer Thread]: Fehler beim Sammlungs-Patch in NAS-tvshow.nfo: {e}")
+
+        if os.path.isfile(nas_tvshow_nfo):
+            if not nas_patch_ok:
+                log_message(
+                    "⚠️ [Transfer Thread]: Überspringe Sammlungs-Promotion/Index-Sync für Serie wegen fehlgeschlagenem NAS-tvshow.nfo-Patch."
+                )
+            else:
+                try:
+                    from gui.core.collections import promote_collection_item_path
+                    if col_fields_show is not None:
+                        from gui.core.nfo_mutation import extract_nfo_collections
+                        extract_nfo_collections(nas_tvshow_nfo, strict=True)
+                    promote_collection_item_path(
+                        outbox_tvshow_nfo,
+                        nas_tvshow_nfo,
+                        media_type="tvshow",
+                        title=show_name_task,
+                    )
+                    _sync_collections_index_safe(
+                        nas_tvshow_nfo,
+                        show_overrides,
+                        media_type="tvshow",
+                        title=show_name_task,
+                        log_fn=log_message,
+                    )
+                except Exception as col_err:
+                    log_message(f"⚠️ [Transfer Thread]: Sammlungs-Promotion für Serie fehlgeschlagen: {col_err}")
+
         log_message("[Transfer Thread]: Serien-Metadaten kopiert.")
 
     elif task_type in ["pcloud_transfer", "cloud_transfer", "movie_pcloud_transfer", "movie_cloud_transfer"]:
@@ -1563,6 +1761,7 @@ def _process_worker_body(params):
         # 1. Generate tvshow.nfo and download show artwork (poster.jpg, fanart.jpg)
         dest_show_dir_outbox = os.path.join(outbox_serien, clean_show_name)
         show_target_dir = dest_show_dir_outbox if files_param is not None else current_dir
+        show_overrides = nfo_overrides.get("show") if isinstance(nfo_overrides, dict) else None
         if files_param is not None:
             os.makedirs(dest_show_dir_outbox, exist_ok=True)
 
@@ -1572,17 +1771,29 @@ def _process_worker_body(params):
             if show_id and provider:
                 log_message("Generiere tvshow.nfo und lade Poster/Fanart...")
                 try:
-                    show_overrides = nfo_overrides.get("show")
                     from gui.core.health import should_overwrite_nfo
+                    show_nfo_target_path = os.path.join(show_target_dir, "tvshow.nfo")
                     should_overwrite_show = should_overwrite_nfo(
                         overwrite_nfo,
                         show_overrides,
-                        os.path.join(show_target_dir, "tvshow.nfo"),
+                        show_nfo_target_path,
                         "tvshow"
                     )
                                 
                     res = mw_metadata.generate_tvshow_nfo(provider, show_id, show_target_dir, nfo_overrides=show_overrides, overwrite=should_overwrite_show)
                     log_message(f"tvshow.nfo Status: {res}")
+                    col_fields_show = _extract_collections_patch_fields(show_overrides)
+                    if col_fields_show is not None and os.path.isfile(show_nfo_target_path):
+                        from gui.core.nfo_mutation import patch_nfo_fields
+                        patch_ok, patch_msg = patch_nfo_fields(
+                            show_nfo_target_path,
+                            col_fields_show,
+                            create_backup=(files_param is not None),
+                        )
+                        if not patch_ok:
+                            log_message(f"⚠️ tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                        else:
+                            log_message(f"tvshow.nfo Sammlungs-Patch: {patch_msg}")
                 except JobCancelledError:
                     raise
                 except Exception as e:
@@ -2395,15 +2606,52 @@ def _process_worker_body(params):
                 try:
                     os.makedirs(dest_show_dir_outbox, exist_ok=True)
                     meta_files = _get_series_meta_files(settings)
+                    col_fields_show_outbox = _extract_collections_patch_fields(show_overrides)
+                    outbox_tvshow_patch_ok = True
+                    outbox_tvshow_patched = False
                     for f in meta_files:
                         p_src = os.path.join(current_dir, f)
                         if os.path.exists(p_src):
                             p_dest = os.path.join(dest_show_dir_outbox, f)
                             if os.path.exists(p_dest):
                                 log_message(f"Serien-Metadatei existiert bereits im Output-Ordner und wird nicht überschrieben: {f}")
+                                if f == "tvshow.nfo" and col_fields_show_outbox is not None:
+                                    from gui.core.nfo_mutation import patch_nfo_fields
+                                    patch_ok, patch_msg = patch_nfo_fields(p_dest, col_fields_show_outbox)
+                                    outbox_tvshow_patched = True
+                                    if not patch_ok:
+                                        outbox_tvshow_patch_ok = False
+                                        log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                                    else:
+                                        log_message(f"Output-tvshow.nfo Sammlungs-Patch: {patch_msg}")
+                                    if os.path.realpath(p_src) != os.path.realpath(p_dest):
+                                        try:
+                                            os.unlink(p_src)
+                                        except OSError:
+                                            pass
                             else:
                                 shutil.move(p_src, p_dest)
                                 log_message(f"Serien-Metadatei in Output-Ordner verschoben: {f}")
+                    outbox_tvshow_nfo = os.path.join(dest_show_dir_outbox, "tvshow.nfo")
+                    if os.path.isfile(outbox_tvshow_nfo):
+                        if col_fields_show_outbox is not None and not outbox_tvshow_patched:
+                            from gui.core.nfo_mutation import patch_nfo_fields
+                            patch_ok, patch_msg = patch_nfo_fields(outbox_tvshow_nfo, col_fields_show_outbox)
+                            if not patch_ok:
+                                outbox_tvshow_patch_ok = False
+                                log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                        if outbox_tvshow_patch_ok:
+                            _sync_collections_index_safe(
+                                outbox_tvshow_nfo,
+                                show_overrides,
+                                media_type="tvshow",
+                                title=show_name,
+                                log_fn=log_message,
+                            )
+                        else:
+                            log_message(
+                                "⚠️ [Sammlungen] Überspringe Output-Index-Sync für Serie wegen fehlgeschlagenem tvshow.nfo-Patch."
+                            )
                     # Open local destination in Finder
                     if settings.get("open_outbox_finder"):
                         open_folder_in_finder(dest_show_dir_outbox)
@@ -2433,6 +2681,28 @@ def _process_worker_body(params):
                 except Exception as e:
                     log_message(f"Fehler bei finaler Safe-Move-Bereinigung: {e}")
             else:
+                outbox_tvshow_nfo = os.path.join(dest_show_dir_outbox, "tvshow.nfo")
+                if os.path.isfile(outbox_tvshow_nfo):
+                    col_fields_show_outbox = _extract_collections_patch_fields(show_overrides)
+                    outbox_tvshow_patch_ok = True
+                    if col_fields_show_outbox is not None:
+                        from gui.core.nfo_mutation import patch_nfo_fields
+                        patch_ok, patch_msg = patch_nfo_fields(outbox_tvshow_nfo, col_fields_show_outbox)
+                        if not patch_ok:
+                            outbox_tvshow_patch_ok = False
+                            log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                    if outbox_tvshow_patch_ok:
+                        _sync_collections_index_safe(
+                            outbox_tvshow_nfo,
+                            show_overrides,
+                            media_type="tvshow",
+                            title=show_name,
+                            log_fn=log_message,
+                        )
+                    else:
+                        log_message(
+                            "⚠️ [Sammlungen] Überspringe Output-Index-Sync für Serie wegen fehlgeschlagenem tvshow.nfo-Patch."
+                        )
                 if settings.get("open_outbox_finder"):
                     open_folder_in_finder(dest_show_dir_outbox)
 
@@ -2462,7 +2732,9 @@ def _process_worker_body(params):
                         "provider": provider,
                         "show_id": show_id,
                         "source_url": params.get("source_url"),
-                        "resolved_topic": params.get("resolved_topic")
+                        "resolved_topic": params.get("resolved_topic"),
+                        "show_overrides": show_overrides,
+                        "show_name": show_name,
                     })
 
             # Queue all Cloud/third-party targets copies
@@ -2761,7 +3033,18 @@ def _process_worker_body(params):
                     finally:
                         transfer_queue.task_done()
 
-        def _queue_movie_targets_for_file(file_idx_arg, dest_movie_dir_outbox_arg, final_filename_arg, clean_movie_name_arg):
+        def _queue_movie_targets_for_file(
+            file_idx_arg,
+            dest_movie_dir_outbox_arg,
+            final_filename_arg,
+            clean_movie_name_arg,
+            *,
+            outbox_nfo_path_arg=None,
+            movie_overrides_arg=None,
+            media_type_arg=None,
+            title_arg=None,
+            allow_clear_arg=False,
+        ):
             cur_settings = load_settings()
             for target in cur_settings.get("storage_targets", []):
                 t_id = target.get("id")
@@ -2795,7 +3078,13 @@ def _process_worker_body(params):
                             "file_idx": file_idx_arg,
                             "dest_movie_dir_outbox": dest_movie_dir_outbox_arg,
                             "dest_movie_dir_nas": dest_movie_dir_target,
-                            "final_filename": final_filename_arg
+                            "final_filename": final_filename_arg,
+                            "clean_movie_name": clean_movie_name_arg,
+                            "outbox_nfo_path": outbox_nfo_path_arg,
+                            "movie_overrides": movie_overrides_arg,
+                            "media_type": media_type_arg,
+                            "title": title_arg,
+                            "allow_clear": allow_clear_arg,
                         })
                     else:
                         target_base = resolve_target_destination(target, rel_sub, "movie")
@@ -2918,6 +3207,12 @@ def _process_worker_body(params):
                         continue
 
                 # Generate movie NFO
+                movie_overrides = nfo_overrides.get("movie") if isinstance(nfo_overrides, dict) else None
+                is_wizard_overrides = bool(
+                    params.get("wizard_overrides")
+                    or (isinstance(nfo_overrides, dict) and nfo_overrides.get("wizard"))
+                )
+                movie_collections_patch_ok = True
                 if movie_id and provider:
                     generated_nfo_path = os.path.join(current_dir, f"{clean_movie_name}.nfo")
                     if retry_state.get("movie_nfo_generated") == os.path.basename(generated_nfo_path) and os.path.isfile(generated_nfo_path):
@@ -2927,11 +3222,6 @@ def _process_worker_body(params):
                         protected_movie_paths.add(generated_nfo_path)
                     else:
                         log_message("Generiere NFO und lade Poster/Fanart...")
-                        movie_overrides = nfo_overrides.get("movie") if isinstance(nfo_overrides, dict) else None
-                        is_wizard_overrides = bool(
-                            params.get("wizard_overrides")
-                            or (isinstance(nfo_overrides, dict) and nfo_overrides.get("wizard"))
-                        )
                         artwork_overrides = (
                             params.get("artwork_overrides")
                             if isinstance(params.get("artwork_overrides"), dict)
@@ -3060,6 +3350,26 @@ def _process_worker_body(params):
                                         **nfo_kwargs,
                                     )
                                 log_message(f"Movie NFO Status: {res}")
+                                col_fields_movie = _extract_collections_patch_fields(movie_overrides)
+                                if col_fields_movie is not None:
+                                    patch_target_nfo = (
+                                        generated_nfo_path
+                                        if os.path.isfile(generated_nfo_path)
+                                        else (nfo_path if nfo_path and os.path.isfile(nfo_path) else None)
+                                    )
+                                    if patch_target_nfo:
+                                        from gui.core.nfo_mutation import patch_nfo_fields
+                                        patch_ok, patch_msg = patch_nfo_fields(
+                                            patch_target_nfo,
+                                            col_fields_movie,
+                                            create_backup=False,
+                                        )
+                                        if not patch_ok:
+                                            movie_collections_patch_ok = False
+                                            log_message(f"⚠️ Movie NFO Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                                        else:
+                                            log_message(f"Movie NFO Sammlungs-Patch: {patch_msg}")
+                                        protected_movie_paths.add(patch_target_nfo)
                                 if isinstance(res, dict) and res.get("nfo") and os.path.isfile(generated_nfo_path):
                                     protected_movie_paths.add(generated_nfo_path)
                                     retry_state["movie_nfo_generated"] = os.path.basename(generated_nfo_path)
@@ -3068,9 +3378,13 @@ def _process_worker_body(params):
                                             task_id,
                                             retry_state={"movie_nfo_generated": os.path.basename(generated_nfo_path)},
                                         )
+                                elif os.path.isfile(generated_nfo_path) and col_fields_movie is not None:
+                                    protected_movie_paths.add(generated_nfo_path)
                             except JobCancelledError:
                                 raise
                             except Exception as e:
+                                if _extract_collections_patch_fields(movie_overrides) is not None:
+                                    movie_collections_patch_ok = False
                                 log_message(f"Fehler bei NFO-Erstellung: {e}")
                 current_prog = 50 + int(50 * (file_idx + 1) / N)
                 _update_pipeline_metadata_progress(task_id, current_prog)
@@ -3373,8 +3687,45 @@ def _process_worker_body(params):
 
                 wait_if_paused_or_cancelled(task_id)
 
+                from gui.core.health import find_primary_nfo
+                outbox_movie_nfo_path = os.path.join(dest_movie_dir_outbox, f"{clean_movie_name}.nfo")
+                if not os.path.isfile(outbox_movie_nfo_path):
+                    outbox_movie_nfo_path = find_primary_nfo(dest_movie_dir_outbox, is_movie=True) or outbox_movie_nfo_path
+                movie_col_media_type = _infer_movie_collection_media_type(
+                    params, provider=provider, rel_sub=rel_sub
+                )
+                movie_col_title = (
+                    movie_overrides.get("title")
+                    if isinstance(movie_overrides, dict) and movie_overrides.get("title")
+                    else clean_movie_name
+                )
+                if os.path.isfile(outbox_movie_nfo_path):
+                    if movie_collections_patch_ok:
+                        _sync_collections_index_safe(
+                            outbox_movie_nfo_path,
+                            movie_overrides,
+                            media_type=movie_col_media_type,
+                            title=movie_col_title,
+                            allow_clear=is_wizard_overrides,
+                            log_fn=log_message,
+                        )
+                    else:
+                        log_message(
+                            "⚠️ [Sammlungen] Überspringe Output-Index-Sync für Film wegen fehlgeschlagenem NFO-Patch."
+                        )
+
                 # Queue copies for each enabled target
-                _queue_movie_targets_for_file(file_idx, dest_movie_dir_outbox, final_filename, clean_movie_name)
+                _queue_movie_targets_for_file(
+                    file_idx,
+                    dest_movie_dir_outbox,
+                    final_filename,
+                    clean_movie_name,
+                    outbox_nfo_path_arg=outbox_movie_nfo_path,
+                    movie_overrides_arg=movie_overrides,
+                    media_type_arg=movie_col_media_type,
+                    title_arg=movie_col_title,
+                    allow_clear_arg=is_wizard_overrides,
+                )
 
                 update_global_job_progress()
 
@@ -3566,6 +3917,13 @@ def _process_worker_body(params):
                         raise RuntimeError(patch_message)
                     log_message(f"tvshow.nfo Feld-Patch: {patch_message}")
                     written_nfo_paths.append((show_nfo_path, "tvshow"))
+                    _sync_collections_index_safe(
+                        show_nfo_path,
+                        show_overrides,
+                        media_type="tvshow",
+                        title=show_overrides.get("title") or os.path.basename(show_dir),
+                        log_fn=log_message,
+                    )
 
                 update_job(task_id, pipeline_step="metadata", pipeline_status="running", pipeline_progress=30)
 
@@ -3597,20 +3955,21 @@ def _process_worker_body(params):
                     log_message(f"season.nfo Feld-Patch: {patch_message}")
                     written_nfo_paths.append((season_nfo_path, "season"))
 
-                # B. Fetch episodes list from metadata service
-                log_message("Rufe Episoden-Metadaten für Mappings ab...")
-                episodes = {}
-                try:
-                    if provider == "tvdb":
-                        episodes = mw_metadata.fetch_tvdb(show_id, season, "deu")
-                    elif provider == "tmdb_tv":
-                        episodes = mw_metadata.fetch_tmdb_tv(show_id, season, "de")
-                except Exception as e:
-                    log_message(f"⚠️ Fehler beim Abrufen der Episoden-Metadaten: {e}")
-                    
-                # C. Generate episode NFOs
+                # B. Fetch episodes list from metadata service (skip network call when no episode mappings)
                 mapping_items = list(mappings.items())
                 N = len(mapping_items)
+                episodes = {}
+                if N > 0:
+                    log_message("Rufe Episoden-Metadaten für Mappings ab...")
+                    try:
+                        if provider == "tvdb":
+                            episodes = mw_metadata.fetch_tvdb(show_id, season, "deu")
+                        elif provider == "tmdb_tv":
+                            episodes = mw_metadata.fetch_tmdb_tv(show_id, season, "de")
+                    except Exception as e:
+                        log_message(f"⚠️ Fehler beim Abrufen der Episoden-Metadaten: {e}")
+                    
+                # C. Generate episode NFOs
                 episode_errors = []
                 log_message(f"Verarbeite {N} Episoden-Mappings...")
                 
@@ -3787,6 +4146,13 @@ def _process_worker_body(params):
                         raise RuntimeError(patch_message)
                     log_message(f"Film-NFO Feld-Patch: {patch_message}")
                     written_nfo_paths.append((target_nfo_path, "movie"))
+                    _sync_collections_index_safe(
+                        target_nfo_path,
+                        movie_overrides,
+                        media_type=_infer_movie_collection_media_type(params, provider=provider),
+                        title=movie_overrides.get("title") or os.path.basename(current_dir),
+                        log_fn=log_message,
+                    )
                 else:
                     # A silent no-op would report success without writing anything.
                     raise RuntimeError(

@@ -1099,7 +1099,17 @@ def _parse_ofdb_film_page(html, fallback_title=""):
     return {"title": title, "year": year, "plot": plot, "actors": actors, "fsk": fsk, "genres": genres}
 
 
-def generate_ofdb_nfo(ofdb_full_id, target_folder, filename_base, fallback_json=None):
+def _render_nfo_collections_xml(nfo_overrides):
+    if not isinstance(nfo_overrides, dict):
+        return ""
+    raw_collections = nfo_overrides.get("collections")
+    if not raw_collections:
+        return ""
+    from gui.core.nfo_mutation import render_nfo_set_xml
+    return render_nfo_set_xml(raw_collections)
+
+
+def generate_ofdb_nfo(ofdb_full_id, target_folder, filename_base, fallback_json=None, nfo_overrides=None):
     url = _ofdb_film_url(ofdb_full_id)
     if not url:
         log_message(f"[OFDb NFO] Ungültige OFDb-ID: {ofdb_full_id}")
@@ -1129,6 +1139,7 @@ def generate_ofdb_nfo(ofdb_full_id, target_folder, filename_base, fallback_json=
         xml += "  <actor>\n"
         xml += f"    <name>{escape_xml(a)}</name>\n"
         xml += "  </actor>\n"
+    xml += _render_nfo_collections_xml(nfo_overrides)
     xml += "</movie>\n"
 
     nfo_path = os.path.join(target_folder, f"{filename_base}.nfo")
@@ -1746,6 +1757,9 @@ def generate_movie_nfo(
             if unique_id_type and unique_id_val:
                 lines.append(f'  <uniqueid type="{escape_xml(unique_id_type)}" default="true">{escape_xml(unique_id_val)}</uniqueid>')
             lines.append(f'  <mw_provider>{escape_xml(provider_label)}</mw_provider>')
+            collections_xml = _render_nfo_collections_xml(nfo_overrides)
+            if collections_xml:
+                lines.append(collections_xml.rstrip('\n'))
             lines.append('</movie>')
             with open(nfo_path, 'w', encoding='utf-8') as f:
                 f.write('\n'.join(lines) + '\n')
@@ -1823,6 +1837,7 @@ def generate_movie_nfo(
             if year:
                 xml += f"  <year>{escape_xml(year)}</year>\n"
             xml += f"  <mw_provider>{escape_xml(eff_provider)}</mw_provider>\n"
+            xml += _render_nfo_collections_xml(nfo_overrides)
             xml += '</movie>\n'
             with open(nfo_path, 'w', encoding='utf-8') as f:
                 f.write(xml)
@@ -1912,6 +1927,7 @@ def generate_movie_nfo(
                 xml += f"    <thumb>https://image.tmdb.org/t/p/w500{c.get('profile_path')}</thumb>\n"
             xml += "  </actor>\n"
 
+        xml += _render_nfo_collections_xml(nfo_overrides)
         xml += '</movie>\n'
 
         with open(nfo_path, 'w', encoding='utf-8') as f:
@@ -2224,7 +2240,14 @@ def fetch_movie_nfo_data(provider, movie_id):
                 if fsk:
                     break
             genres = [genre.get("name", "") for genre in data.get("genres", []) if genre.get("name")]
-            return {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres}
+            result = {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres}
+            btc = data.get("belongs_to_collection")
+            if isinstance(btc, dict):
+                col_id = btc.get("id")
+                col_name = str(btc.get("name") or "").strip()
+                if col_id is not None and not isinstance(col_id, bool) and str(col_id).strip().isdigit() and col_name:
+                    result["tmdb_collection"] = {"id": str(col_id).strip(), "name": col_name}
+            return result
         except Exception as e:
             log_message(f"⚠️ [NFO Agent] TMDb-Film-Details für '{movie_id}' nicht abrufbar: {e}")
             return {
@@ -2320,6 +2343,12 @@ def fetch_movie_comparison_data(providers_spec):
                 entry["release_date"] = str(data.get("release_date")).strip()
             if data.get("duration_seconds") is not None:
                 entry["duration_seconds"] = data.get("duration_seconds")
+            tmdb_col = data.get("tmdb_collection")
+            if isinstance(tmdb_col, dict) and tmdb_col.get("id") and tmdb_col.get("name"):
+                entry["tmdb_collection"] = {
+                    "id": str(tmdb_col["id"]).strip(),
+                    "name": str(tmdb_col["name"]).strip(),
+                }
             return prov, entry
         except Exception as exc:
             log_message(f"⚠️ [Provider-Vergleich] Abruf für {prov} ({movie_id}) fehlgeschlagen: {exc}")
@@ -2534,6 +2563,7 @@ def generate_tvshow_nfo(provider, show_id, target_folder, nfo_overrides=None, so
             xml += f"  <year>{escape_xml(year)}</year>\n"
         xml += "  <mw_provider>manual</mw_provider>\n"
         xml += build_mw_data_xml("manual", show_id, title=title, source_url=source_url, resolved_topic=resolved_topic)
+        xml += _render_nfo_collections_xml(nfo_overrides)
         xml += '</tvshow>\n'
         with open(nfo_path, 'w', encoding='utf-8') as f:
             f.write(xml)
@@ -2562,6 +2592,7 @@ def generate_tvshow_nfo(provider, show_id, target_folder, nfo_overrides=None, so
         xml += f"  <mw_provider>mediathek</mw_provider>\n"
         xml += f"  <mw_showid>{escape_xml(show_id)}</mw_showid>\n"
         xml += build_mw_data_xml("mediathek", show_id, title=title, source_url=source_url, resolved_topic=resolved_topic)
+        xml += _render_nfo_collections_xml(nfo_overrides)
         xml += '</tvshow>\n'
         with open(nfo_path, 'w', encoding='utf-8') as f:
             f.write(xml)
@@ -2599,11 +2630,42 @@ def generate_tvshow_nfo(provider, show_id, target_folder, nfo_overrides=None, so
         if show_id:
             xml += f"  <mw_showid>{escape_xml(str(show_id))}</mw_showid>\n"
         xml += build_mw_data_xml(provider, show_id, title=title, source_url=source_url, resolved_topic=resolved_topic)
+        xml += _render_nfo_collections_xml(nfo_overrides)
         xml += '</tvshow>\n'
         with open(nfo_path, 'w', encoding='utf-8') as f:
             f.write(xml)
             log_message(f"[NFO] {nfo_path}: created (provider={provider})")
         return {"nfo": True, "poster": False, "fanart": False, "msg": f"Lokale {provider} tvshow.nfo erstellt"}
+
+    if provider in ("tvmaze", "fernsehserien"):
+        nfo_path = os.path.join(target_folder, "tvshow.nfo")
+        collections_xml = _render_nfo_collections_xml(nfo_overrides)
+        if collections_xml and (overwrite or not os.path.exists(nfo_path)):
+            title = (
+                str(nfo_overrides.get("title") or "").strip()
+                if isinstance(nfo_overrides, dict)
+                else ""
+            ) or os.path.basename(os.path.normpath(target_folder)) or str(show_id or "Serie")
+            plot = str(nfo_overrides.get("plot") or "").strip() if isinstance(nfo_overrides, dict) else ""
+            year = str(nfo_overrides.get("year") or "").strip() if isinstance(nfo_overrides, dict) else ""
+            xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            xml += '<tvshow>\n  <lockdata>true</lockdata>\n'
+            xml += f"  <title>{escape_xml(title)}</title>\n"
+            if plot:
+                xml += f"  <plot>{escape_xml(plot)}</plot>\n"
+            if year:
+                xml += f"  <year>{escape_xml(year)}</year>\n"
+            xml += f"  <mw_provider>{escape_xml(provider)}</mw_provider>\n"
+            if show_id:
+                xml += f"  <mw_showid>{escape_xml(str(show_id))}</mw_showid>\n"
+            xml += build_mw_data_xml(provider, show_id, title=title, source_url=source_url, resolved_topic=resolved_topic)
+            xml += collections_xml
+            xml += '</tvshow>\n'
+            with open(nfo_path, 'w', encoding='utf-8') as f:
+                f.write(xml)
+                log_message(f"[NFO] {nfo_path}: created (provider={provider})")
+            return {"nfo": True, "poster": False, "fanart": False, "msg": f"Minimale {provider} tvshow.nfo erstellt"}
+        return {"nfo": False, "poster": False, "fanart": False, "msg": f"Skipped for {provider}"}
 
     if provider not in ["tmdb_tv", "tmdb_tv_en", "tvdb"]:
         return {"nfo": False, "poster": False, "fanart": False, "msg": f"Skipped for {provider}"}
@@ -2704,6 +2766,7 @@ def generate_tvshow_nfo(provider, show_id, target_folder, nfo_overrides=None, so
                 if c.get('image'):
                     xml += f"    <thumb>{c.get('image')}</thumb>\n"
                 xml += "  </actor>\n"
+            xml += _render_nfo_collections_xml(nfo_overrides)
             xml += '</tvshow>\n'
             with open(nfo_path, 'w', encoding='utf-8') as f:
                 f.write(xml)
@@ -2819,6 +2882,7 @@ def generate_tvshow_nfo(provider, show_id, target_folder, nfo_overrides=None, so
             if c.get('profile_path'):
                 xml += f"    <thumb>https://image.tmdb.org/t/p/w500{c.get('profile_path')}</thumb>\n"
             xml += "  </actor>\n"
+        xml += _render_nfo_collections_xml(nfo_overrides)
         xml += '</tvshow>\n'
         with open(nfo_path, 'w', encoding='utf-8') as f:
             f.write(xml)

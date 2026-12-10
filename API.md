@@ -79,6 +79,15 @@ Empfohlene Encoding-Einstellungen pro Content-Typ, aus der Konvertierungs-Histor
 ### `GET|POST /api/profile`, `GET|POST /api/profiles`
 Einzel-Profil laden/speichern bzw. alle lokalen Profile auflisten.
 
+### `GET|POST /api/collections` · `GET|PUT|POST|DELETE /api/collections/<collection_id>`
+Verwaltet wiederverwendbare, gehärtete Sammlungs-Profile (Emby-Collections) unter `data/collections/<uuid>.json` (Verzeichnismodus `0o700`, serververgebene UUID v4, strikte UUID-/Pfad-Confinement-Prüfung mit HTTP `400` bei Verstoß, `threading.RLock` + atomare `.bak`-Persistenz).
+- **CSRF-Schutz:** Ausschließlich über `GET`, `POST`, `PUT`, `DELETE` erreichbar — ausdrücklich **kein `PATCH`** (HTTP `405`).
+- **Profil-Schema:** `{id, name, description, tmdb_collection_id, created_at, updated_at, emby_id, sync_state, connector_hint, cover_artwork_id, backdrop_artwork_id, items}` mit kanonischem Reverse-Index `items[]` (`{nfo_path, media_type, title, updated_at}`, nach `realpath` dedupliziert; nach NAS-Transfer in-place von Outbox → NAS promotet).
+- **`GET /api/collections`:** Liefert `{"collections": [...]}` sortiert nach `updated_at` absteigend (Tie-Breaker `name.casefold()`).
+- **`POST /api/collections`:** Legt ein Profil an (`HTTP 201`, `{"status": "success", "collection": {...}}`; `name` `1..200` Zeichen, case-insensitiv eindeutig → `409`; `description` `0..2000` Zeichen; `tmdb_collection_id` `^\d{1,12}$` oder `null`). Bei `"if_exists": "return"` liefert ein vorhandenes Profil gleicher `tmdb_collection_id` oder gleichen Namens idempotent `HTTP 200` (ergänzt ggf. fehlende `tmdb_collection_id`).
+- **`PUT|POST /api/collections/<collection_id>`:** Aktualisiert `name`, `description` und/oder `tmdb_collection_id` (`400` ungültige UUID, `404` unbekannt, `409` Namenskollision). Ändert sich `name`, werden alle regulären, erlaubten NFOs in `items[]` unter Erhalt übriger `<set>`-Einträge nachgezogen; nicht mehr vorhandene `outbox_dir`-Pfade werden still bereinigt, unerreichbare Zielpfade erscheinen in `unpatched_paths`.
+- **`DELETE /api/collections/<collection_id>`:** Entfernt bei `cleanup_nfos != false` (Default `true`, Body oder Query) genau den `<set>`-Block dieser Sammlung aus allen erlaubten NFOs in `items[]` (andere `<set>`-Blöcke bleiben erhalten; fehlende `outbox_dir`-Pfade erzeugen keinen Fehlalarm), löscht `<id>.json` + `.bak` und antwortet mit `{"status": "success", "cleaned_nfo_count": <int>, "unpatched_paths": [...]}`.
+
 ### `GET|POST /api/check-dependencies`
 Prüft Verfügbarkeit/Versionen externer Tools (`ffmpeg`, `rclone`).
 
@@ -127,6 +136,7 @@ und `local_metadata` (`object | null` mit `title`, `plot`, `year`, `release_date
 aus eingebetteten `ffprobe`-Container-Tags sowie optional einer passenden oder im Ordner eindeutigen
 MediathekView-`.txt`-Infodatei `<= 64 KiB` mit mindestens 2 Kopfzeilen aus `Sender:`, `Thema:`,
 `Titel:`, `Datum:`; Symlinks außerhalb des Projektordners und reguläre Release-READMEs werden ignoriert).
+Vorhandene `<set>`-Blöcke der Haupt-NFO (`tvshow.nfo` bzw. Film-/Doku-NFO) werden zusätzlich als `metadata_collections` (`[{"name": str, "tmdb_collection_id": str | null}, ...]`) ausgeliefert.
 Liest den Parameter aus der **Query** (GET).
 
 ### `GET /api/inbox/analyze` *(Feature 1 — Smart Inbox)*
@@ -273,8 +283,8 @@ registrierte Hinweisarten aus `health_issue_registry.py`); jedes Issue trägt
   vorhandenen Inhalt sowie einen Fingerprint der Vorschau.
 * `POST /api/process` mit `media_type: "tool_nfo_agent"` unterscheidet die
   Schreibmodi `create`, `patch` und `replace`. `patch` verändert nur ausdrücklich
-  gewählte Felder (`title`, `year`, `plot`, `genre`, `mpaa`) und erhält alle
-  übrigen XML-Bytes. `replace` muss im Modal ausdrücklich gewählt werden.
+  gewählte Felder (`title`, `year`, `plot`, `genre`, `mpaa` sowie `collections` für `<set>`-Blöcke auf `movie`/`tvshow`) und erhält alle
+  übrigen XML-Bytes (`collections_explicit: true` erlaubt das gezielte Entfernen aller `<set>`-Blöcke bei leerer Liste `[]`; bei `tvshow` ohne `mappings` entfällt der Episoden-Netzwerkabruf). `replace` muss im Modal ausdrücklich gewählt werden.
 * Stimmen die Fingerprints beim Schreiben nicht mehr, wird der Job sichtbar
   abgebrochen. Fehlende Angaben des Metadatendienstes sind ein nicht blockierender
   Hinweis und können manuell ergänzt oder bewusst leer gelassen werden.
@@ -311,7 +321,7 @@ Sucht Filme, Einzeldokus und Serien über TMDb, OFDb, TVDB, TVmaze und Mediathek
   - `fernsehserien.de` → `provider: "fernsehserien"`, `media_type: "tv"`. Nicht gelistete Domains (z. B. `example.com`) liefern `[]` (HTTP `200`).
 
 ### `GET|POST /api/metadata/fetch`
-Lädt Detail-Metadaten für einen einzelnen Provider (`media_type` in `movie`, `doku`, `tv`, `episode`; flache Antwort mit `title`, `plot`, `year`, `fsk`, `genres` sowie bei Mediathek-Einzelsendungen zusätzlich `channel`, `release_date`, `duration_seconds`) oder im ungemergten Provider-Vergleich (`providers` für `media_type` in `movie`, `doku` oder leer; je Provider `status`, `error`, `fields: {title, year, plot, fsk, genres}` sowie bei Mediathek-Einzelsendungen zusätzlich `channel`, `release_date`, `duration_seconds` auf Provider-Ebene). Unterstützt für `movie`/`doku` u. a. `tmdb`, `ofdb` (inkl. `ofdb_<id>`), `mediathek` (re-auflösbare `mediathek_item:url:...` und `mediathek_item:api:...`-IDs mit LRU-Cache `max 300` / `TTL 1800 s`), `manual` und `local_info`.
+Lädt Detail-Metadaten für einen einzelnen Provider (`media_type` in `movie`, `doku`, `tv`, `episode`; flache Antwort mit `title`, `plot`, `year`, `fsk`, `genres`, bei TMDb-Filmen mit `belongs_to_collection` zusätzlich `tmdb_collection: {"id": str, "name": str}` sowie bei Mediathek-Einzelsendungen zusätzlich `channel`, `release_date`, `duration_seconds`) oder im ungemergten Provider-Vergleich (`providers` für `media_type` in `movie`, `doku` oder leer; je Provider `status`, `error`, `fields: {title, year, plot, fsk, genres}` sowie auf Provider-Ebene ggf. `tmdb_collection: {"id": str, "name": str}` bei TMDb bzw. `channel`, `release_date`, `duration_seconds` bei Mediathek-Einzelsendungen). Unterstützt für `movie`/`doku` u. a. `tmdb`, `ofdb` (inkl. `ofdb_<id>`), `mediathek` (re-auflösbare `mediathek_item:url:...` und `mediathek_item:api:...`-IDs mit LRU-Cache `max 300` / `TTL 1800 s`), `manual` und `local_info`.
 
 ### `GET|POST /api/artwork/candidates`
 Liefert Bildkandidaten (`posters`, `backdrops`, `logos`) für Schritt 3 des Film-/Doku-Assistenten:
@@ -321,8 +331,8 @@ Liefert Bildkandidaten (`posters`, `backdrops`, `logos`) für Schritt 3 des Film
 ### `GET /api/artwork/staged/<candidate_id>`
 Liefert ein serverseitig im Ephemeral-Staging-Store (`<tempdir>/mw_artwork_stage`, `TTL 24 h`, max. `200` Dateien / `150 MiB`, LRU-Eviction) hinterlegtes, re-encodiertes Artwork-Bild unter opaker 32-stelliger Hex-ID (`^[a-f0-9]{32}$`). Ungültige IDs, Pfad-Traversals sowie abgelaufene/verdrängte IDs werden ohne Dateisystemzugriff bzw. nach `realpath`-Confinement mit HTTP `404` abgewiesen. Erfolgreiche Antworten senden `Content-Type: image/jpeg` (bzw. `image/png`), `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'` und `Cache-Control: private, max-age=900`.
 
-### `GET|POST /api/fetch-show-info`, `/api/fetch-episodes`, `/api/match-episodes`, `/api/series-detect`, `/api/guess-season`
-Serien-Details, Episodenlisten, Episoden-Zuordnung, Serien-Erkennung, Staffel-Schätzung.
+### `GET|POST /api/fetch-show-info`, `/api/fetch-episodes`, `/api/match-episodes`, `/api/series-detect` (`/api/series/detect`), `/api/guess-season`
+Serien-Details, Episodenlisten, Episoden-Zuordnung, Serien-Erkennung (inkl. `metadata_collections: [{"name": str, "tmdb_collection_id": str | null}, ...]` aus bestehender NAS-/Outbox-`tvshow.nfo` für Staffel-2+-Importe), Staffel-Schätzung.
 
 ### `GET|POST /api/estimate-conversion`
 Schätzt die Konvertierungs-Ersparnis (Payload: `filenames`, `quality`).
@@ -359,6 +369,7 @@ Reiht einen Verarbeitungs-Job in die Queue ein (Payload: `media_type`,
 `mappings`, Ziel-IDs, `copy_to_nas`/`copy_to_pcloud`, `is_anime`, optional `files` etc.).
 Der optionale Parameter `files` ist nur für `media_type` `'tv'` erlaubt (andere Medientypen werden mit HTTP 400 abgewiesen). Bei gesetztem `files`-Parameter wird der Job mit striktem Scope auf die übergebenen Dateien und deren Begleitdateien ausgeführt (`<stem>.nfo` und `<stem>.sfv` gelten nicht als Begleitdateien und verbleiben im Quellordner). Bei Aufträgen mit `files` dürfen explizite Zielangaben (`new` in `explicit_renames` oder `explicit_subs`) keine Pfadtrennzeichen (`/` oder `\`) enthalten und nicht leer sein; andernfalls bricht der Job vor jeder Dateibewegung laut ab.
 Für `media_type` `'movie'` steuert das optionale Objekt `artwork_overrides` (`poster`, `backdrop`, `logo`) die Bildspeicherung unabhängig vom gewählten NFO-Provider (`auto`, `none`, `url` nur für validierte `https://image.tmdb.org/t/p/...`-URLs, `upload` für lokale Base64-Data-URLs bis 15 MB mit Magic-Byte-Prüfung auf JPEG/PNG/WebP, `staged` für serverseitig gestagete Bilder `{"mode": "staged", "id": "<32-hex>"}` [kompatibel auch mit `artifact_id`/`candidate_id`, Kopie via `.part` + `os.replace` ohne Löschung für Job-Retries] sowie ausschließlich für `backdrop` zusätzlich `multi` mit bis zu 10 geordneten `items` aus `url`/`upload`/`staged` als `fanart.*` + `fanart-1.*`… bzw. `backdrop.*` + `backdrop-1.*`…).
+Über `nfo_overrides.movie.collections` (Filme/Einzeldokus) bzw. `nfo_overrides.show.collections` (Serien/Doku-Serien inkl. Staffel-2+-Outbox-/NAS-Durchstich) können `0..n` Sammlungen (`str` oder `{"name": str, "tmdb_collection_id"?: str | null}`) als `<set>`-Blöcke geschrieben und im Reverse-Index `items[]` (inkl. Promotion Outbox → NAS) synchronisiert werden; `collections_explicit: true` leert bestehende `<set>`-Blöcke gezielt bei leerer Liste `[]`.
 ```json
 { "status": "ok", "task_id": "<uuid>" }
 ```

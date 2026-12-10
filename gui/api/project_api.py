@@ -498,6 +498,7 @@ def handle_api_scan_project():
     metadata_plot = None
     metadata_fsk = None
     metadata_genres = []
+    metadata_collections = []
     file_nfo_statuses = {}
     
     metadata_source = None
@@ -577,6 +578,8 @@ def handle_api_scan_project():
                     for element in root.findall("genre")
                     if element.text and element.text.strip()
                 ]
+                from gui.core.nfo_mutation import extract_nfo_collections
+                metadata_collections = extract_nfo_collections(root)
                 metadata_source = "nfo"
             except Exception as e:
                 log_message(f"Fehler beim Parsen von tvshow.nfo: {e}")
@@ -623,6 +626,8 @@ def handle_api_scan_project():
                         for element in root.findall("genre")
                         if element.text and element.text.strip()
                     ]
+                    from gui.core.nfo_mutation import extract_nfo_collections
+                    metadata_collections = extract_nfo_collections(root)
                     metadata_source = "nfo"
             except Exception as e:
                 log_message(f"Fehler beim Parsen von movie.nfo: {e}")
@@ -758,6 +763,7 @@ def handle_api_scan_project():
         "metadata_plot": metadata_plot,
         "metadata_fsk": metadata_fsk,
         "metadata_genres": metadata_genres,
+        "metadata_collections": metadata_collections,
         "metadata_source": metadata_source,
         "suggested_search_name": suggested_search_name,
         "file_nfo_statuses": file_nfo_statuses,
