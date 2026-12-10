@@ -877,15 +877,21 @@ def handle_api_series_detect():
         show_id = None
         provider = None
         nfo_meta = {}
+        metadata_collections = []
         
         for np in nfo_paths:
             if os.path.exists(np):
                 try:
                     from gui.core.nfo_helper import read_nfo_metadata
+                    from gui.core.nfo_mutation import extract_nfo_collections
+                    np_collections = extract_nfo_collections(np)
+                    if np_collections and not metadata_collections:
+                        metadata_collections = np_collections
                     nfo_meta = read_nfo_metadata(np)
                     if nfo_meta.get("mw_provider") and nfo_meta.get("mw_showid"):
                         provider = nfo_meta["mw_provider"]
                         show_id = nfo_meta["mw_showid"]
+                        metadata_collections = np_collections
                         break
                 except Exception as e:
                     log_message(f"⚠️ NFO-Datei konnte nicht gelesen werden: {np} ({e})")
@@ -901,14 +907,16 @@ def handle_api_series_detect():
                 "title": nfo_meta.get("title"),
                 "year": nfo_meta.get("year"),
                 "plot": nfo_meta.get("plot"),
-                "mw_data": nfo_meta.get("mw_data")
+                "mw_data": nfo_meta.get("mw_data"),
+                "metadata_collections": metadata_collections,
             })
         else:
             return jsonify({
                 "found": False,
                 "show_name": best_match,
                 "folder_found": folder_found,
-                "existing_seasons": existing_seasons
+                "existing_seasons": existing_seasons,
+                "metadata_collections": metadata_collections,
             })
             
     return jsonify({"found": False})

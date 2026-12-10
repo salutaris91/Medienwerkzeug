@@ -1075,3 +1075,98 @@ def handle_api_trash_cleanup():
         return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": f"Fehler bei der Bereinigung: {e}"}), 500
+
+
+@system_api.route('/collections', methods=['GET', 'POST'])
+def handle_api_collections():
+    from gui.core.collections import (
+        CollectionConflictError,
+        CollectionValidationError,
+        create_collection,
+        list_collections,
+    )
+
+    if request.method == 'GET':
+        try:
+            return jsonify({"collections": list_collections()}), 200
+        except Exception as exc:
+            log_message(f"⚠️ [Sammlungen] Auflisten fehlgeschlagen: {exc}")
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
+
+    raw_payload = request.get_json(silent=True)
+    if not isinstance(raw_payload, dict):
+        msg = "Ungültiger JSON-Body: JSON-Objekt erwartet."
+        return jsonify({"status": "error", "error": msg, "message": msg}), 400
+
+    try:
+        collection, created = create_collection(raw_payload)
+        return jsonify({"status": "success", "collection": collection}), (201 if created else 200)
+    except CollectionValidationError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
+    except CollectionConflictError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 409
+    except Exception as exc:
+        log_message(f"⚠️ [Sammlungen] Anlegen fehlgeschlagen: {exc}")
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
+
+
+@system_api.route('/collections/<path:collection_id>', methods=['GET', 'PUT', 'POST', 'DELETE'])
+def handle_api_collection_item(collection_id):
+    from gui.core.collections import (
+        CollectionConflictError,
+        CollectionNotFoundError,
+        CollectionValidationError,
+        delete_collection,
+        get_collection,
+        update_collection,
+    )
+
+    if request.method == 'GET':
+        try:
+            collection = get_collection(collection_id)
+            return jsonify({"status": "success", "collection": collection}), 200
+        except CollectionValidationError as exc:
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
+        except CollectionNotFoundError as exc:
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 404
+        except Exception as exc:
+            log_message(f"⚠️ [Sammlungen] Laden fehlgeschlagen ({collection_id}): {exc}")
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
+
+    if request.method in ('PUT', 'POST'):
+        raw_payload = request.get_json(silent=True)
+        if not isinstance(raw_payload, dict):
+            msg = "Ungültiger JSON-Body: JSON-Objekt erwartet."
+            return jsonify({"status": "error", "error": msg, "message": msg}), 400
+        try:
+            result = update_collection(collection_id, raw_payload)
+            return jsonify({"status": "success", **result}), 200
+        except CollectionValidationError as exc:
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
+        except CollectionNotFoundError as exc:
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 404
+        except CollectionConflictError as exc:
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 409
+        except Exception as exc:
+            log_message(f"⚠️ [Sammlungen] Aktualisieren fehlgeschlagen ({collection_id}): {exc}")
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
+
+    # DELETE
+    raw_payload = request.get_json(silent=True)
+    cleanup_nfos = True
+    if isinstance(raw_payload, dict) and "cleanup_nfos" in raw_payload:
+        cleanup_nfos = raw_payload.get("cleanup_nfos") is not False
+    elif "cleanup_nfos" in request.args:
+        raw_flag = str(request.args.get("cleanup_nfos", "true")).strip().lower()
+        cleanup_nfos = raw_flag not in ("false", "0", "no")
+
+    try:
+        result = delete_collection(collection_id, cleanup_nfos=cleanup_nfos)
+        return jsonify({"status": "success", **result}), 200
+    except CollectionValidationError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
+    except CollectionNotFoundError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 404
+    except Exception as exc:
+        log_message(f"⚠️ [Sammlungen] Löschen fehlgeschlagen ({collection_id}): {exc}")
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
