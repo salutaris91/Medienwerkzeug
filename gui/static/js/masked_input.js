@@ -323,21 +323,27 @@ export function setupMaskedInput(inputEl) {
         if (inputEl.dataset.masked === "true") {
             inputEl.value = "";
             inputEl.dataset.masked = "false";
-            inputEl.dataset.editing = "true";
         }
+        inputEl.dataset.editing = "true";
     });
 
-    inputEl.addEventListener("input", () => {
+    const handleValueMutation = () => {
         if (inputEl.dataset.deleted === "true" || inputEl.dataset.pendingDelete === "true") {
             inputEl.dataset.deleted = "false";
             inputEl.dataset.pendingDelete = "false";
         }
-        if (inputEl.dataset.masked === "true" && inputEl.value !== inputEl.dataset.original) {
+        const orig = inputEl.dataset.original || "";
+        if (inputEl.dataset.masked === "true" && inputEl.value !== orig) {
             inputEl.dataset.masked = "false";
             inputEl.dataset.editing = "true";
+        } else if (inputEl.dataset.masked !== "true") {
+            inputEl.dataset.editing = inputEl.value !== orig ? "true" : "false";
         }
         updateMaskedInputState(inputEl);
-    });
+    };
+
+    inputEl.addEventListener("input", handleValueMutation);
+    inputEl.addEventListener("change", handleValueMutation);
 
     inputEl.addEventListener("blur", () => {
         // If explicitly deleted, keep empty value and do not restore original (Roadmap Item #59)

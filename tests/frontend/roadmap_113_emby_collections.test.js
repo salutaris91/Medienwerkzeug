@@ -61,12 +61,12 @@ test('E2-AK1: Emby settings block, toggle, masked key, password hint, test & 1-c
   const html = readRepo('gui/static/index.html'), s = html.indexOf('<select id="settings-media-server"'), e = html.indexOf('<!-- TAB: DOCKER & HARDWARE -->', s);
   const doc = mockDom(`<select id="settings-app-theme"><option value="deep-space">D</option><option value="nordic-slate">N</option></select><div id="settings-app-theme-error" class="hidden"></div>${html.slice(s, e)}<button id="btn-save-settings" type="button">Save</button>`);
   const posts = [], tests = [], SEC = 'tok-secret-999', noop = () => {}, E = 'settings-emby-';
-  let authReq = false, testOk = true;
+  let authReq = false, testOk = true, storedMask = '****9999';
   const mockFetch = async (u, o = {}) => {
     const url = String(u), m = (o.method || 'GET').toUpperCase();
     if (url.includes('capabilities')) return new Promise(() => {});
     if (url === '/api/auth/status') return ok({ auth_required: authReq, authenticated: true });
-    if (url === '/api/settings' && m === 'GET') return ok({ media_server: 'emby', emby_enabled: false, emby_url: 'http://192.168.178.10:8096', emby_api_key: '****9999', emby_allow_self_signed: false, emby_local_path_prefix: '', emby_remote_path_prefix: '', import_sources: [], sync_categories: [], local_download_folders: [], storage_targets: [] });
+    if (url === '/api/settings' && m === 'GET') return ok({ media_server: 'emby', emby_enabled: false, emby_url: 'http://192.168.178.10:8096', emby_api_key: storedMask, emby_allow_self_signed: false, emby_local_path_prefix: '', emby_remote_path_prefix: '', import_sources: [], sync_categories: [], local_download_folders: [], storage_targets: [] });
     if (url === '/api/settings' && m === 'POST') { posts.push(JSON.parse(o.body)); return ok({ status: 'success' }); }
     if (url === '/api/collections/emby/test') { tests.push(JSON.parse(o.body)); return testOk ? ok({ status: 'success', ok: true, server_name: 'nas-ts', version: '4.8.10', locations: ['/volume1/media/Filme'] }) : ok({ status: 'error', ok: false, error: `Token ${SEC} abgelehnt` }, 502); }
     return ok({});
@@ -105,6 +105,18 @@ test('E2-AK1: Emby settings block, toggle, masked key, password hint, test & 1-c
     $('btn-save-settings').click(); await flush();
     assert.deepEqual([posts.at(-1).emby_enabled, posts.at(-1).emby_allow_self_signed, posts.at(-1).emby_remote_path_prefix, posts.at(-1).emby_api_key], [true, true, '/volume1/media/Filme', SEC]);
     authReq = true; await sb.__ex.checkAuthStatus(); assert.equal($(`${E}password-hint`).classList.contains('hidden'), true);
+    // Regression (#113 Handtest): unconfigured empty Emby API key entered first must survive blur into URL field and Test/Save clicks
+    storedMask = ''; testOk = true; await sb.__ex.loadSettings(); await flush();
+    $(`${E}enabled`).checked = true; $(`${E}enabled`).dispatchEvent('change');
+    assert.equal($(`${E}api-key`).value, '');
+    $(`${E}api-key`).dispatchEvent('focus'); $(`${E}api-key`).value = 'first-emby-key-1234'; $(`${E}api-key`).dispatchEvent('input'); $(`${E}api-key`).dispatchEvent('blur');
+    assert.equal($(`${E}api-key`).value, 'first-emby-key-1234');
+    $(`${E}url`).value = 'http://192.168.2.139:8096'; $(`${E}api-key`).dispatchEvent('blur');
+    $('btn-settings-emby-test').click(); await flush();
+    assert.equal(tests.at(-1).emby_api_key, 'first-emby-key-1234');
+    assert.equal($(`${E}api-key`).value, 'first-emby-key-1234');
+    $('btn-save-settings').click(); await flush();
+    assert.equal(posts.at(-1).emby_api_key, 'first-emby-key-1234');
   } finally { globalThis.document = prevDoc; }
 });
 
@@ -217,12 +229,13 @@ test('E2-AK2..AK7: 4 badges, sync, artwork panel, delete_emby, import dialog & h
   } finally { globalThis.FileReader = prevFR; }
 });
 
-test('E2-AK8, AK9, AK10: 5-theme WCAG AA contrast, no oklch/color-mix, sync ?v=146 & ROADMAP #113', () => {
+test('E2-AK8, AK9, AK10: 5-theme WCAG AA contrast, no oklch/color-mix, sync ?v>=146 & ROADMAP #113', () => {
   const html = readRepo('gui/static/index.html'), app = readRepo('gui/static/app.js'), wiz = readRepo('gui/static/js/film_wizard.js'), css = readRepo('gui/static/style.css'), rm = readRepo('ROADMAP.md');
-  assert.match(html, /href="style\.css\?v=146"/); assert.match(html, /src="app\.js\?v=146"/); assert.match(html, /href="utilities\.css\?v=1"/);
+  const styleV = html.match(/href="style\.css\?v=(\d+)"/)?.[1], appV = html.match(/src="app\.js\?v=(\d+)"/)?.[1];
+  assert.ok(Number(styleV) >= 147 && styleV === appV); assert.match(html, /href="utilities\.css\?v=1"/);
   const av = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]), wv = [...wiz.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.equal(av.length, 12); assert.ok(av.every((v) => v === '146'));
-  assert.equal(wv.length, 3); assert.ok(wv.every((v) => v === '146'));
+  assert.equal(av.length, 12); assert.ok(av.every((v) => v === appV));
+  assert.equal(wv.length, 3); assert.ok(wv.every((v) => v === appV));
   const i112 = css.indexOf('ROADMAP #112 E2:'), i113 = css.indexOf('ROADMAP #113 E2:');
   assert.ok(i112 > 0 && i113 > i112 && !/\bin\s+oklch\b|color-mix\s*\(/i.test(css.slice(i112)));
 

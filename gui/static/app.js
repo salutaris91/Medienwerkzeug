@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=146';
-import { cleanSeriesName } from './js/utils.js?v=146';
-import { formatBytes } from './js/format.js?v=146';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=146';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=146';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=146';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=146';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=146';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=146';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=146';
+import { applyTheme } from './js/theme.js?v=147';
+import { cleanSeriesName } from './js/utils.js?v=147';
+import { formatBytes } from './js/format.js?v=147';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=147';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=147';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=147';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=147';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=147';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=147';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=147';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=146';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=146';
+} from './js/nfo_editor.js?v=147';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=147';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
