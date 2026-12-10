@@ -2817,3 +2817,32 @@ Klein bis mittel (vorab kurze Trefferqualitäts-/Heuristik-Prüfung an echten Bi
 
 ### Aufwand (grob)
 Klein (1 Backend-Datei + `unittest`-Regressionstests).
+
+---
+
+## 116. Alltagssprache, Auto-Pfad-Erkennung & klare Richtungs-UX für Emby-Sammlungen und Einstellungsseite („Speicher & Sync“)
+
+- [ ] **Status:** Offen (Live-Handtest-Feedback & Einstellungs-Screenshot von Alex am 2026-12-10 nach Rollout von `#113` auf `nas-ts`)
+
+**Einordnung / Priorität:** Mittel bis hoch — senkt die Einstiegshürde für Nutzer ohne Docker-/Netzwerk-Vorwissen deutlich und räumt Fachjargon sowie historisch gewachsene Mac-Beschriftungen im NAS-/Container-Betrieb auf.
+
+**Beobachtete Schmerzpunkte im Live-Betrieb:**
+1. **Verwechselbare Aktionen in „Sammlungen verwalten“ (`#collections-manage-dialog`):** *„Jetzt mit Emby abgleichen“* und *„Aus Emby importieren…“* stehen gleichrangig nebeneinander und klingen ohne technisches Vorwissen fast identisch — die Datenrichtung (Medienwerkzeug → Emby vs. Emby → Medienwerkzeug) und wann man welchen Knopf braucht, wird nicht erklärt.
+2. **Zu viel Netzwerk-, Docker- & Zertifikats-Jargon im Emby-Block (`#settings-emby-block`):**
+   - Hinweise wie *„Nur LAN-/Tailscale-IPs (in Docker zeigt `localhost` auf den Container…)“*, *„In `.env` als `EMBY_API_KEY` gespeichert“* und die dauerhaft sichtbare Checkbox *„Selbstsigniertes Zertifikat im Heimnetz akzeptieren“* (obwohl bei `http://` überhaupt kein Zertifikat genutzt wird) setzen Infrastrukturwissen voraus.
+   - Die Pfad-Zuordnung (`/media` ↔ `/kino/media`) musste trotz erfolgreichem Verbindungstest noch manuell erkannt und von `/kino/media/Filme` auf den Stamm `/kino/media` gekürzt werden.
+3. **Irreführende Mac-/Docker-Altlasten auf der Seite „Einstellungen → Speicher & Sync“:**
+   - Trotz aktivem Docker-Betrieb auf dem NAS (`MW_RUNTIME=docker`) sprechen Felder noch von *„Lokal-Pfad (Wurzelverzeichnis auf dem Mac)“* und *„z. B. /Volumes/Kino“*, zeigen lokale Mount-Ziele teils unter verwirrender Typ-Bezeichnung (*„Cloud-Speicher“*) und blenden abstrakte Warnungen (*„Import-Quellen müssen als Volumes im Docker-Container gemountet sein“*) ohne Alltagserklärung oder klickbaren Ordner-Wähler ein.
+
+**Ziel & geplanter Umfang (vor Umsetzung kurze Kreativteam-UX-/Textrunde empfohlen):**
+1. **Klare Richtungs-Sprache & Gruppierung im Sammlungs-Dialog:**
+   - **Medienwerkzeug → Emby** als klare Hauptaktion mit Mengenangabe aus `emby_pending.json` (löst zugleich Rückkanal-Punkt `W5`), z. B. *„An Emby senden“* / *„Änderungen an Emby übertragen“* (*„Schickt lokale Sammlungen, Beschreibungen und Cover an Emby“*) bzw. ruhiger Status *„Mit Emby aktuell“*.
+   - **Emby → Medienwerkzeug** visuell klar als gelegentliche Übernahme abgegrenzt, z. B. *„Bestehende Sammlungen aus Emby holen…“* mit 1-Satz-Erklärung (*„Nur nötig, wenn du direkt in Emby angelegte Sammlungen hierher übernehmen willst“*).
+2. **Geführte Emby-Einrichtung ohne Technik-Rätsel:**
+   - **Automatische Stamm-Pfad-Erkennung beim Verbindungstest:** Gemeinsames Präfix aus `nas_root` + bekannten `sync_categories`-Unterordnern (`/Filme`, `/Serien`, `/Dokus/...`) und Embys `VirtualFolders` (`/kino/media/Filme`, …) automatisch bestimmen (`/media` ↔ `/kino/media`), vorbelegen und nur noch als ruhige Bestätigung anzeigen (*„Bibliotheks-Ordner automatisch erkannt — [Details / Anpassen]“*).
+   - **Kontextabhängige Optionen & Alltags-Wegweiser:** Zertifikats-Checkbox bei `http://`-Adressen komplett ausblenden (erst ab `https://` mit Alltagserklärung zeigen); kurze Schritt-für-Schritt-Hilfe *„Wo finde ich Adresse & Schlüssel in Emby?“* statt `.env`-/Container-Theorie; gezielte Klartext-Fehlermeldung nur dann, wenn tatsächlich `localhost` im Container oder eine Internet-IP eingegeben wird.
+3. **Entwirrung von „Speicher & Sync“ für NAS-/Docker-Nutzer:**
+   - Umgebungsbewusste Beschriftungen (`MW_RUNTIME=docker` vs. lokaler Mac-Start), klare Unterscheidung zwischen lokal eingebundenem NAS-Ordner und echtem Cloud-Speicher (`rclone`), klickbarer Ordner-Browser für erreichbare Container-Pfade statt blindem Pfad-Abtippen sowie kurze `(?)`-Alltagserklärungen statt Roh-Docker-Jargon.
+
+### Aufwand (grob)
+Klein bis mittel (überwiegend Frontend-Texte, progressive Ein-/Ausblendung, Auto-Präfix-Matcher auf bereits vorhandenen `VirtualFolders`-Daten + Tests).
