@@ -1018,6 +1018,41 @@ class TestRestGuardsHooksAndDocs(_BaseEmbyTestCase):
         for exp in ("/api/collections/emby/test", "/api/collections/emby/sync", "/api/collections/emby/import/preview", "/api/collections/emby/import/apply", "/api/collections/<collection_id>/artwork/<cover|backdrop>", "delete_emby", "EMBY_API_KEY", "curl -sS"):
             self.assertIn(exp, content)
 
+    def test_e1_import_nfo_confinement_episode_filter_and_conflict_recovery(self):
+        outside_nfo = self._wf(os.path.join(self.temp_dir.name, "outside_secret.nfo"), "<movie><title>Outside</title><year>2024</year></movie>")
+        sym_in_nas = self._p("Filme", "Escape", "Outside.nfo")
+        os.makedirs(os.path.dirname(sym_in_nas), exist_ok=True)
+        os.symlink(outside_nfo, sym_in_nas)
+        self._wf(self._p("Serien", "Dark", "tvshow.nfo"), "<tvshow><title>Dark</title><year>2017</year></tvshow>")
+        self._wf(self._p("Serien", "Dark", "season.nfo"), "<season><seasonnumber>1</seasonnumber></season>")
+        ep_in_show = self._wf(self._p("Serien", "Dark", "Staffel 1", "Dark - S01E01.nfo"), "<episodedetails><title>Geheimnisse</title></episodedetails>")
+        ep_loose = self._wf(self._p("Serien", "Lose", "Folge1.nfo"), "<episodedetails><title>Geheimnisse</title></episodedetails>")
+        real_movie = self._wf(self._p("Filme", "Geheimnisse (2023)", "movie.nfo"), "<movie><title>Geheimnisse</title><year>2023</year></movie>")
+
+        conn, _ = self._mk_conn()
+        idx = conn._build_local_nfo_index()
+        idx_paths = {e["nfo_path"] for e in idx}
+        self.assertNotIn(os.path.realpath(outside_nfo), idx_paths)
+        self.assertNotIn(os.path.realpath(ep_in_show), idx_paths)
+        self.assertNotIn(os.path.realpath(ep_loose), idx_paths)
+        self.assertIn(os.path.realpath(real_movie), idx_paths)
+        hit = conn._match_emby_member_to_local({"Id": "m1", "Type": "Movie", "Path": "/unmapped/Geheimnisse.mkv", "Name": "Geheimnisse", "ProductionYear": 2023}, idx)
+        self.assertEqual(hit["nfo_path"], os.path.realpath(real_movie))
+        os.remove(real_movie)
+        idx_no_movie = conn._build_local_nfo_index()
+        self.assertIsNone(conn._match_emby_member_to_local({"Id": "m1", "Type": "Movie", "Path": "/unmapped/Geheimnisse.mkv", "Name": "Geheimnisse", "ProductionYear": 2023}, idx_no_movie))
+
+        # Manual sync_all() must retry and heal a profile in sync_state == "conflict" once auth/cause is fixed
+        self._enable_emby()
+        col = self._col("Heilbar")
+        self._upd(col["id"], emby_id="bs-heal", sync_state="conflict", connector_hint="Emby lehnte den API-Key ab (HTTP 401)")
+        calls = []
+        stub = self._emby_stub("bs-heal", "Heilbar", [], calls)
+        conn_heal, _ = self._mk_conn(req_json=stub)
+        res = conn_heal.sync_all()
+        self.assertEqual((res["synced"], res["conflict"], self._get(col["id"])["sync_state"]), (1, 0, "synced"))
+        self.assertIn(("POST", "/emby/Items/bs-heal"), calls)
+
 
 if __name__ == "__main__":
     unittest.main()

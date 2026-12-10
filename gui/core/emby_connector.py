@@ -99,14 +99,15 @@ def _norm_pids(raw_pids) -> dict[str, str]:
 
 
 def _extract_nfo_match_hints(nfo_path: str) -> dict:
-    """Read title, year, and provider IDs (tmdb/tvdb/imdb) from a local NFO file."""
-    hints = {"title": "", "year": "", "provider_ids": {}}
-    if not nfo_path or not os.path.isfile(nfo_path):
+    """Read root tag, title, year, and provider IDs (tmdb/tvdb/imdb) from a local NFO file."""
+    hints = {"root_tag": "", "title": "", "year": "", "provider_ids": {}}
+    if not nfo_path or os.path.islink(nfo_path) or not os.path.isfile(nfo_path):
         return hints
     try:
         root = ET.parse(nfo_path).getroot()
     except Exception:
         return hints
+    hints["root_tag"] = str(root.tag or "").split("}")[-1].strip().lower()
     if (t := root.find("title")) is not None and t.text:
         hints["title"] = t.text.strip()
     if (y := root.find("year")) is not None and y.text:
@@ -743,7 +744,7 @@ class EmbyConnector:
                         has_pending = bool(get_pending_for_profile(pid))
                 except (CollectionNotFoundError, CollectionValidationError):
                     continue
-                if (fresh_profile.get("sync_state") in ("local", "pending") or not fresh_profile.get("emby_id")) and not has_pending and pid not in conflicted_profiles:
+                if (fresh_profile.get("sync_state") in ("local", "pending", "conflict") or not fresh_profile.get("emby_id")) and not has_pending and pid not in conflicted_profiles:
                     res = self.sync_collection(fresh_profile, cached_items=cached_items, server_hint=server_hint)
                     if not res.get("ok") and res.get("error"):
                         failed.append({"profile_id": pid, "name": fresh_profile["name"], "error": res["error"]})
@@ -758,31 +759,62 @@ class EmbyConnector:
     def _build_local_nfo_index(self) -> list[dict]:
         settings = load_settings()
         nas_root = str(settings.get("nas_root") or "").strip()
-        if not nas_root or not os.path.isdir(nas_root):
+        if not nas_root or os.path.islink(nas_root) or not os.path.isdir(nas_root):
             return []
+        nas_real = os.path.realpath(nas_root)
         roots = []
         for cat in settings.get("sync_categories") or []:
             sub = str((cat.get("targets") or {}).get("nas") or cat.get("nas_sub") or "").strip().lstrip("/")
             cand = os.path.join(nas_root, sub) if sub else nas_root
-            if os.path.isdir(cand) and cand not in roots:
-                roots.append(cand)
-        roots = roots or [nas_root]
+            if os.path.islink(cand) or not os.path.isdir(cand):
+                continue
+            cand_real = os.path.realpath(cand)
+            try:
+                if os.path.commonpath([nas_real, cand_real]) != nas_real:
+                    continue
+            except ValueError:
+                continue
+            if cand_real not in roots:
+                roots.append(cand_real)
+        roots = roots or [nas_real]
         indexed, seen = [], set()
         for root_dir in roots:
             for walk_root, dirs, files in os.walk(root_dir, followlinks=False):
                 dirs[:] = [d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(walk_root, d))]
+                has_tvshow_nfo = any(
+                    f.lower() == "tvshow.nfo" and not os.path.islink(os.path.join(walk_root, f))
+                    for f in files
+                )
+                if has_tvshow_nfo:
+                    dirs[:] = []
                 for fname in files:
-                    if not fname.lower().endswith(".nfo") or fname.startswith("."):
+                    low_name = fname.lower()
+                    if not low_name.endswith(".nfo") or fname.startswith(".") or low_name == "season.nfo":
                         continue
-                    full_p = os.path.realpath(os.path.join(walk_root, fname))
-                    if full_p in seen or os.path.islink(full_p):
+                    raw_p = os.path.join(walk_root, fname)
+                    if os.path.islink(raw_p):
+                        continue
+                    full_p = os.path.realpath(raw_p)
+                    try:
+                        if os.path.commonpath([nas_real, full_p]) != nas_real:
+                            continue
+                    except ValueError:
+                        continue
+                    if full_p in seen or not os.path.isfile(full_p):
+                        continue
+                    hints = _extract_nfo_match_hints(full_p)
+                    root_tag = hints["root_tag"]
+                    if root_tag not in ("movie", "tvshow"):
+                        continue
+                    if low_name == "tvshow.nfo" and root_tag != "tvshow":
+                        continue
+                    if low_name != "tvshow.nfo" and root_tag == "tvshow":
                         continue
                     seen.add(full_p)
-                    hints = _extract_nfo_match_hints(full_p)
                     indexed.append({
                         "nfo_path": full_p, "dir_path": _norm_slash(os.path.dirname(full_p)),
                         "stem": os.path.splitext(fname)[0].casefold(),
-                        "media_type": "tvshow" if fname.lower() == "tvshow.nfo" else "movie",
+                        "media_type": "tvshow" if root_tag == "tvshow" else "movie",
                         "title": hints["title"] or os.path.basename(os.path.dirname(full_p)),
                         "year": hints["year"], "provider_ids": hints["provider_ids"],
                     })
