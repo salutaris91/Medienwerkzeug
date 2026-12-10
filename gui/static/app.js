@@ -396,6 +396,7 @@ let isManualMovieMode = false;
 let isManualSeriesMode = false;
 let allLocalProfiles = [];
 let selectShowRequestId = 0;
+let detectExistingSeriesRequestId = 0;
 
 function escapeHTML(str) {
     if (str === null || str === undefined) return "";
@@ -3054,6 +3055,8 @@ function selectProject(projectName, isDir = true) {
 
     selectedMovie = null;
     selectedShow = null;
+    selectShowRequestId++;
+    detectExistingSeriesRequestId++;
     setSeriesCollectionsState([], { asBaseline: true });
     const moviePanel = document.getElementById("selected-movie-panel");
     if (moviePanel) moviePanel.classList.add("hidden");
@@ -3364,7 +3367,8 @@ async function scanProject(project) {
                     const metaObj = {
                         id: data.metadata_id,
                         provider: data.metadata_provider,
-                        name: data.metadata_name || data.suggested_query || project
+                        name: data.metadata_name || data.suggested_query || project,
+                        metadata_collections: Array.isArray(data.metadata_collections) ? data.metadata_collections : []
                     };
 
                     setTimeout(() => {
@@ -3453,16 +3457,20 @@ async function scanProject(project) {
 // ==========================================================================
 
 async function detectExistingSeries(projectName) {
+    const currentDetectId = ++detectExistingSeriesRequestId;
+    const expectedProject = currentProject;
     if (!projectName) {
         searchSeries();
         return;
-    }
+     }
     const nasDestId = document.getElementById("series-nas-destination").value;
     try {
         const url = `/api/series/detect?project_name=${encodeURIComponent(projectName)}&nas_destination_id=${encodeURIComponent(nasDestId)}`;
         const response = await fetch(url);
+        if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
         if (response.ok) {
             const data = await response.json();
+            if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
             if (data.found && data.show_id && data.provider) {
                 console.log("[Auto-Detect] Found existing show:", data);
                 selectShow({
@@ -3480,13 +3488,17 @@ async function detectExistingSeries(projectName) {
             }
         }
     } catch (err) {
+        if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
         console.error("Error in detectExistingSeries:", err);
     }
+    if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
     autoMatchNasFolder("series-nas-folder-override", "series-nas-destination", projectName);
     searchSeries();
 }
 
 async function triggerSeriesMatchingFromFolder(folderName) {
+    const currentDetectId = ++detectExistingSeriesRequestId;
+    const expectedProject = currentProject;
     if (!folderName) return;
 
     // Show a loading spinner in the matching panel
@@ -3502,8 +3514,10 @@ async function triggerSeriesMatchingFromFolder(folderName) {
     try {
         const url = `/api/series/detect?project_name=${encodeURIComponent(folderName)}&nas_destination_id=${encodeURIComponent(nasDestId)}`;
         const response = await fetch(url);
+        if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
         if (response.ok) {
             const data = await response.json();
+            if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
             if (data.found && data.show_id && data.provider) {
                 console.log("[Folder Select] Found existing show from tvshow.nfo:", data);
                 appendConsoleLog(`[System]: tvshow.nfo gefunden. Serie "${data.show_name}" wird geladen...`);
@@ -3522,8 +3536,10 @@ async function triggerSeriesMatchingFromFolder(folderName) {
             }
         }
     } catch (err) {
+        if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
         console.error("Error in triggerSeriesMatchingFromFolder detect:", err);
     }
+    if (currentDetectId !== detectExistingSeriesRequestId || currentProject !== expectedProject) return;
 
     // Clear the loading spinner since no existing tvshow.nfo was found
     if (matchingContainer) {
@@ -3776,13 +3792,20 @@ function renderProviderInfo(element, providerName, id, loadedFromNfo) {
 
 async function selectShow(show) {
     selectShowRequestId++;
+    detectExistingSeriesRequestId++;
     const currentRequestId = selectShowRequestId;
+    const hadPreviousShow = Boolean(selectedShow);
     selectedShow = show;
     window.currentShowHasCustomProfile = false;
     currentShowProfileAutoH265 = null;
     ensureSeriesCollectionsPicker();
-    if (Array.isArray(show?.metadata_collections)) {
+    const hasExplicitShowCollections = Array.isArray(show?.metadata_collections);
+    if (hasExplicitShowCollections) {
         setSeriesCollectionsState(show.metadata_collections, { asBaseline: true });
+    } else if (hadPreviousShow) {
+        setSeriesCollectionsState([], { asBaseline: true });
+    } else {
+        seriesOriginalCollections = [];
     }
 
     // Update local profile dropdown selection to match this show if possible
@@ -3892,11 +3915,13 @@ async function selectShow(show) {
 
     // 1. Find folder on NAS (AWAIT)
     let nasFolder = cleanSeriesName(show.name);
+    let matchedExistingFolder = "";
+    const destSelect = document.getElementById("series-nas-destination");
+    const destVal = destSelect ? destSelect.value : "";
     if (window.nasFolderSelected) {
         nasFolder = window.nasFolderSelected;
+        matchedExistingFolder = window.nasFolderSelected;
     } else {
-        const destSelect = document.getElementById("series-nas-destination");
-        const destVal = destSelect ? destSelect.value : "";
         try {
             const res = await fetch(`/api/series/find-folder-by-id?provider=${encodeURIComponent(show.provider)}&show_id=${encodeURIComponent(show.id)}&destination_id=${encodeURIComponent(destVal)}`);
             if (currentRequestId !== selectShowRequestId) return;
@@ -3905,6 +3930,7 @@ async function selectShow(show) {
                 if (currentRequestId !== selectShowRequestId) return;
                 if (data.folder) {
                     nasFolder = data.folder;
+                    matchedExistingFolder = data.folder;
                     if (matchStatusLabel) {
                         matchStatusLabel.innerHTML = `<span style="display:inline-flex; align-items:center; gap:4px; color:var(--success);"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check-circle" style="height:12px; width:12px;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>Zugeordnet zu existierendem NAS-Ordner: ${escapeHTML(data.folder)}</span>`;
                         matchStatusLabel.classList.remove("hidden");
@@ -3913,6 +3939,27 @@ async function selectShow(show) {
             }
         } catch (err) {
             console.error("Error finding folder by show ID:", err);
+        }
+    }
+    if (matchedExistingFolder && !hasExplicitShowCollections) {
+        try {
+            const detRes = await fetch(`/api/series/detect?project_name=${encodeURIComponent(matchedExistingFolder)}&nas_destination_id=${encodeURIComponent(destVal)}`);
+            if (currentRequestId !== selectShowRequestId) return;
+            if (detRes.ok) {
+                const detData = await detRes.json();
+                if (currentRequestId !== selectShowRequestId) return;
+                if (Array.isArray(detData?.metadata_collections)) {
+                    const existingCols = normalizeCollectionsListSafe(detData.metadata_collections);
+                    const currentPickerCols = (seriesCollectionsPicker && typeof seriesCollectionsPicker.getSelected === "function")
+                        ? normalizeCollectionsListSafe(seriesCollectionsPicker.getSelected())
+                        : normalizeCollectionsListSafe(seriesSelectedCollections);
+                    seriesOriginalCollections = existingCols.map((c) => ({ ...c }));
+                    const mergedCols = normalizeCollectionsListSafe([...existingCols, ...currentPickerCols]);
+                    setSeriesCollectionsState(mergedCols, { asBaseline: false });
+                }
+            }
+        } catch (detErr) {
+            console.error("Error loading existing series collections for folder:", detErr);
         }
     }
     if (overrideInput) {
@@ -12725,6 +12772,8 @@ function startSeriesGroupWorkflow(groupName, files) {
 
     selectedMovie = null;
     selectedShow = null;
+    selectShowRequestId++;
+    detectExistingSeriesRequestId++;
     setSeriesCollectionsState([], { asBaseline: true });
     const moviePanel = document.getElementById("selected-movie-panel");
     if (moviePanel) moviePanel.classList.add("hidden");
@@ -16699,7 +16748,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
 window.clearSelectedShow = function() {
+    selectedShow = null;
     window.selectedShow = null;
+    selectShowRequestId++;
+    detectExistingSeriesRequestId++;
     currentShowProfileAutoH265 = null;
     const panel = document.getElementById("selected-show-panel");
     if (panel) panel.classList.add("hidden");

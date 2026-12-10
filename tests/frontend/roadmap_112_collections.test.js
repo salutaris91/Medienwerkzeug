@@ -848,9 +848,24 @@ test('E2-AK3(b) & E2-AK3(c): app.js Serien-Ansicht (#context-series + /api/serie
     const fetchLog = [];
     const previewPayloads = [];
     const processPayloads = [];
+    const findFolderByShowId = {};
+    let deferredDetectHook = null;
     const mockFetch = async (url, opts = {}) => {
         fetchLog.push(url);
+        if (url.startsWith('/api/series/find-folder-by-id')) {
+            const u = new URL('http://localhost' + url);
+            const sid = u.searchParams.get('show_id') || '';
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ folder: findFolderByShowId[sid] || null }),
+            };
+        }
         if (url.startsWith('/api/series/detect')) {
+            if (typeof deferredDetectHook === 'function') {
+                const hooked = await deferredDetectHook(url);
+                if (hooked) return hooked;
+            }
             if (url.includes('Tatort')) {
                 return {
                     ok: true,
@@ -997,6 +1012,62 @@ test('E2-AK3(b) & E2-AK3(c): app.js Serien-Ansicht (#context-series + /api/serie
     assert.deepEqual(previewPayloads[4].files, ['TerraX_S02E01.mkv']);
     assert.deepEqual(previewPayloads[4].nfo_overrides.show.collections, [{ name: 'Arte & ZDF Dokus' }]);
     assert.equal(previewPayloads[4].nfo_overrides.show.collections_explicit, true);
+
+    // Regression (End-HEAD Review Finding #1a): switching from Series A (with collection) via search/profile dropdown
+    // (showObj WITHOUT metadata_collections) to brand-new Series C must clear chips AND baseline (no leak, no destructive [])
+    sandbox.currentProject = 'Terra X S02';
+    await sandbox.detectExistingSeries('Terra X S02');
+    await flush();
+    assert.match(doc.getElementById('series-collections-container').textContent, /ZDF Dokus/);
+    await sandbox.selectShow({ id: '2002', name: 'BrandNewShow', provider: 'tvdb' });
+    await flush();
+    assert.doesNotMatch(doc.getElementById('series-collections-container').textContent, /ZDF Dokus/, 'switching via search/profile without metadata_collections must clear previous chips');
+    doc.getElementById('matching-panel-container').appendChild(row);
+    doc.getElementById('matching-panel-container').appendChild(sel);
+    await sandbox.executeSeriesWorkflow();
+    assert.equal(previewPayloads[5].nfo_overrides.show.collections, undefined, 'Brand-new show after switching must omit collections (no leak and no destructive clear)');
+
+    // Regression (End-HEAD Review Finding #1b): Season 2+ via startSeriesGroupWorkflow / profile / search when
+    // /api/series/find-folder-by-id finds existing NAS folder preloads Season-1 collections and merges additions!
+    findFolderByShowId['999'] = 'Terra X';
+    sandbox.startSeriesGroupWorkflow('Terra X', ['TerraX_S02E01.mkv']);
+    sandbox.setSeriesCollectionsState([{ name: 'Arte & ZDF Dokus' }], { asBaseline: false });
+    await sandbox.selectShow({ id: '999', name: 'Terra X', provider: 'tvdb' });
+    await flush();
+    doc.getElementById('matching-panel-container').appendChild(row);
+    doc.getElementById('matching-panel-container').appendChild(sel);
+    await sandbox.executeSeriesWorkflow();
+    assert.deepEqual(
+        previewPayloads[6].nfo_overrides.show.collections,
+        [{ name: 'ZDF Dokus' }, { name: 'Arte & ZDF Dokus' }],
+        'Season 2+ via find-folder-by-id must preserve Season-1 collections and merge new selections',
+    );
+    assert.equal(previewPayloads[6].nfo_overrides.show.collections_explicit, true);
+    delete findFolderByShowId['999'];
+
+    // Regression (End-HEAD Review Finding #1c): stale detectExistingSeries response after manual selectShow must be ignored
+    let resolveStaleDetect = null;
+    deferredDetectHook = () => new Promise((resolve) => {
+        resolveStaleDetect = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                found: true,
+                show_id: '999',
+                show_name: 'Terra X',
+                provider: 'tvdb',
+                metadata_collections: [{ name: 'Stale Leaked Collection', tmdb_collection_id: null }],
+            }),
+        });
+    });
+    sandbox.currentProject = 'SlowProject';
+    const stalePromise = sandbox.detectExistingSeries('SlowProject');
+    await sandbox.selectShow({ id: '3003', name: 'ChosenShow', provider: 'tvdb' });
+    deferredDetectHook = null;
+    resolveStaleDetect();
+    await stalePromise;
+    await flush();
+    assert.doesNotMatch(doc.getElementById('series-collections-container').textContent, /Stale Leaked Collection/, 'stale detectExistingSeries must not overwrite active show collections');
 
     // 2. NFO-Agent: open loads metadata_collections, preserves across movie <-> tvshow, hides in episode/season, handles clear & untouched {}
     sandbox.openNfoAgentModal('/nas/Filme/Skyfall (2012)', { mode: 'full' });
