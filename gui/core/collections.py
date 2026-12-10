@@ -28,16 +28,57 @@ UUID_V4_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
 TMDB_COLLECTION_ID_RE = re.compile(r"^\d{1,12}$")
+ARTWORK_ID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}_(cover|backdrop)$"
+)
 _NAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DESC_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_HINT_SECRET_RE = re.compile(r"(?i)(?:api_key\s*=|x-emby-token|[?&]token\s*=)")
 
 VALID_SYNC_STATES = {"local", "pending", "synced", "conflict"}
 VALID_MEDIA_TYPES = {"movie", "doku", "tvshow"}
 
 MAX_NAME_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 2000
+MAX_CONNECTOR_HINT_LENGTH = 240
 
+_UNSET = object()
+
+# Fixed lock hierarchy: profile_op_lock(pid) -> _collections_lock -> _pending_lock -> leaf locks.
 _collections_lock = threading.RLock()
+_profile_op_locks_guard = threading.Lock()
+_profile_op_locks: dict[str, threading.RLock] = {}
+_profile_state_rev_lock = threading.Lock()
+_profile_state_revisions: dict[str, int] = {}
+
+
+def get_profile_operation_lock(profile_id: str) -> threading.RLock:
+    """Return the per-profile operation RLock (always outermost in the lock hierarchy)."""
+    key = str(profile_id or "").strip()
+    with _profile_op_locks_guard:
+        lock = _profile_op_locks.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _profile_op_locks[key] = lock
+        return lock
+
+
+def get_profile_state_revision(profile_id: str) -> int:
+    """Return the current monotonic desired-state revision for ``profile_id``."""
+    key = str(profile_id or "").strip()
+    with _profile_state_rev_lock:
+        return _profile_state_revisions.get(key, 0)
+
+
+def bump_profile_state_revision(profile_id: str) -> int:
+    """Increment and return the monotonic desired-state revision for ``profile_id``."""
+    key = str(profile_id or "").strip()
+    if not key:
+        return 0
+    with _profile_state_rev_lock:
+        nxt = _profile_state_revisions.get(key, 0) + 1
+        _profile_state_revisions[key] = nxt
+        return nxt
 
 
 class CollectionValidationError(ValueError):
@@ -68,6 +109,23 @@ class MediaServerConnector(Protocol):
 
     def health_check(self) -> dict:
         """Report connectivity and configuration readiness."""
+        ...
+
+
+@runtime_checkable
+class CollectionMediaServerConnector(MediaServerConnector, Protocol):
+    """Extended media-server connector protocol for Stage-2 Emby operations (ROADMAP #113)."""
+
+    def import_collection(self, collection: dict) -> dict:
+        """Import or link an existing external media-server collection."""
+        ...
+
+    def push_artwork(self, collection: dict, artwork_type: str, jpeg_bytes: bytes) -> dict:
+        """Push validated JPEG artwork (cover/backdrop) to the external media server."""
+        ...
+
+    def resolve_item(self, local_path: str) -> str | None:
+        """Resolve a local NFO/media path to an external media-server item ID."""
         ...
 
 
@@ -163,6 +221,31 @@ def _normalize_optional_str(raw_value) -> str | None:
     return cleaned or None
 
 
+def validate_connector_hint(raw_hint) -> str:
+    """Validate single-line connector hint and reject URL/header token patterns."""
+    if raw_hint is None:
+        return ""
+    if not isinstance(raw_hint, str):
+        raise CollectionValidationError("connector_hint muss eine Zeichenkette sein.")
+    cleaned = _NAME_CONTROL_RE.sub(" ", raw_hint).strip()
+    if _HINT_SECRET_RE.search(cleaned):
+        raise CollectionValidationError("connector_hint darf keine Token- oder API-Key-Muster enthalten.")
+    if len(cleaned) > MAX_CONNECTOR_HINT_LENGTH:
+        cleaned = cleaned[:MAX_CONNECTOR_HINT_LENGTH].rstrip()
+    return cleaned
+
+
+def validate_profile_artwork_id(raw_value, *, expected_type: str | None = None) -> str | None:
+    """Strictly validate ``cover_artwork_id`` / ``backdrop_artwork_id`` (UUID-v4 + suffix)."""
+    if raw_value is None or raw_value == "":
+        return None
+    if not isinstance(raw_value, str) or not ARTWORK_ID_RE.fullmatch(raw_value):
+        raise CollectionValidationError("Ungültige Artwork-ID im Sammlungsprofil.")
+    if expected_type and not raw_value.endswith(f"_{expected_type}"):
+        raise CollectionValidationError(f"Artwork-ID passt nicht zum Typ '{expected_type}'.")
+    return raw_value
+
+
 def _normalize_items(raw_items) -> list[dict]:
     """Normalize and deduplicate canonical reverse-index entries by ``realpath(nfo_path)``."""
     if not isinstance(raw_items, list):
@@ -215,6 +298,21 @@ def _normalize_stored_profile(raw: dict, fallback_id: str) -> dict | None:
     if sync_state not in VALID_SYNC_STATES:
         sync_state = "local"
 
+    raw_hint = _NAME_CONTROL_RE.sub(" ", str(raw.get("connector_hint") or "")).strip()
+    if _HINT_SECRET_RE.search(raw_hint):
+        raw_hint = ""
+    elif len(raw_hint) > MAX_CONNECTOR_HINT_LENGTH:
+        raw_hint = raw_hint[:MAX_CONNECTOR_HINT_LENGTH].rstrip()
+
+    try:
+        cover_art_id = validate_profile_artwork_id(raw.get("cover_artwork_id"), expected_type="cover")
+    except CollectionValidationError:
+        cover_art_id = None
+    try:
+        backdrop_art_id = validate_profile_artwork_id(raw.get("backdrop_artwork_id"), expected_type="backdrop")
+    except CollectionValidationError:
+        backdrop_art_id = None
+
     return {
         "id": profile_id,
         "name": name,
@@ -224,9 +322,9 @@ def _normalize_stored_profile(raw: dict, fallback_id: str) -> dict | None:
         "updated_at": updated_at,
         "emby_id": _normalize_optional_str(raw.get("emby_id")),
         "sync_state": sync_state,
-        "connector_hint": _NAME_CONTROL_RE.sub("", str(raw.get("connector_hint") or "")).strip(),
-        "cover_artwork_id": _normalize_optional_str(raw.get("cover_artwork_id")),
-        "backdrop_artwork_id": _normalize_optional_str(raw.get("backdrop_artwork_id")),
+        "connector_hint": raw_hint,
+        "cover_artwork_id": cover_art_id,
+        "backdrop_artwork_id": backdrop_art_id,
         "items": _normalize_items(raw.get("items")),
     }
 
@@ -315,6 +413,13 @@ def get_collection(collection_id: str) -> dict:
         return profile
 
 
+def get_collection_with_state_revision(collection_id: str) -> tuple[dict, int]:
+    """Atomically load a collection profile and its desired-state revision under ``_collections_lock``."""
+    with _collections_lock:
+        profile = get_collection(collection_id)
+        return profile, get_profile_state_revision(profile["id"])
+
+
 def create_collection(payload: dict) -> tuple[dict, bool]:
     """Create a new collection profile or return an existing one when ``if_exists='return'``.
 
@@ -351,6 +456,7 @@ def create_collection(payload: dict) -> tuple[dict, bool]:
                     matched["updated_at"] = _utc_now_iso()
                     if not _save_profile_unlocked(matched):
                         raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
+                    bump_profile_state_revision(matched["id"])
                 return matched, False
             raise CollectionConflictError(
                 f"Eine Sammlung mit dem Namen „{matched['name']}“ existiert bereits."
@@ -373,6 +479,7 @@ def create_collection(payload: dict) -> tuple[dict, bool]:
         }
         if not _save_profile_unlocked(new_profile):
             raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
+        bump_profile_state_revision(new_profile["id"])
         return new_profile, True
 
 
@@ -410,10 +517,20 @@ def update_collection(collection_id: str, payload: dict) -> dict:
                     f"Eine Sammlung mit dem Namen „{other['name']}“ existiert bereits."
                 )
 
+        old_description = profile["description"]
+        old_tmdb_col_id = profile["tmdb_collection_id"]
+        meta_changed = (
+            old_name != new_name
+            or old_description != new_description
+            or old_tmdb_col_id != new_tmdb_col_id
+        )
+
         profile["name"] = new_name
         profile["description"] = new_description
         profile["tmdb_collection_id"] = new_tmdb_col_id
         profile["updated_at"] = _utc_now_iso()
+        if meta_changed and profile.get("emby_id") and profile.get("sync_state") in ("local", "synced"):
+            profile["sync_state"] = "pending"
 
         patched_nfo_count = 0
         unpatched_paths: list[str] = []
@@ -475,6 +592,8 @@ def update_collection(collection_id: str, payload: dict) -> dict:
 
         if not _save_profile_unlocked(profile):
             raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
+        if meta_changed or old_name != new_name:
+            bump_profile_state_revision(profile["id"])
 
         return {
             "collection": profile,
@@ -483,8 +602,19 @@ def update_collection(collection_id: str, payload: dict) -> dict:
         }
 
 
-def delete_collection(collection_id: str, *, cleanup_nfos: bool = True) -> dict:
-    """Delete a collection profile (and its ``.bak``) after optionally cleaning indexed NFOs."""
+def update_collection_sync_metadata(
+    collection_id: str,
+    *,
+    emby_id=_UNSET,
+    sync_state=_UNSET,
+    connector_hint=_UNSET,
+    cover_artwork_id=_UNSET,
+    backdrop_artwork_id=_UNSET,
+    items=_UNSET,
+    description=_UNSET,
+    tmdb_collection_id=_UNSET,
+) -> dict:
+    """Atomically update connector/artwork metadata on an existing collection profile."""
     with _collections_lock:
         file_path = _resolve_collection_path(collection_id, ensure_dir=False)
         if not os.path.isfile(file_path):
@@ -494,61 +624,145 @@ def delete_collection(collection_id: str, *, cleanup_nfos: bool = True) -> dict:
         if profile is None:
             raise CollectionNotFoundError(f"Sammlung '{collection_id}' nicht gefunden.")
 
-        cleaned_nfo_count = 0
-        unpatched_paths: list[str] = []
-        if cleanup_nfos is not False:
-            target_folded = profile["name"].casefold()
-            for item in profile["items"]:
-                nfo_path = item["nfo_path"]
-                if not os.path.exists(nfo_path):
-                    if _is_under_outbox(nfo_path):
+        if emby_id is not _UNSET:
+            profile["emby_id"] = _normalize_optional_str(emby_id)
+        if sync_state is not _UNSET:
+            clean_state = str(sync_state or "").strip().lower()
+            if clean_state not in VALID_SYNC_STATES:
+                raise CollectionValidationError(f"Ungültiger sync_state: {sync_state}")
+            profile["sync_state"] = clean_state
+        if connector_hint is not _UNSET:
+            profile["connector_hint"] = validate_connector_hint(connector_hint)
+        if cover_artwork_id is not _UNSET:
+            profile["cover_artwork_id"] = validate_profile_artwork_id(
+                cover_artwork_id, expected_type="cover"
+            )
+        if backdrop_artwork_id is not _UNSET:
+            profile["backdrop_artwork_id"] = validate_profile_artwork_id(
+                backdrop_artwork_id, expected_type="backdrop"
+            )
+        if items is not _UNSET:
+            profile["items"] = _normalize_items(items)
+        if description is not _UNSET:
+            profile["description"] = _validate_description(description)
+        if tmdb_collection_id is not _UNSET:
+            profile["tmdb_collection_id"] = _validate_tmdb_collection_id(tmdb_collection_id)
+
+        desired_state_changed = any(
+            val is not _UNSET
+            for val in (cover_artwork_id, backdrop_artwork_id, items, description, tmdb_collection_id)
+        )
+        profile["updated_at"] = _utc_now_iso()
+        if not _save_profile_unlocked(profile):
+            raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
+        if desired_state_changed:
+            bump_profile_state_revision(profile["id"])
+        return profile
+
+
+def delete_collection(
+    collection_id: str,
+    *,
+    cleanup_nfos: bool = True,
+    delete_emby: bool = False,
+) -> dict:
+    """Delete a collection profile (and its ``.bak``/artwork) after optionally cleaning indexed NFOs."""
+    clean_id = validate_collection_id(collection_id)
+    with get_profile_operation_lock(clean_id):
+        with _collections_lock:
+            file_path = _resolve_collection_path(clean_id, ensure_dir=False)
+            if not os.path.isfile(file_path):
+                raise CollectionNotFoundError(f"Sammlung '{clean_id}' nicht gefunden.")
+            raw_data = read_json_file(file_path, _collections_lock, default_data=None)
+            profile = _normalize_stored_profile(raw_data, clean_id)
+            if profile is None:
+                raise CollectionNotFoundError(f"Sammlung '{clean_id}' nicht gefunden.")
+
+            cleaned_nfo_count = 0
+            unpatched_paths: list[str] = []
+            if cleanup_nfos is not False:
+                target_folded = profile["name"].casefold()
+                for item in profile["items"]:
+                    nfo_path = item["nfo_path"]
+                    if not os.path.exists(nfo_path):
+                        if _is_under_outbox(nfo_path):
+                            continue
+                        unpatched_paths.append(nfo_path)
                         continue
-                    unpatched_paths.append(nfo_path)
-                    continue
 
-                if not _is_regular_allowed_nfo(nfo_path):
-                    unpatched_paths.append(nfo_path)
-                    continue
+                    if not _is_regular_allowed_nfo(nfo_path):
+                        unpatched_paths.append(nfo_path)
+                        continue
 
-                try:
-                    existing_sets = extract_nfo_collections(nfo_path, strict=True)
-                except (OSError, ET.ParseError, ValueError) as read_err:
-                    log_message(
-                        f"⚠️ [Sammlungen] NFO konnte für Bereinigung nicht gelesen werden ({nfo_path}): {read_err}"
+                    try:
+                        existing_sets = extract_nfo_collections(nfo_path, strict=True)
+                    except (OSError, ET.ParseError, ValueError) as read_err:
+                        log_message(
+                            f"⚠️ [Sammlungen] NFO konnte für Bereinigung nicht gelesen werden ({nfo_path}): {read_err}"
+                        )
+                        unpatched_paths.append(nfo_path)
+                        continue
+
+                    remaining_sets = [
+                        entry for entry in existing_sets if entry["name"].casefold() != target_folded
+                    ]
+                    if len(remaining_sets) == len(existing_sets):
+                        continue
+
+                    ok, msg = patch_nfo_fields(
+                        nfo_path,
+                        {"collections": remaining_sets, "collections_explicit": True},
+                        create_backup=True,
                     )
-                    unpatched_paths.append(nfo_path)
-                    continue
+                    if ok:
+                        cleaned_nfo_count += 1
+                    else:
+                        log_message(f"⚠️ [Sammlungen] NFO-Bereinigung fehlgeschlagen ({nfo_path}): {msg}")
+                        unpatched_paths.append(nfo_path)
 
-                remaining_sets = [
-                    entry for entry in existing_sets if entry["name"].casefold() != target_folded
-                ]
-                if len(remaining_sets) == len(existing_sets):
-                    continue
+            for candidate in (file_path, file_path + ".bak"):
+                if os.path.exists(candidate) and not os.path.islink(candidate):
+                    try:
+                        os.unlink(candidate)
+                    except OSError as error:
+                        log_message(f"⚠️ [Sammlungen] Datei konnte nicht gelöscht werden ({candidate}): {error}")
+                        if candidate == file_path:
+                            raise
 
-                ok, msg = patch_nfo_fields(
-                    nfo_path,
-                    {"collections": remaining_sets, "collections_explicit": True},
-                    create_backup=True,
-                )
-                if ok:
-                    cleaned_nfo_count += 1
-                else:
-                    log_message(f"⚠️ [Sammlungen] NFO-Bereinigung fehlgeschlagen ({nfo_path}): {msg}")
-                    unpatched_paths.append(nfo_path)
+            bump_profile_state_revision(clean_id)
 
-        for candidate in (file_path, file_path + ".bak"):
-            if os.path.exists(candidate) and not os.path.islink(candidate):
+            try:
+                from gui.core.collection_artwork import delete_all_artwork_for_collection
+                delete_all_artwork_for_collection(clean_id)
+            except Exception as art_err:
+                log_message(f"⚠️ [Sammlungen] Lokales Artwork konnte nicht bereinigt werden: {art_err}")
+
+            if not delete_emby:
                 try:
-                    os.unlink(candidate)
-                except OSError as error:
-                    log_message(f"⚠️ [Sammlungen] Datei konnte nicht gelöscht werden ({candidate}): {error}")
-                    if candidate == file_path:
-                        raise
+                    from gui.core.emby_pending import clear_pending_for_profile
+                    clear_pending_for_profile(clean_id)
+                except Exception:
+                    pass
 
-        return {
+        result = {
             "cleaned_nfo_count": cleaned_nfo_count,
             "unpatched_paths": unpatched_paths,
         }
+
+        if delete_emby:
+            try:
+                from gui.core.emby_connector import delete_collection_in_emby_best_effort
+                result["emby_delete"] = delete_collection_in_emby_best_effort(profile)
+            except Exception as emby_err:
+                try:
+                    from gui.core.emby_connector import sanitize_emby_error_safe
+                    safe_msg = sanitize_emby_error_safe(emby_err)
+                except Exception:
+                    safe_msg = "Emby-Löschung fehlgeschlagen (Details aus Sicherheitsgründen unterdrückt)."
+                log_message(f"⚠️ [Sammlungen] Emby-Löschung fehlgeschlagen: {safe_msg}")
+                result["emby_delete"] = {"ok": False, "queued": False, "error": safe_msg}
+
+        return result
 
 
 def sync_media_collections(
@@ -638,8 +852,11 @@ def sync_media_collections(
 
             if changed:
                 profile["items"] = _normalize_items(existing_items)
+                if profile.get("emby_id") and profile.get("sync_state") in ("local", "synced"):
+                    profile["sync_state"] = "pending"
                 profile["updated_at"] = now
                 if _save_profile_unlocked(profile):
+                    bump_profile_state_revision(profile["id"])
                     updated_count += 1
                 else:
                     failed_profiles.append(profile["name"])
@@ -717,6 +934,7 @@ def promote_collection_item_path(
             profile["items"] = _normalize_items(items)
             profile["updated_at"] = now
             if _save_profile_unlocked(profile):
+                bump_profile_state_revision(profile["id"])
                 promoted_count += 1
             else:
                 failed_profiles.append(profile["name"])

@@ -1,7 +1,37 @@
 import os
 import hashlib
+from urllib.parse import urlsplit
 from flask import request, session, abort, redirect
 from gui.core.persistence import load_settings
+
+
+def _is_cross_site_browser_request() -> bool:
+    """Detect cross-site browser requests via Sec-Fetch-Site or mismatched Origin header."""
+    sec_fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        return True
+    origin = (request.headers.get("Origin") or "").strip()
+    if origin:
+        if origin.lower() == "null":
+            return True
+        origin_netloc = (urlsplit(origin).netloc or "").strip().lower()
+        req_host = (request.host or "").strip().lower()
+        if not origin_netloc or origin_netloc != req_host:
+            return True
+    return False
+
+
+def _is_origin_protected_collection_mutation() -> bool:
+    """Protect mutating Emby/collection/artwork routes against cross-site browser calls (FP2-F1-A)."""
+    if request.method not in ("POST", "PUT", "DELETE"):
+        return False
+    path = request.path or ""
+    return (
+        path.startswith("/api/collections/emby/")
+        or (path.startswith("/api/collections/") and "/artwork/" in path)
+        or (request.method == "DELETE" and path.startswith("/api/collections/"))
+    )
+
 
 def auth_before_request():
     settings = load_settings()
@@ -23,6 +53,11 @@ def auth_before_request():
 
     if not is_allowlist and not onboarded:
         abort(403, "Setup erforderlich")
+
+    # 1b. Hard cross-site origin guard for mutating Emby / collection artwork / delete routes
+    # (active even when password_hash is empty, per FP2-F1-A)
+    if _is_origin_protected_collection_mutation() and _is_cross_site_browser_request():
+        abort(403, "Cross-Site-Anfrage blockiert.")
 
     # 2. Check if authentication is active (password_hash is set)
     password_hash = settings.get("password_hash", "")
