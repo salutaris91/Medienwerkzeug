@@ -2789,17 +2789,23 @@ Mittel (Connector + Sicherheitsleitplanken + `emby_pending.json` + Artwork-Uploa
 
 ---
 
-## 114. Intelligenter Sammlungs-Vorschlag aus Projekt- und Dateinamen (Fuzzy-Auto-Match)
+## 114. Intelligenter Sammlungs-Vorschlag & Sendeplatz-Präfix-Abtrennung aus Projekt- und Dateinamen (Fuzzy-Auto-Match)
 
-- [ ] **Status:** Offen (Entscheidung Alex vom 2026-12-10: bewusst aus `#112` ausgegliedert, um Trefferqualität und echten Mehrwert vorab in Ruhe zu prüfen statt zwischen Tür und Angel)
+- [ ] **Status:** Offen (Entscheidung Alex vom 2026-12-10: bewusst aus `#112` ausgegliedert, um Trefferqualität und echten Mehrwert vorab in Ruhe zu prüfen; am 2026-12-10 ergänzt um den konkreten KiKA-*„Sonntagsmärchen“*- / Sendeplatz-Praxisfall)
 
-**Einordnung / Priorität:** Niedrig bis mittel — optionale Komfort-Ergänzung auf Basis bestehender lokaler Sammlungs-Profile (`data/collections/`).
+**Einordnung / Priorität:** Mittel — verbindet komfortable 1-Klick-Sammlungs-Vorschläge (`data/collections/`) direkt mit einer saubereren TMDb-/OFDb-Titelsuche für MediathekView-Downloads aus Fernseh-Sendeplatzreihen.
 
-**Idee & Qualitätsanforderung:**
-- Prüfen, unter welchen strengen Matching-Regeln (z. B. normalisierte Wortgrenzen, Mindestlänge, Ausschluss generischer Stoppwörter, Abgleich mit Reihen-/Sender-Präfixen wie *„Terra X“*) das Medienwerkzeug anhand des Projekt-/Dateinamens bzw. erkannter Metadaten passende lokale Sammlungen als **unaufdringlichen 1-Klick-Vorschlag** (niemals Auto-Zuweisung) anbieten kann, ohne durch Fehl-Vorschläge im Alltag zu nerven.
+**Idee, konkreter Praxisfall & Qualitätsanforderung:**
+1. **Strenge Matching-Regeln für bestehende Sammlungen:** Prüfen, unter welchen strengen Regeln (normalisierte Wortgrenzen, Mindestlänge, Ausschluss generischer Stoppwörter, Abgleich mit Reihen-/Sender-Präfixen wie *„Terra X“*) das Medienwerkzeug anhand des Projekt-/Dateinamens bzw. erkannter Metadaten passende lokale Sammlungen als **unaufdringlichen 1-Klick-Vorschlag** (niemals stillschweigende Auto-Zuweisung) anbieten kann, ohne durch Fehl-Vorschläge im Alltag zu nerven.
+2. **Praxisfall Sendeplatz-Schaufenster & Filmreihen-Dachmarken (z. B. KiKA *„Sonntagsmärchen“*, ARD *„Sechs auf einen Streich“*, ZDF *„Märchenperlen“*):**
+   - *Hintergrund:* Formate wie KiKAs *„Sonntagsmärchen“* (`kika.de/sonntagsmaerchen`) sind keine echten Serien mit Staffeln/Episodennummern, sondern Sendeplatz-Dachmarken für wechselnde eigenständige Spielfilme (ARD *Sechs auf einen Streich* wie *Die Sterntaler* [2011, TMDb `816552`], *Die kleine Meerjungfrau* [2013], *Die Galoschen des Glücks* [2018, TMDb `559868`], *Die drei Königskinder* [2019, TMDb `646875`], ZDF *Märchenperlen*, DEFA- und tschechische Märchenfilme). Auf TMDb sind diese Werke als Einzel-Spielfilme gelistet, während MediathekView-Dateinamen das Sendeplatz-Präfix voranstellen (z. B. `Sonntagsmärchen - Die Sterntaler.mp4`).
+   - *Doppelter Nutzen (Suchtitel-Bereinigung + Sammlungs-Vorschlag):* Erkennt der Film-/Doku-Assistent (`initialQuery` in `gui/static/js/film_wizard.js` bzw. `/api/scan-project`) ein kuratiertes Sendeplatz-/Reihen-Präfix oder den exakten Namen einer vorhandenen lokalen Sammlung vor einem Trenner (` - `, ` – `, `: `), soll er:
+     1. für die **TMDb-/OFDb-Titelsuche** automatisch den bereinigten Werk-Titel ohne Sendeplatz-Präfix vorbelegen (`Die Sterntaler` statt `Sonntagsmärchen Die Sterntaler`), und
+     2. gleichzeitig die erkannte Reihe (`Sonntagsmärchen`, `Märchenperlen`, `Sechs auf einen Streich` …) in Schritt 2 als **1-Klick-Sammlungs-Vorschlag** anbieten (Auswahl einer vorhandenen Sammlung bzw. 1-Klick-Neuanlage, falls noch kein lokales Profil existiert).
+3. **Technischer Nebenbefund KiKA-Titelbereinigung (`gui/mw_metadata.py`):** Auf `kika.de` endet `og:title` / `<title>` auf `- Jetzt streamen!` (z. B. `"Sonntagsmärchen: Die Sterntaler - Jetzt streamen!"`, während JSON-LD `VideoObject.name` bereits `"Die Sterntaler"` liefert). Bei Umsetzung `_MEDIATHEK_TRAILING_SUFFIX_RE` (`gui/mw_metadata.py` Z. 3645–3653) um `Jetzt\s+streamen!?` ergänzen, damit auch HTML-/OpenGraph-Fallbacks ohne JSON-LD sauber bereinigt werden.
 
 ### Aufwand (grob)
-Klein bis mittel (vorab kurze Trefferqualitäts-/Heuristik-Prüfung an echten Bibliotheksnamen + Vorschlags-Banner & Tests).
+Klein bis mittel (vorab kurze Trefferqualitäts-/Heuristik-Prüfung an echten Bibliotheks- und MediathekView-Dateinamen + Präfix-Abtrennung + 1-Klick-Vorschlags-Banner & Tests).
 
 ---
 
