@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=145';
-import { cleanSeriesName } from './js/utils.js?v=145';
-import { formatBytes } from './js/format.js?v=145';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=145';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=145';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=145';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=145';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=145';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=145';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=145';
+import { applyTheme } from './js/theme.js?v=146';
+import { cleanSeriesName } from './js/utils.js?v=146';
+import { formatBytes } from './js/format.js?v=146';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=146';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=146';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=146';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=146';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=146';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=146';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=146';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=145';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=145';
+} from './js/nfo_editor.js?v=146';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=146';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -209,10 +209,14 @@ function syncNfoAgentCollectionsVisibility() {
     }
 }
 
+let appAuthRequired = null;
+
 async function checkAuthStatus() {
     try {
         const response = await originalFetch('/api/auth/status');
         const data = await response.json();
+        appAuthRequired = Boolean(data.auth_required);
+        updateEmbyPasswordHint();
 
         const statusText = document.getElementById('settings-password-status-text');
         const currentPwGroup = document.getElementById('settings-current-password-group');
@@ -756,6 +760,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     const keyFields = [
                         "tmdb_api_key",
                         "tvdb_api_key",
+                        "emby_api_key",
                         "telegram_token",
                         "telegram_chat_id",
                         "whatsapp_apikey",
@@ -7955,6 +7960,15 @@ async function loadSettings() {
             applyTheme(themeVal);
 
             setInputVal("settings-media-server", currentSettings.media_server || "");
+            setCheckbox("settings-emby-enabled", !!currentSettings.emby_enabled);
+            setInputVal("settings-emby-url", currentSettings.emby_url || "");
+            setCheckbox("settings-emby-allow-self-signed", !!currentSettings.emby_allow_self_signed);
+            setInputVal("settings-emby-local-prefix", currentSettings.emby_local_path_prefix || "");
+            setInputVal("settings-emby-remote-prefix", currentSettings.emby_remote_path_prefix || "");
+            const embyKeyEl = document.getElementById("settings-emby-api-key");
+            if (embyKeyEl) { setupMaskedInput(embyKeyEl); setMaskedInputValue(embyKeyEl, currentSettings.emby_api_key || "", { configured: "Hinterlegt", unconfigured: "Nicht konfiguriert" }); }
+            setEmbyPathsPanelOpen(Boolean(String(currentSettings.emby_local_path_prefix || "").trim() || String(currentSettings.emby_remote_path_prefix || "").trim()));
+            updateEmbySettingsVisibility();
 
             // Trash Settings
             setCheckbox("settings-trash-auto-empty", !!currentSettings.trash_auto_empty);
@@ -9192,14 +9206,118 @@ async function waitForServerRestart(fetchStatus = () => fetch("/api/status"), op
     return false;
 }
 
+function updateEmbyPasswordHint() {
+    document.getElementById("settings-emby-password-hint")?.classList?.toggle?.("hidden", appAuthRequired === true || Boolean(currentSettings?.password_hash));
+}
+
+function setEmbyPathsPanelOpen(open) {
+    document.getElementById("settings-emby-paths-panel")?.classList?.toggle?.("hidden", !open);
+    document.getElementById("btn-settings-emby-paths-toggle")?.setAttribute?.("aria-expanded", open ? "true" : "false");
+}
+
+function updateEmbySettingsVisibility() {
+    const $id = (id) => document.getElementById(id);
+    $id("settings-emby-block")?.classList?.toggle?.("hidden", $id("settings-media-server")?.value !== "emby");
+    const on = Boolean($id("settings-emby-enabled")?.checked);
+    const fields = $id("settings-emby-fields");
+    fields?.classList?.toggle?.("is-disabled", !on);
+    const keyIn = $id("settings-emby-api-key"), delBtn = $id("settings-emby-api-key-delete"), confirmEl = $id("settings-emby-api-key-confirm"), testBtn = $id("btn-settings-emby-test");
+    const hasActiveKey = Boolean(keyIn?.dataset?.hasKey === "true" && keyIn.dataset.deleted !== "true" && keyIn.dataset.pendingDelete !== "true");
+    if (!on && confirmEl) {
+        confirmEl.style.display = "none";
+        if (delBtn && hasActiveKey) delBtn.style.display = "";
+    }
+    const setDis = (el, dis) => {
+        if (!el) return;
+        el.disabled = dis;
+        if (dis) el.setAttribute?.("disabled", "true");
+        else el.removeAttribute?.("disabled");
+    };
+    const controls = new Set(["settings-emby-url", "settings-emby-api-key", "settings-emby-api-key-delete", "settings-emby-api-key-confirm-yes", "settings-emby-api-key-confirm-no", "settings-emby-allow-self-signed", "settings-emby-local-prefix", "settings-emby-remote-prefix", "btn-settings-emby-test", "btn-settings-emby-paths-toggle"].map($id).filter(Boolean));
+    for (const sel of ["input", "button", "select", "textarea"]) for (const el of fields?.querySelectorAll?.(sel) || []) controls.add(el);
+    for (const el of controls) {
+        if (el === delBtn) setDis(el, !(on && hasActiveKey));
+        else if (el === testBtn && testBtn?.dataset?.busy === "true") setDis(el, true);
+        else setDis(el, !on);
+    }
+    updateEmbyPasswordHint();
+}
+
+async function runEmbyConnectionTest() {
+    const $id = (id) => document.getElementById(id);
+    const testBtn = $id("btn-settings-emby-test"), resultBox = $id("settings-emby-test-result"), keyIn = $id("settings-emby-api-key");
+    if (!resultBox || !$id("settings-emby-enabled")?.checked) return;
+    const rawKey = String(keyIn?.value || "").trim();
+    const isEditedKey = Boolean(keyIn && rawKey && !rawKey.includes("****") && keyIn.dataset?.deleted !== "true" && rawKey !== String(keyIn.dataset?.original || ""));
+    const body = { emby_url: String($id("settings-emby-url")?.value || "").trim(), emby_allow_self_signed: Boolean($id("settings-emby-allow-self-signed")?.checked) };
+    if (isEditedKey) body.emby_api_key = rawKey;
+    const renderMsg = (text, kind) => {
+        resultBox.innerHTML = "";
+        resultBox.classList.remove("hidden", "is-success", "is-error", "is-warning");
+        if (kind) resultBox.classList.add(kind);
+        const line = document.createElement("div");
+        line.className = "mw-emby-test-summary";
+        line.textContent = isEditedKey ? String(text || "").split(rawKey).join("***") : String(text || "");
+        resultBox.appendChild(line);
+    };
+    if (testBtn) { testBtn.dataset.busy = "true"; testBtn.disabled = true; testBtn.setAttribute?.("disabled", "true"); }
+    renderMsg("Verbindung zu Emby wird geprüft…", "");
+    try {
+        const res = await fetch("/api/collections/emby/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const data = await res?.json?.().catch(() => null);
+        if (!res?.ok || !data?.ok) {
+            const srv = data?.server_name ? `${data.server_name}${data.version ? ` (${data.version})` : ""}: ` : "";
+            renderMsg(`${srv}${data?.locations_error || data?.error || data?.message || `Verbindung fehlgeschlagen (HTTP ${res?.status ?? "Fehler"}).`}`, "is-error");
+            return;
+        }
+        renderMsg(`Verbunden: ${data.server_name || "Emby"}${data.version ? ` · Version ${data.version}` : ""}`, "is-success");
+        const locs = (Array.isArray(data.locations) ? data.locations : []).filter((l) => String(l || "").trim());
+        if (locs.length) {
+            const title = document.createElement("div"), ul = document.createElement("ul");
+            title.className = "mw-emby-locations-title"; title.textContent = "Erkannte Emby-Bibliothekspfade:";
+            ul.className = "mw-emby-locations-list";
+            const disNow = !$id("settings-emby-enabled")?.checked;
+            for (const loc of locs) {
+                const li = document.createElement("li"), code = document.createElement("code"), btn = document.createElement("button");
+                li.className = "mw-emby-location-item"; code.textContent = String(loc);
+                btn.type = "button"; btn.className = "btn btn-secondary btn-xs mw-emby-location-apply-btn"; btn.textContent = "Als Emby-Pfad übernehmen";
+                btn.disabled = disNow;
+                if (disNow) btn.setAttribute("disabled", "true");
+                btn.addEventListener("click", () => { if (btn.disabled || !$id("settings-emby-enabled")?.checked) return; const rem = $id("settings-emby-remote-prefix"); if (rem) { rem.value = String(loc); rem.focus?.(); } setEmbyPathsPanelOpen(true); });
+                li.appendChild(code); li.appendChild(btn); ul.appendChild(li);
+            }
+            resultBox.appendChild(title); resultBox.appendChild(ul);
+        }
+    } catch (err) {
+        renderMsg(err?.message || "Netzwerkfehler beim Emby-Verbindungstest.", "is-error");
+    } finally {
+        if (testBtn) {
+            delete testBtn.dataset.busy;
+            const dis = !$id("settings-emby-enabled")?.checked;
+            testBtn.disabled = dis;
+            if (dis) testBtn.setAttribute?.("disabled", "true");
+            else testBtn.removeAttribute?.("disabled");
+        }
+    }
+}
+
 // Bind Settings Events
 document.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("settings-media-server")?.addEventListener("change", updateEmbySettingsVisibility);
+    document.getElementById("settings-emby-enabled")?.addEventListener("change", updateEmbySettingsVisibility);
+    document.getElementById("btn-settings-emby-paths-toggle")?.addEventListener("click", () => {
+        if (!document.getElementById("settings-emby-enabled")?.checked) return;
+        setEmbyPathsPanelOpen(Boolean(document.getElementById("settings-emby-paths-panel")?.classList?.contains("hidden")));
+    });
+    document.getElementById("btn-settings-emby-test")?.addEventListener("click", runEmbyConnectionTest);
+
     const btnSaveSettings = document.getElementById("btn-save-settings");
     if(btnSaveSettings) {
         btnSaveSettings.addEventListener("click", async () => {
             const KEY_FIELD_IDS = [
                 "settings-tmdb-key",
                 "settings-tvdb-key",
+                "settings-emby-api-key",
                 "settings-telegram-token",
                 "settings-telegram-chat-id",
                 "settings-whatsapp-apikey",
@@ -9245,6 +9363,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 telemetry_enabled: document.getElementById("settings-telemetry-enabled")?.checked || false,
                 app_theme: document.getElementById("settings-app-theme")?.value || "deep-space",
                 media_server: document.getElementById("settings-media-server")?.value || "",
+                emby_enabled: document.getElementById("settings-emby-enabled")?.checked || false,
+                emby_url: (document.getElementById("settings-emby-url")?.value || "").trim(),
+                emby_allow_self_signed: document.getElementById("settings-emby-allow-self-signed")?.checked || false,
+                emby_local_path_prefix: (document.getElementById("settings-emby-local-prefix")?.value || "").trim(),
+                emby_remote_path_prefix: (document.getElementById("settings-emby-remote-prefix")?.value || "").trim(),
 
                 folder_monitor_enabled: document.getElementById("set-monitor-enabled")?.checked || false,
                 folder_monitor_inbox_threshold_gb: parseFloat(document.getElementById("set-monitor-inbox-gb")?.value) || 50.0,
@@ -9273,6 +9396,9 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             if ("settings-whatsapp-phone" in changed) {
                 payload.whatsapp_phone = changed["settings-whatsapp-phone"];
+            }
+            if ("settings-emby-api-key" in changed) {
+                payload.emby_api_key = changed["settings-emby-api-key"];
             }
 
             try {

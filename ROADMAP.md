@@ -2767,13 +2767,13 @@ Mittel (2 Gate-A2-Etappen: `E1` Backend & NFO-Mutation, `E2` Frontend über 4 Ei
 
 ## 113. Sammlungen (Stufe 2): Lokaler Emby-Connector, Sammlungs-Cover/-Hintergrund-Push & Ausstehend-Nachreichliste
 
-- [ ] **Status:** Offen (Stufe 2 des gestuften Hybrids aus `ROADMAP #112`, baut direkt auf den in `#112` angelegten Profil-Weichen & `MediaServerConnector` sowie dem `#108`-Staging-Store auf)
+- [x] **Status:** erledigt (2026-12-10 — Etappe E1 Backend + Etappe E2 Frontend/Styling umgesetzt: LAN-/Tailscale-only-`EmbyConnector` mit IP-Pinning, `EMBY_API_KEY` in `.env`, `data/emby_pending.json`, Bestands-Import mit Konfliktauflösung, dauerhaftes Cover-/Backdrop-Artwork, 4-stufige Sync-Badges, 5-Theme-WCAG-AA & `?v=146`)
 
 **Einordnung / Priorität:** Mittel bis hoch — schließt die NFO-Systemgrenzen von Emby 4.8/4.9 (sofortige BoxSet-Anlage ab 1 Titel, Serien- & gemischte Film+Doku+Serien-Sammlungen, Sammlungs-Beschreibung sowie eigene Sammlungs-Cover `2:3` und Hintergrundbilder `16:9`).
 
 **Vorab vor Start von `#113` zwingend mit Alex zu klärende Freigabepunkte (`sicherheits-frage` / `design-frage` aus `synthese.md` §5.2):**
-- [ ] **`sicherheits-frage` (Emby-Zugriff & Token):** Bestätigung von LAN/Tailscale-only als harter Default (inkl. DNS-Rebinding-Socket-IP-Pinning, kein blindes Redirect-Folgen mit `X-Emby-Token`) und Speicherung von `EMBY_API_KEY` ausschließlich in `.env` mit Maskierung in den Einstellungen.
-- [ ] **`design-frage` (NFO-Besitzregel & NAS-Bestand):** Kurzer Abgleich auf Alex' NAS (Emby-Version 4.8/4.9, ob Emby selbst NFOs via `BaseNfoSaver` zurückschreibt, und ob bereits manuell angelegte Emby-Sammlungen für einen optionalen „Aus Emby importieren“-Dialog mit Konfliktauflösung existieren).
+- [x] **`sicherheits-frage` (Emby-Zugriff & Token):** Bestätigung von LAN/Tailscale-only als harter Default (inkl. DNS-Rebinding-Socket-IP-Pinning, kein blindes Redirect-Folgen mit `X-Emby-Token`) und Speicherung von `EMBY_API_KEY` ausschließlich in `.env` mit Maskierung in den Einstellungen.
+- [x] **`design-frage` (NFO-Besitzregel & NAS-Bestand):** Kurzer Abgleich auf Alex' NAS (Emby-Version 4.8/4.9, ob Emby selbst NFOs via `BaseNfoSaver` zurückschreibt, und ob bereits manuell angelegte Emby-Sammlungen für einen optionalen „Aus Emby importieren“-Dialog mit Konfliktauflösung existieren).
 
 **Ziel & Umfang:**
 1. **Gehärteter `EmbyConnector` (`urllib.request` / `http.client`, `X-Emby-Token`):** `POST /emby/Collections`, `POST|DELETE /emby/Collections/{Id}/Items`, `GET + Merge + POST /emby/Items/{CollectionId}` für Sammlungs-`Overview`, `POST /emby/Library/Media/Updated` nach erfolgreichem NAS-Transfer.
@@ -2782,6 +2782,7 @@ Mittel (2 Gate-A2-Etappen: `E1` Backend & NFO-Mutation, `E2` Frontend über 4 Ei
 4. **Profilbewusster Medienserver-Abgleich (`emby` / `jellyfin` / `plex`, analog `artwork_validators.py`):**
    - **Emby & Jellyfin:** Teilen sich die `/Collections`-REST-Grundstruktur (`POST /Collections`, `POST|DELETE /Collections/{Id}/Items`, Bild-Upload); Jellyfin zeigt bei `tvshow.nfo` jedoch eine engere NFO-`<set>`-Grenze für Serien-Sammlungen als Emby, sodass ein späterer Jellyfin-Adapter denselben `MediaServerConnector`-Vertrag mit profilspezifischen Serien-Fähigkeiten nutzen kann.
    - **Plex:** Seit Plex `1.43.1+` liest der *Plex NFO Agent* auch `<set>` inkl. `<overview>` direkt aus lokalen NFOs; für Live-Synchronisation & Artwork bliebe ein separater, bibliotheksgebundener `PlexConnector` via `X-Plex-Token` (Sammlungen pro Bibliothek statt global) als eigenständige Connector-Implementierung unter `MediaServerConnector`.
+   - **Folgepunkte (bewusst ausgegliedert):** `#110`-Artwork-Andockung (`data/collections/artwork/`), Jellyfin-Adapter und optionaler Backup-Export (ZIP).
 
 ### Aufwand (grob)
 Mittel (Connector + Sicherheitsleitplanken + `emby_pending.json` + Artwork-Upload & Live-NAS-Abnahme).

@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=145">
+    <link rel="stylesheet" href="style.css?v=146">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1348,6 +1348,31 @@
                                 <option value="plex">Plex</option>
                             </select>
                         </div>
+
+<div id="settings-emby-block" class="mw-emby-settings-block hidden">
+  <div class="mw-emby-settings-header"><span class="form-label-style">Emby-Anbindung (Sammlungen &amp; Cover)</span><label class="checkbox-container inline-style-34" for="settings-emby-enabled"><input type="checkbox" id="settings-emby-enabled"><span class="checkmark"></span> Emby-Anbindung aktivieren</label></div>
+  <div id="settings-emby-password-hint" class="mw-emby-password-hint hidden" role="note">Hinweis: Kein App-Passwort gesetzt. Mutierende Emby-Anfragen bleiben im Heimnetz per Cross-Site-Herkunftsschutz abgesichert; optional kannst du im Tab „Sicherheit“ ein App-Passwort setzen.</div>
+  <div id="settings-emby-fields" class="mw-emby-fields">
+    <div class="mw-emby-field"><label for="settings-emby-url" class="mw-collections-form-label">Emby-Server-URL:</label><input type="url" id="settings-emby-url" class="mw-collections-form-input" placeholder="http://192.168.178.10:8096" autocomplete="off"><p class="mw-collections-hint">Nur LAN-/Tailscale-IPs (in Docker zeigt <code>localhost</code> auf den Container, nutze die NAS-IP z.&nbsp;B. <code>http://192.168.x.x:8096</code>).</p></div>
+    <div class="masked-key-field mw-emby-field" data-field-id="settings-emby-api-key">
+      <label for="settings-emby-api-key" class="mw-collections-form-label">Emby API-Key:</label>
+      <div class="masked-key-input-wrapper"><input type="text" id="settings-emby-api-key" class="inline-style-40 masked-key-input" placeholder="Nicht konfiguriert" aria-describedby="settings-emby-api-key-helper settings-emby-api-key-error" autocomplete="off"><button type="button" class="masked-key-delete-btn" id="settings-emby-api-key-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button><span class="masked-key-badge" id="settings-emby-api-key-badge" aria-hidden="true">○</span></div>
+      <div class="masked-key-confirm" id="settings-emby-api-key-confirm" style="display: none;" role="group" aria-label="Löschbestätigung"><span class="masked-key-confirm-text">Key wirklich löschen?</span><button type="button" class="btn-confirm-delete" id="settings-emby-api-key-confirm-yes">Löschen</button><button type="button" class="btn-confirm-cancel" id="settings-emby-api-key-confirm-no">Abbrechen</button></div>
+      <span class="masked-key-helper" id="settings-emby-api-key-helper">In <code>.env</code> als <code>EMBY_API_KEY</code> gespeichert (Emby-Dashboard → API-Schlüssel).</span>
+      <span class="masked-key-error" id="settings-emby-api-key-error" role="alert" aria-live="polite"></span>
+    </div>
+    <label class="checkbox-container inline-style-34 mw-emby-tls-option" for="settings-emby-allow-self-signed"><input type="checkbox" id="settings-emby-allow-self-signed"><span class="checkmark"></span> Selbstsigniertes Zertifikat im Heimnetz akzeptieren</label>
+    <div class="mw-emby-actions"><button type="button" id="btn-settings-emby-test" class="btn btn-secondary btn-sm">Verbindung testen</button><button type="button" id="btn-settings-emby-paths-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="settings-emby-paths-panel">Pfad-Zuordnung (optional)</button></div>
+    <div id="settings-emby-test-result" class="mw-emby-test-result hidden" role="status" aria-live="polite"></div>
+    <div id="settings-emby-paths-panel" class="mw-emby-paths-panel hidden">
+      <p class="mw-collections-hint">Nur nötig, falls Medienwerkzeug und Emby verschiedene Pfadpräfixe nutzen (leer = 1:1).</p>
+      <div class="mw-emby-paths-grid">
+        <div class="mw-emby-field"><label for="settings-emby-local-prefix" class="mw-collections-form-label">Lokaler Medienpfad:</label><input type="text" id="settings-emby-local-prefix" class="mw-collections-form-input" placeholder="/media" autocomplete="off"></div>
+        <div class="mw-emby-field"><label for="settings-emby-remote-prefix" class="mw-collections-form-label">Emby-Medienpfad:</label><input type="text" id="settings-emby-remote-prefix" class="mw-collections-form-input" placeholder="/volume1/media" autocomplete="off"></div>
+      </div>
+    </div>
+  </div>
+</div>
                     </div>
 
                     <!-- TAB: DOCKER & HARDWARE -->
@@ -2231,7 +2256,7 @@ group_add:
         <div class="mw-collections-form-field">
             <label for="collections-new-description" class="mw-collections-form-label">Beschreibung (optional)</label>
             <textarea id="collections-new-description" class="mw-collections-form-textarea" rows="3" maxlength="2000" placeholder="Optionale Beschreibung der Sammlung…"></textarea>
-            <p id="collections-new-description-hint" class="mw-collections-hint">Sammlungs-Beschreibungen werden lokal im Profil gespeichert und erst mit der Emby-Anbindung (ROADMAP #113) an Emby übertragen.</p>
+            <p id="collections-new-description-hint" class="mw-collections-hint">Sammlungs-Beschreibungen werden lokal im Profil gespeichert und bei aktiver Emby-Anbindung beim Abgleich an Emby übertragen.</p>
         </div>
         <div id="collections-new-form-error" class="mw-collections-form-error hidden" role="alert"></div>
         <div class="mw-collections-dialog-footer">
@@ -2248,7 +2273,11 @@ group_add:
     </div>
     <div class="mw-collections-manage-toolbar">
         <input type="search" id="collections-manage-search" class="mw-collections-form-input mw-collections-manage-search" placeholder="Sammlungen filtern…" aria-label="Sammlungen filtern" autocomplete="off">
-        <button type="button" id="btn-collections-manage-new" class="btn btn-primary btn-sm">+ Neue Sammlung</button>
+        <div class="mw-collections-manage-toolbar-actions">
+            <button type="button" id="btn-collections-emby-sync" class="btn btn-secondary btn-sm">Jetzt mit Emby abgleichen</button>
+            <button type="button" id="btn-collections-emby-import" class="btn btn-secondary btn-sm">Aus Emby importieren…</button>
+            <button type="button" id="btn-collections-manage-new" class="btn btn-primary btn-sm">+ Neue Sammlung</button>
+        </div>
     </div>
     <div id="collections-manage-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
     <div id="collections-manage-list" class="mw-collections-manage-list"></div>
@@ -2257,7 +2286,20 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=145"></script>
+<dialog id="collections-import-dialog" class="mw-collections-dialog mw-collections-import-dialog" aria-labelledby="collections-import-title">
+    <div class="mw-collections-dialog-header">
+        <h2 id="collections-import-title" class="mw-collections-dialog-title">Sammlungen aus Emby importieren</h2>
+        <button type="button" id="btn-collections-import-close" class="btn btn-secondary btn-sm mw-collections-close-btn" aria-label="Import-Dialog schließen">&times;</button>
+    </div>
+    <div id="collections-import-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
+    <div id="collections-import-list" class="mw-collections-manage-list mw-collections-import-list"></div>
+    <div class="mw-collections-dialog-footer">
+        <button type="button" id="btn-collections-import-cancel" class="btn btn-secondary">Abbrechen</button>
+        <button type="button" id="btn-collections-import-confirm" class="btn btn-primary" disabled>Auswahl übernehmen</button>
+    </div>
+</dialog>
+
+    <script type="module" src="app.js?v=146"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
