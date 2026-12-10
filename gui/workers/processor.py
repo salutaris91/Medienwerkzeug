@@ -334,6 +334,14 @@ def _handle_transfer_task(
                                 "⚠️ [Transfer Thread]: Überspringe Sammlungs-Promotion/Index-Sync für Film wegen fehlgeschlagenem NAS-NFO-Patch."
                             )
                         else:
+                            emby_prev_ids = set()
+                            try:
+                                from gui.core.emby_connector import snapshot_profile_ids_for_nfo
+                                emby_prev_ids = snapshot_profile_ids_for_nfo(nas_nfo_path, log_fn=log_message)
+                            except Exception:
+                                log_message(
+                                    "⚠️ [Transfer Thread]: Emby-Snapshot für Film übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                                )
                             if col_fields_task is not None:
                                 from gui.core.nfo_mutation import extract_nfo_collections
                                 extract_nfo_collections(nas_nfo_path, strict=True)
@@ -352,6 +360,19 @@ def _handle_transfer_task(
                                 allow_clear=bool(task.get("allow_clear")),
                                 log_fn=log_message,
                             )
+                            try:
+                                from gui.core.emby_connector import sync_media_item_with_emby_safe
+                                sync_media_item_with_emby_safe(
+                                    nas_nfo_path,
+                                    media_type=task.get("media_type") or "movie",
+                                    title=task.get("title") or "",
+                                    previous_profile_ids=emby_prev_ids,
+                                    log_fn=log_message,
+                                )
+                            except Exception:
+                                log_message(
+                                    "⚠️ [Transfer Thread]: Emby-Sammlungs-Hook für Film übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                                )
                 except Exception as col_err:
                     log_message(f"⚠️ [Transfer Thread]: Sammlungs-Promotion für Film fehlgeschlagen: {col_err}")
                 log_message(f"[Transfer Thread]: Kopieren auf {target_id} fertig für {final_filename}.")
@@ -475,6 +496,14 @@ def _handle_transfer_task(
             else:
                 try:
                     from gui.core.collections import promote_collection_item_path
+                    emby_prev_ids = set()
+                    try:
+                        from gui.core.emby_connector import snapshot_profile_ids_for_nfo
+                        emby_prev_ids = snapshot_profile_ids_for_nfo(nas_tvshow_nfo, log_fn=log_message)
+                    except Exception:
+                        log_message(
+                            "⚠️ [Transfer Thread]: Emby-Snapshot für Serie übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                        )
                     if col_fields_show is not None:
                         from gui.core.nfo_mutation import extract_nfo_collections
                         extract_nfo_collections(nas_tvshow_nfo, strict=True)
@@ -491,6 +520,19 @@ def _handle_transfer_task(
                         title=show_name_task,
                         log_fn=log_message,
                     )
+                    try:
+                        from gui.core.emby_connector import sync_media_item_with_emby_safe
+                        sync_media_item_with_emby_safe(
+                            nas_tvshow_nfo,
+                            media_type="tvshow",
+                            title=show_name_task,
+                            previous_profile_ids=emby_prev_ids,
+                            log_fn=log_message,
+                        )
+                    except Exception:
+                        log_message(
+                            "⚠️ [Transfer Thread]: Emby-Sammlungs-Hook für Serie übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                        )
                 except Exception as col_err:
                     log_message(f"⚠️ [Transfer Thread]: Sammlungs-Promotion für Serie fehlgeschlagen: {col_err}")
 
@@ -3917,6 +3959,16 @@ def _process_worker_body(params):
                         raise RuntimeError(patch_message)
                     log_message(f"tvshow.nfo Feld-Patch: {patch_message}")
                     written_nfo_paths.append((show_nfo_path, "tvshow"))
+                    has_show_col_patch = _extract_collections_patch_fields(show_overrides) is not None
+                    emby_prev_ids = set()
+                    if has_show_col_patch:
+                        try:
+                            from gui.core.emby_connector import snapshot_profile_ids_for_nfo
+                            emby_prev_ids = snapshot_profile_ids_for_nfo(show_nfo_path, log_fn=log_message)
+                        except Exception:
+                            log_message(
+                                "⚠️ [NFO-Agent]: Emby-Snapshot für tvshow.nfo übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                            )
                     _sync_collections_index_safe(
                         show_nfo_path,
                         show_overrides,
@@ -3924,6 +3976,20 @@ def _process_worker_body(params):
                         title=show_overrides.get("title") or os.path.basename(show_dir),
                         log_fn=log_message,
                     )
+                    if has_show_col_patch:
+                        try:
+                            from gui.core.emby_connector import sync_media_item_with_emby_safe
+                            sync_media_item_with_emby_safe(
+                                show_nfo_path,
+                                media_type="tvshow",
+                                title=show_overrides.get("title") or os.path.basename(show_dir),
+                                previous_profile_ids=emby_prev_ids,
+                                log_fn=log_message,
+                            )
+                        except Exception:
+                            log_message(
+                                "⚠️ [NFO-Agent]: Emby-Sammlungs-Hook für tvshow.nfo übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                            )
 
                 update_job(task_id, pipeline_step="metadata", pipeline_status="running", pipeline_progress=30)
 
@@ -4146,13 +4212,39 @@ def _process_worker_body(params):
                         raise RuntimeError(patch_message)
                     log_message(f"Film-NFO Feld-Patch: {patch_message}")
                     written_nfo_paths.append((target_nfo_path, "movie"))
+                    movie_col_type = _infer_movie_collection_media_type(params, provider=provider)
+                    movie_col_title = movie_overrides.get("title") or os.path.basename(current_dir)
+                    has_movie_col_patch = _extract_collections_patch_fields(movie_overrides) is not None
+                    emby_prev_ids = set()
+                    if has_movie_col_patch:
+                        try:
+                            from gui.core.emby_connector import snapshot_profile_ids_for_nfo
+                            emby_prev_ids = snapshot_profile_ids_for_nfo(target_nfo_path, log_fn=log_message)
+                        except Exception:
+                            log_message(
+                                "⚠️ [NFO-Agent]: Emby-Snapshot für Film-NFO übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                            )
                     _sync_collections_index_safe(
                         target_nfo_path,
                         movie_overrides,
-                        media_type=_infer_movie_collection_media_type(params, provider=provider),
-                        title=movie_overrides.get("title") or os.path.basename(current_dir),
+                        media_type=movie_col_type,
+                        title=movie_col_title,
                         log_fn=log_message,
                     )
+                    if has_movie_col_patch:
+                        try:
+                            from gui.core.emby_connector import sync_media_item_with_emby_safe
+                            sync_media_item_with_emby_safe(
+                                target_nfo_path,
+                                media_type=movie_col_type,
+                                title=movie_col_title,
+                                previous_profile_ids=emby_prev_ids,
+                                log_fn=log_message,
+                            )
+                        except Exception:
+                            log_message(
+                                "⚠️ [NFO-Agent]: Emby-Sammlungs-Hook für Film-NFO übersprungen (Details aus Sicherheitsgründen unterdrückt)."
+                            )
                 else:
                     # A silent no-op would report success without writing anything.
                     raise RuntimeError(

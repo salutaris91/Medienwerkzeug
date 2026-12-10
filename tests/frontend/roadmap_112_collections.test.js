@@ -436,7 +436,7 @@ test('E2-AK2: native <dialog> #collections-new-dialog & #collections-manage-dial
             onCreated: (created) => picker.addCollection(created),
         });
         assert.equal(newDlg.showModalCalls, 1);
-        assert.match(doc.getElementById('collections-new-description-hint').textContent, /ROADMAP #113/);
+        assert.match(doc.getElementById('collections-new-description-hint').textContent, /lokal im Profil gespeichert.*Emby/);
 
         const nameInput = doc.getElementById('collections-new-name');
         const nameErr = doc.getElementById('collections-new-name-error');
@@ -1119,16 +1119,19 @@ test('E2-AK4 & E2-AK5: ?v=145 sync, 12/3 import limits, 5-theme WCAG AA text (>=
     const styleCss = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/style.css'), 'utf8');
     const roadmapMd = fs.readFileSync(path.join(REPO_ROOT, 'ROADMAP.md'), 'utf8');
 
-    // Sync ?v=145 + exact 12/3 relative imports + utilities.css?v=1 untouched
-    assert.match(indexHtml, /href="style\.css\?v=145"/);
-    assert.match(indexHtml, /src="app\.js\?v=145"/);
+    // Sync ?v>=145 + exact 12/3 relative imports + utilities.css?v=1 untouched
+    const styleVer = indexHtml.match(/href="style\.css\?v=(\d+)"/);
+    const appVer = indexHtml.match(/src="app\.js\?v=(\d+)"/);
+    assert.ok(styleVer && Number(styleVer[1]) >= 145);
+    assert.ok(appVer && Number(appVer[1]) >= 145);
+    assert.equal(styleVer[1], appVer[1]);
     assert.match(indexHtml, /href="utilities\.css\?v=1"/);
     const appImports = [...appJs.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
     assert.equal(appImports.length, 12);
-    assert.ok(appImports.every((v) => v === '145'));
+    assert.ok(appImports.every((v) => v === appVer[1] && Number(v) >= 145));
     const wizImports = [...wizJs.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
     assert.equal(wizImports.length, 3);
-    assert.ok(wizImports.every((v) => v === '145'));
+    assert.ok(wizImports.every((v) => v === appVer[1] && Number(v) >= 145));
 
     // CSS placement outside E4 hex-forbidden zone, no `in oklch`, explicit :focus-visible token
     const e4Start = styleCss.indexOf('.mw-wizard-search-item-main');

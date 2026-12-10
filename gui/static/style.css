@@ -5844,7 +5844,61 @@ dialog.mw-collections-dialog .btn-secondary:hover:not(:disabled),
 .mw-wizard-tmdb-collection-apply-btn:focus-visible,
 dialog.mw-collections-dialog button:focus-visible,
 dialog.mw-collections-dialog input:focus-visible,
-dialog.mw-collections-dialog textarea:focus-visible {
+dialog.mw-collections-dialog textarea:focus-visible,
+dialog.mw-collections-dialog summary:focus-visible,
+.mw-emby-settings-block button:focus-visible,
+.mw-emby-settings-block input:focus-visible {
     outline: 2px solid var(--artwork-focus-ring, var(--primary));
     outline-offset: 2px;
 }
+
+/* ==========================================================================
+   ROADMAP #113 E2: Emby-Einstellungen, Sync-Badges, Artwork-Panel & Import
+   ========================================================================== */
+:root {
+    --collection-badge-synced-bg: #064e3b; --collection-badge-synced-fg: #d1fae5; --collection-badge-synced-border: #10b981;
+    --collection-badge-pending-bg: #451a03; --collection-badge-pending-fg: #fde68a; --collection-badge-pending-border: #d97706;
+    --collection-badge-conflict-bg: #450a0a; --collection-badge-conflict-fg: #fecaca; --collection-badge-conflict-border: #ef4444;
+    --collection-badge-info-bg: #1e3a8a; --collection-badge-info-fg: #dbeafe; --collection-badge-info-border: #3b82f6;
+}
+body.theme-superfood-light {
+    --collection-badge-synced-bg: #d1fae5; --collection-badge-synced-fg: #065f46; --collection-badge-synced-border: #047857;
+    --collection-badge-pending-bg: #fef3c7; --collection-badge-pending-fg: #78350f; --collection-badge-pending-border: #b45309;
+    --collection-badge-conflict-bg: #fee2e2; --collection-badge-conflict-fg: #991b1b; --collection-badge-conflict-border: #b91c1c;
+    --collection-badge-info-bg: #dbeafe; --collection-badge-info-fg: #1e3a8a; --collection-badge-info-border: #1d4ed8;
+}
+.mw-emby-settings-block { margin-top: 12px; padding: 14px 16px; border-radius: var(--radius-md); border: 1px solid var(--border-light); background: var(--collection-surface-bg); color: var(--text-main); display: flex; flex-direction: column; gap: 12px; }
+.mw-emby-settings-block.hidden, .mw-emby-password-hint.hidden, .mw-emby-test-result.hidden, .mw-emby-paths-panel.hidden { display: none; }
+.mw-emby-settings-header, .mw-emby-location-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mw-emby-password-hint { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--collection-badge-pending-border); background: var(--collection-badge-pending-bg); color: var(--collection-badge-pending-fg); font-size: 0.8rem; line-height: 1.4; }
+.mw-emby-fields, .mw-emby-field, .mw-emby-locations-list, .mw-collection-artwork-slot { display: flex; flex-direction: column; gap: 6px; }
+.mw-emby-fields { gap: 12px; }
+.mw-emby-fields.is-disabled { opacity: 0.65; }
+.mw-emby-actions, .mw-collections-manage-toolbar-actions, .mw-collection-artwork-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mw-emby-test-result { padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-light); border-left: 3px solid var(--artwork-focus-ring, var(--primary)); background: var(--bg-card); color: var(--text-main); font-size: 0.82rem; display: flex; flex-direction: column; gap: 8px; }
+.mw-emby-test-result.is-success { border-left-color: var(--collection-status-ok-border); }
+.mw-emby-test-result.is-error { border-left-color: var(--collection-status-err-border); color: var(--collection-error-fg); }
+.mw-emby-locations-title, .mw-collection-import-unmatched-title, .mw-collection-artwork-slot-label { font-size: 0.78rem; font-weight: 600; color: var(--text-main); }
+.mw-emby-locations-list { list-style: none; margin: 0; padding: 0; }
+.mw-emby-location-item { padding: 6px 8px; border-radius: var(--radius-sm); background: var(--collection-surface-bg); color: var(--text-main); }
+.mw-emby-paths-panel, .mw-collection-import-conflict-options { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); display: flex; flex-direction: column; gap: 6px; }
+.mw-emby-paths-grid, .mw-collection-artwork-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.mw-collection-card-thumb.has-image { padding: 0; overflow: hidden; background: var(--bg-card); }
+.mw-collection-card-thumb-img, .mw-collection-artwork-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mw-collection-status-badge--local { background: var(--collection-badge-bg); color: var(--collection-badge-fg); border-color: var(--border-light); }
+.mw-collection-status-badge--synced, .mw-collection-import-badge--linked { background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border-color: var(--collection-badge-synced-border); }
+.mw-collection-status-badge--pending, .mw-collection-artwork-status.is-pending { background: var(--collection-badge-pending-bg); color: var(--collection-badge-pending-fg); border-color: var(--collection-badge-pending-border); }
+.mw-collection-status-badge--conflict, .mw-collection-import-badge--conflict { background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); border-color: var(--collection-badge-conflict-border); }
+.mw-collection-import-badge--new { background: var(--collection-badge-info-bg); color: var(--collection-badge-info-fg); border-color: var(--collection-badge-info-border); }
+.mw-collection-connector-hint { font-size: 0.78rem; line-height: 1.35; color: var(--text-muted); word-break: break-word; }
+.mw-collection-artwork-panel { border: 1px solid var(--border-glass); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--collection-surface-bg); }
+.mw-collection-artwork-summary { cursor: pointer; font-size: 0.84rem; font-weight: 600; color: var(--text-main); user-select: none; }
+.mw-collection-artwork-hint { margin: 6px 0 8px; }
+.mw-collection-artwork-preview { border-radius: var(--radius-sm); border: 1px dashed var(--border-light); background: var(--bg-card); color: var(--text-muted); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.mw-collection-artwork-preview--cover { width: 84px; aspect-ratio: 2 / 3; }
+.mw-collection-artwork-preview--backdrop { width: 160px; aspect-ratio: 16 / 9; }
+.mw-collection-artwork-placeholder { font-size: 0.78rem; font-weight: 600; color: var(--text-muted); }
+.mw-collection-artwork-status.is-pending, .mw-collection-import-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.73rem; font-weight: 600; border: 1px solid var(--border-light); white-space: nowrap; align-self: flex-start; }
+.mw-collection-delete-emby-label, .mw-collection-import-choice, .mw-collection-import-title-label { display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text-main); cursor: pointer; }
+dialog.mw-collections-import-dialog { width: min(760px, 94vw); }
+.mw-collection-import-unmatched { padding: 6px 8px; border-radius: var(--radius-sm); border-left: 3px solid var(--collection-badge-pending-border); background: var(--bg-card); }

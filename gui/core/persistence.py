@@ -205,6 +205,11 @@ DEFAULT_SETTINGS = {
         {"id": "6", "name": "Sonstiges", "nas_sub": "", "pcloud_remote": "", "targets": {"nas": "", "pcloud": ""}}
     ],
     "media_server": "",
+    "emby_enabled": False,
+    "emby_url": "",
+    "emby_allow_self_signed": False,
+    "emby_local_path_prefix": "",
+    "emby_remote_path_prefix": "",
     "show_console": False,
     "password_hash": "",
     "onboarded": False,
@@ -436,6 +441,10 @@ def save_env_keys(updates):
         except OSError:
             pass
     os.replace(temp_path, env_path)
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
     ensure_env_example()
     ensure_env_gitignore()
 
@@ -463,8 +472,16 @@ def ensure_env_gitignore():
             f.write(f"{env_filename}\n")
 
 def ensure_env_example():
+    env_path = get_env_file_path()
+    try:
+        rel_path = os.path.relpath(env_path, APP_ROOT)
+        if rel_path.startswith("..") or os.path.isabs(rel_path):
+            return
+    except ValueError:
+        return
+
     example_path = os.path.join(APP_ROOT, ".env.example")
-    keys_to_ensure = ["TMDB_API_KEY", "TVDB_API_KEY"]
+    keys_to_ensure = ["TMDB_API_KEY", "TVDB_API_KEY", "EMBY_API_KEY"]
 
     existing_lines = []
     if os.path.exists(example_path):

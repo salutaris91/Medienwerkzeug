@@ -11,8 +11,27 @@ import gui.mw_metadata as mw_metadata
 
 system_api = Blueprint('system_api', __name__)
 NAS_CONNECT_COOLDOWN_SECONDS = 5
+EMBY_RATE_LIMIT_MAX = 5
+EMBY_RATE_LIMIT_WINDOW_SECONDS = 60.0
 failed_attempts = {}
 failed_attempts_lock = threading.Lock()
+_emby_rate_limit_hits = {}
+_emby_rate_limit_lock = threading.Lock()
+
+
+def _check_emby_rate_limit() -> bool:
+    """In-memory sliding-window rate limiter (max 5 calls / 60s per client IP)."""
+    client_ip = request.remote_addr or "127.0.0.1"
+    now = time.monotonic()
+    cutoff = now - EMBY_RATE_LIMIT_WINDOW_SECONDS
+    with _emby_rate_limit_lock:
+        timestamps = [ts for ts in _emby_rate_limit_hits.get(client_ip, []) if ts > cutoff]
+        if len(timestamps) >= EMBY_RATE_LIMIT_MAX:
+            _emby_rate_limit_hits[client_ip] = timestamps
+            return False
+        timestamps.append(now)
+        _emby_rate_limit_hits[client_ip] = timestamps
+        return True
 
 # Global variables imported from processor
 from gui.workers.processor import SYSTEM_STATUS
@@ -90,7 +109,7 @@ def handle_api_settings():
             params = {}
 
         # Validate key fields: reject masked values and whitespace-only values
-        key_fields = ["tmdb_api_key", "tvdb_api_key", "telegram_token", "telegram_chat_id", "whatsapp_apikey", "whatsapp_phone"]
+        key_fields = ["tmdb_api_key", "tvdb_api_key", "emby_api_key", "telegram_token", "telegram_chat_id", "whatsapp_apikey", "whatsapp_phone"]
         field_feedback = {}
         for k in key_fields:
             if k in params:
@@ -100,8 +119,45 @@ def handle_api_settings():
                         return jsonify({"error": f"Ungültiger Wert für '{k}': Enthält nur Leerzeichen.", "field": k}), 400
                     if is_masked(val) or "****" in val:
                         return jsonify({"error": f"Maskierter Wert für '{k}' erkannt. Bitte das Feld vollständig leeren und den Key neu eingeben.", "field": k}), 400
-                    params[k] = val.strip()
+                    if k == "emby_api_key":
+                        from gui.core.emby_client import EmbyValidationError, validate_emby_api_key
+                        try:
+                            params[k] = validate_emby_api_key(val, allow_empty=True)
+                        except EmbyValidationError as exc:
+                            return jsonify({"error": str(exc), "field": k}), 400
+                    else:
+                        params[k] = val.strip()
                 field_feedback[k] = {"status": "saved"}
+
+        # Validate Emby base URL (LAN/Tailscale whitelist + DNS check) before persisting
+        if "emby_url" in params:
+            raw_emby_url = params.get("emby_url")
+            if raw_emby_url is None or (isinstance(raw_emby_url, str) and not raw_emby_url.strip()):
+                params["emby_url"] = ""
+            else:
+                from gui.core.emby_client import (
+                    EmbyConnectionError,
+                    EmbyValidationError,
+                    resolve_and_validate_ips,
+                    validate_emby_url,
+                )
+                try:
+                    url_info = validate_emby_url(raw_emby_url)
+                    resolve_and_validate_ips(
+                        url_info["host"],
+                        url_info["port"],
+                        is_ip_literal=url_info["is_ip_literal"],
+                    )
+                    params["emby_url"] = url_info["normalized_url"]
+                except (EmbyValidationError, EmbyConnectionError) as exc:
+                    return jsonify({"error": str(exc), "field": "emby_url"}), 400
+        for bool_key in ("emby_enabled", "emby_allow_self_signed"):
+            if bool_key in params:
+                if not isinstance(params[bool_key], bool):
+                    return jsonify({
+                        "error": f"Ungültiger Wert für '{bool_key}': Boolean (true/false) erwartet.",
+                        "field": bool_key,
+                    }), 400
 
         # Extract env variables from params
         env_updates = {}
@@ -111,11 +167,15 @@ def handle_api_settings():
         if "tvdb_api_key" in params:
             val = params.pop("tvdb_api_key")
             env_updates["TVDB_API_KEY"] = val
+        if "emby_api_key" in params:
+            val = params.pop("emby_api_key")
+            env_updates["EMBY_API_KEY"] = val
 
         # Save env variables if changed
-        if "TMDB_API_KEY" in env_updates or "TVDB_API_KEY" in env_updates:
+        if env_updates:
             save_env_keys(env_updates)
-            mw_metadata.reload_metadata_keys()
+            if "TMDB_API_KEY" in env_updates or "TVDB_API_KEY" in env_updates:
+                mw_metadata.reload_metadata_keys()
 
         old_inbox_dir = load_settings().get("inbox_dir")
 
@@ -148,6 +208,7 @@ def handle_api_settings():
         env_keys = load_env_keys()
         settings["tmdb_api_key"] = mask_credential(env_keys.get("TMDB_API_KEY", ""))
         settings["tvdb_api_key"] = mask_credential(env_keys.get("TVDB_API_KEY", ""))
+        settings["emby_api_key"] = mask_credential(env_keys.get("EMBY_API_KEY", ""))
 
         return jsonify(settings)
 
@@ -1118,7 +1179,9 @@ def handle_api_collection_item(collection_id):
         CollectionValidationError,
         delete_collection,
         get_collection,
+        get_profile_operation_lock,
         update_collection,
+        validate_collection_id,
     )
 
     if request.method == 'GET':
@@ -1139,7 +1202,20 @@ def handle_api_collection_item(collection_id):
             msg = "Ungültiger JSON-Body: JSON-Objekt erwartet."
             return jsonify({"status": "error", "error": msg, "message": msg}), 400
         try:
-            result = update_collection(collection_id, raw_payload)
+            clean_id = validate_collection_id(collection_id)
+            with get_profile_operation_lock(clean_id):
+                result = update_collection(clean_id, raw_payload)
+                try:
+                    from gui.core.emby_connector import sync_profile_update_best_effort
+                    sync_profile_update_best_effort(result["collection"])
+                    result["collection"] = get_collection(clean_id)
+                except Exception as sync_exc:
+                    try:
+                        from gui.core.emby_connector import sanitize_emby_error_safe
+                        safe_msg = sanitize_emby_error_safe(sync_exc)
+                    except Exception:
+                        safe_msg = "Details aus Sicherheitsgründen unterdrückt."
+                    log_message(f"⚠️ [Sammlungen] Best-Effort-Emby-Sync nach Update übersprungen: {safe_msg}")
             return jsonify({"status": "success", **result}), 200
         except CollectionValidationError as exc:
             return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
@@ -1160,8 +1236,17 @@ def handle_api_collection_item(collection_id):
         raw_flag = str(request.args.get("cleanup_nfos", "true")).strip().lower()
         cleanup_nfos = raw_flag not in ("false", "0", "no")
 
+    delete_emby = False
+    if isinstance(raw_payload, dict) and "delete_emby" in raw_payload:
+        delete_emby = raw_payload.get("delete_emby") is True
+    elif "delete_emby" in request.args:
+        raw_emby_flag = str(request.args.get("delete_emby", "false")).strip().lower()
+        delete_emby = raw_emby_flag in ("true", "1", "yes")
+
     try:
-        result = delete_collection(collection_id, cleanup_nfos=cleanup_nfos)
+        clean_id = validate_collection_id(collection_id)
+        with get_profile_operation_lock(clean_id):
+            result = delete_collection(clean_id, cleanup_nfos=cleanup_nfos, delete_emby=delete_emby)
         return jsonify({"status": "success", **result}), 200
     except CollectionValidationError as exc:
         return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
@@ -1170,3 +1255,247 @@ def handle_api_collection_item(collection_id):
     except Exception as exc:
         log_message(f"⚠️ [Sammlungen] Löschen fehlgeschlagen ({collection_id}): {exc}")
         return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
+
+
+@system_api.route('/collections/emby/test', methods=['POST'])
+def handle_api_collections_emby_test():
+    """Live connection test against Emby (accepts optional unsaved URL/Key/TLS overrides)."""
+    if not _check_emby_rate_limit():
+        msg = "Zu viele Emby-Anfragen. Bitte kurz warten (max. 5 pro Minute)."
+        return jsonify({"status": "error", "ok": False, "error": msg, "message": msg}), 429
+
+    from gui.core.emby_client import EmbyError, EmbyValidationError, sanitize_emby_text, validate_emby_api_key, validate_emby_url
+    from gui.core.emby_connector import EmbyConnector
+    from gui.core.persistence import is_masked, load_env_keys
+
+    params = request.get_json(silent=True) or {}
+    if not isinstance(params, dict):
+        params = {}
+    settings = load_settings()
+    env_keys = load_env_keys()
+
+    raw_url = params.get("emby_url") if "emby_url" in params else settings.get("emby_url", "")
+    if isinstance(raw_url, str):
+        raw_url = raw_url.strip()
+    raw_key = params.get("emby_api_key")
+    if raw_key is None or (isinstance(raw_key, str) and (not raw_key.strip() or is_masked(raw_key) or "****" in raw_key)):
+        raw_key = env_keys.get("EMBY_API_KEY") or os.environ.get("EMBY_API_KEY", "")
+    if "emby_allow_self_signed" in params:
+        if not isinstance(params["emby_allow_self_signed"], bool):
+            msg = "Ungültiger Wert für 'emby_allow_self_signed': Boolean (true/false) erwartet."
+            return jsonify({"status": "error", "ok": False, "error": msg, "message": msg, "field": "emby_allow_self_signed"}), 400
+        allow_self_signed = params["emby_allow_self_signed"]
+    else:
+        allow_self_signed = bool(settings.get("emby_allow_self_signed", False))
+
+    try:
+        validated_url = validate_emby_url(raw_url)["normalized_url"]
+        validated_key = validate_emby_api_key(str(raw_key or ""), allow_empty=False)
+        connector = EmbyConnector(validated_url, validated_key, allow_self_signed=allow_self_signed)
+        info = connector.health_check()
+        if not info.get("ok"):
+            return jsonify({"status": "error", **info}), 502
+        return jsonify({"status": "success", **info}), 200
+    except EmbyValidationError as exc:
+        msg = sanitize_emby_text(str(exc), str(raw_key or ""))
+        return jsonify({"status": "error", "ok": False, "error": msg, "message": msg}), 400
+    except EmbyError as exc:
+        msg = sanitize_emby_text(str(exc), str(raw_key or ""))
+        return jsonify({"status": "error", "ok": False, "error": msg, "message": msg}), 502
+    except Exception as exc:
+        msg = sanitize_emby_text(str(exc), str(raw_key or ""))
+        log_message(f"⚠️ [Emby] Verbindungstest fehlgeschlagen: {msg}")
+        return jsonify({"status": "error", "ok": False, "error": msg, "message": msg}), 502
+
+
+@system_api.route('/collections/emby/sync', methods=['POST'])
+def handle_api_collections_emby_sync():
+    """Manually process Emby pending queue and sync local collection profiles."""
+    if not _check_emby_rate_limit():
+        msg = "Zu viele Emby-Anfragen. Bitte kurz warten (max. 5 pro Minute)."
+        return jsonify({"status": "error", "error": msg, "message": msg}), 429
+
+    from gui.core.emby_client import EmbyError, EmbyValidationError
+    from gui.core.emby_connector import EmbyConnector, get_media_server_connector, sanitize_emby_error_safe
+
+    try:
+        connector = get_media_server_connector()
+        if not isinstance(connector, EmbyConnector):
+            return jsonify({"status": "error", "error": connector.reason, "message": connector.reason}), 400
+        report = connector.sync_all()
+        return jsonify({"status": "success", **report}), 200
+    except EmbyValidationError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg}), 400
+    except EmbyError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg}), 502
+    except Exception as exc:
+        msg = sanitize_emby_error_safe(exc)
+        log_message(f"⚠️ [Emby] Sync fehlgeschlagen: {msg}")
+        return jsonify({"status": "error", "error": msg, "message": msg}), 500
+
+
+@system_api.route('/collections/emby/import/preview', methods=['GET', 'POST'])
+def handle_api_collections_emby_import_preview():
+    """Read-only preview of existing Emby BoxSets and local match classification."""
+    if not _check_emby_rate_limit():
+        msg = "Zu viele Emby-Anfragen. Bitte kurz warten (max. 5 pro Minute)."
+        return jsonify({"status": "error", "error": msg, "message": msg}), 429
+
+    from gui.core.emby_client import EmbyError, EmbyValidationError
+    from gui.core.emby_connector import EmbyConnector, get_media_server_connector, sanitize_emby_error_safe
+
+    try:
+        connector = get_media_server_connector()
+        if not isinstance(connector, EmbyConnector):
+            return jsonify({"status": "error", "error": connector.reason, "message": connector.reason}), 400
+        preview = connector.preview_import()
+        return jsonify({"status": "success", **preview}), 200
+    except EmbyValidationError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg}), 400
+    except EmbyError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg}), 502
+    except Exception as exc:
+        msg = sanitize_emby_error_safe(exc)
+        log_message(f"⚠️ [Emby] Import-Vorschau fehlgeschlagen: {msg}")
+        return jsonify({"status": "error", "error": msg, "message": msg}), 500
+
+
+@system_api.route('/collections/emby/import/apply', methods=['POST'])
+def handle_api_collections_emby_import_apply():
+    """Apply selected Emby BoxSet imports/links and optional validated artwork downloads."""
+    if not _check_emby_rate_limit():
+        msg = "Zu viele Emby-Anfragen. Bitte kurz warten (max. 5 pro Minute)."
+        return jsonify({"status": "error", "error": msg, "message": msg}), 429
+
+    from gui.core.emby_client import EmbyError, EmbyValidationError
+    from gui.core.emby_connector import EmbyConnector, get_media_server_connector, sanitize_emby_error_safe
+
+    raw_payload = request.get_json(silent=True)
+    if not isinstance(raw_payload, dict) or not isinstance(raw_payload.get("selections"), list):
+        msg = "Ungültiger JSON-Body: Feld 'selections' (Liste) erwartet."
+        return jsonify({"status": "error", "error": msg, "message": msg}), 400
+
+    try:
+        connector = get_media_server_connector()
+        if not isinstance(connector, EmbyConnector):
+            return jsonify({"status": "error", "error": connector.reason, "message": connector.reason}), 400
+        report = connector.apply_import(raw_payload["selections"])
+        return jsonify({"status": "success", **report}), 200
+    except EmbyValidationError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg}), 400
+    except EmbyError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg}), 502
+    except Exception as exc:
+        msg = sanitize_emby_error_safe(exc)
+        log_message(f"⚠️ [Emby] Import fehlgeschlagen: {msg}")
+        return jsonify({"status": "error", "error": msg, "message": msg}), 500
+
+
+@system_api.route('/collections/<string:collection_id>/artwork/<string:artwork_type>', methods=['GET', 'POST', 'DELETE'])
+def handle_api_collection_artwork(collection_id, artwork_type):
+    """Serve, upload (validate+re-encode), or delete durable collection cover/backdrop artwork."""
+    from gui.core.collection_artwork import (
+        delete_collection_artwork_file,
+        read_collection_artwork_bytes,
+        save_uploaded_collection_artwork,
+        validate_artwork_type,
+    )
+    from gui.core.collections import (
+        CollectionNotFoundError,
+        CollectionValidationError,
+        get_collection,
+        get_profile_operation_lock,
+        update_collection_sync_metadata,
+        validate_collection_id,
+    )
+    from gui.core.emby_connector import (
+        delete_collection_artwork_best_effort,
+        push_collection_artwork_best_effort,
+        sanitize_emby_error_safe,
+    )
+
+    try:
+        clean_id = validate_collection_id(collection_id)
+        clean_type = validate_artwork_type(artwork_type)
+        profile = get_collection(clean_id)
+    except CollectionValidationError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
+    except CollectionNotFoundError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 404
+
+    field_name = "cover_artwork_id" if clean_type == "cover" else "backdrop_artwork_id"
+
+    if request.method == 'GET':
+        art = read_collection_artwork_bytes(clean_id, clean_type)
+        if art is None:
+            msg = f"Kein {clean_type}-Artwork für diese Sammlung vorhanden."
+            return jsonify({"status": "error", "error": msg, "message": msg}), 404
+        return Response(
+            art[0],
+            mimetype="image/jpeg",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'",
+                "Cache-Control": "private, max-age=300",
+            },
+        )
+
+    if request.method == 'POST':
+        raw_payload = request.get_json(silent=True)
+        if not isinstance(raw_payload, dict) or not raw_payload.get("data_url"):
+            msg = "Ungültiger JSON-Body: Feld 'data_url' erwartet."
+            return jsonify({"status": "error", "error": msg, "message": msg}), 400
+        try:
+            with get_profile_operation_lock(clean_id):
+                get_collection(clean_id)
+                saved = save_uploaded_collection_artwork(clean_id, clean_type, raw_payload["data_url"])
+                updated = update_collection_sync_metadata(clean_id, **{field_name: saved["artwork_id"]})
+                art_bytes = read_collection_artwork_bytes(clean_id, clean_type)
+                emby_sync = push_collection_artwork_best_effort(updated, clean_type, art_bytes[0]) if art_bytes else {"skipped": True}
+                refreshed = get_collection(clean_id)
+            return jsonify({
+                "status": "success",
+                "artwork_id": saved["artwork_id"],
+                "size_bytes": saved["size_bytes"],
+                "width": saved["width"],
+                "height": saved["height"],
+                "collection": refreshed,
+                "emby_sync": emby_sync,
+            }), 200
+        except CollectionValidationError as exc:
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
+        except CollectionNotFoundError as exc:
+            return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 404
+        except Exception as exc:
+            msg = sanitize_emby_error_safe(exc)
+            log_message(f"⚠️ [Sammlungen] Artwork-Upload fehlgeschlagen ({clean_id}/{clean_type}): {msg}")
+            return jsonify({"status": "error", "error": msg, "message": msg}), 500
+
+    # DELETE
+    try:
+        with get_profile_operation_lock(clean_id):
+            get_collection(clean_id)
+            deleted = delete_collection_artwork_file(clean_id, clean_type)
+            updated = update_collection_sync_metadata(clean_id, **{field_name: None})
+            emby_sync = delete_collection_artwork_best_effort(updated, clean_type)
+            refreshed = get_collection(clean_id)
+        return jsonify({
+            "status": "success",
+            "deleted": deleted,
+            "collection": refreshed,
+            "emby_sync": emby_sync,
+        }), 200
+    except CollectionValidationError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 400
+    except CollectionNotFoundError as exc:
+        return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 404
+    except Exception as exc:
+        msg = sanitize_emby_error_safe(exc)
+        log_message(f"⚠️ [Sammlungen] Artwork-Löschung fehlgeschlagen ({clean_id}/{clean_type}): {msg}")
+        return jsonify({"status": "error", "error": msg, "message": msg}), 500

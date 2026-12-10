@@ -53,7 +53,8 @@ Ordnergrößen für die Überwachung.
 
 ### `GET|POST /api/settings`
 Liest (GET) bzw. speichert (POST) die Konfiguration (`settings.json`).
-**Security:** Sensitive Felder (`telegram_token`, `whatsapp_apikey`, `tmdb_api_key`, `tvdb_api_key`) werden beim Lesen maskiert (z. B. `****abcd`). Werden maskierte Werte gepostet, überschreiben diese nicht die echten Credentials im Backend. API-Keys für TMDB/TVDB werden primär über die `gui/.env` Datei verwaltet.
+**Security:** Sensitive Felder (`telegram_token`, `whatsapp_apikey`, `tmdb_api_key`, `tvdb_api_key`, `emby_api_key`) werden beim Lesen maskiert (z. B. `****abcd`). Werden maskierte Werte oder Leerzeichen gepostet, lehnt das Backend sie mit HTTP `400` ab. API-Keys für TMDB, TVDB und Emby (`EMBY_API_KEY`) werden ausschließlich in `.env` (`0o600`) gespeichert — niemals in `settings.json`.
+**Emby-Felder (ROADMAP #113):** `emby_enabled` (`bool`, Default `false`), `emby_url` (`str`, beim Speichern gegen die private LAN-/Tailscale-IP-Whitelist validiert → HTTP `400` bei Verstoß), `emby_allow_self_signed` (`bool`, Default `false`; gilt nur für whitelist-geprüfte private/Tailscale-IPs), `emby_local_path_prefix` (`str`), `emby_remote_path_prefix` (`str`) sowie `emby_api_key` (`.env` → `EMBY_API_KEY`, ohne Anführungszeichen/Steuerzeichen).
 
 ### `POST /api/nas/connect`
 Versucht das konfigurierte NAS sofort per SMB einzubinden und aktualisiert den
@@ -86,7 +87,58 @@ Verwaltet wiederverwendbare, gehärtete Sammlungs-Profile (Emby-Collections) unt
 - **`GET /api/collections`:** Liefert `{"collections": [...]}` sortiert nach `updated_at` absteigend (Tie-Breaker `name.casefold()`).
 - **`POST /api/collections`:** Legt ein Profil an (`HTTP 201`, `{"status": "success", "collection": {...}}`; `name` `1..200` Zeichen, case-insensitiv eindeutig → `409`; `description` `0..2000` Zeichen; `tmdb_collection_id` `^\d{1,12}$` oder `null`). Bei `"if_exists": "return"` liefert ein vorhandenes Profil gleicher `tmdb_collection_id` oder gleichen Namens idempotent `HTTP 200` (ergänzt ggf. fehlende `tmdb_collection_id`).
 - **`PUT|POST /api/collections/<collection_id>`:** Aktualisiert `name`, `description` und/oder `tmdb_collection_id` (`400` ungültige UUID, `404` unbekannt, `409` Namenskollision). Ändert sich `name`, werden alle regulären, erlaubten NFOs in `items[]` unter Erhalt übriger `<set>`-Einträge nachgezogen; nicht mehr vorhandene `outbox_dir`-Pfade werden still bereinigt, unerreichbare Zielpfade erscheinen in `unpatched_paths`.
-- **`DELETE /api/collections/<collection_id>`:** Entfernt bei `cleanup_nfos != false` (Default `true`, Body oder Query) genau den `<set>`-Block dieser Sammlung aus allen erlaubten NFOs in `items[]` (andere `<set>`-Blöcke bleiben erhalten; fehlende `outbox_dir`-Pfade erzeugen keinen Fehlalarm), löscht `<id>.json` + `.bak` und antwortet mit `{"status": "success", "cleaned_nfo_count": <int>, "unpatched_paths": [...]}`.
+- **`DELETE /api/collections/<collection_id>`:** Entfernt bei `cleanup_nfos != false` (Default `true`, Body oder Query) genau den `<set>`-Block dieser Sammlung aus allen erlaubten NFOs in `items[]` (andere `<set>`-Blöcke bleiben erhalten; fehlende `outbox_dir`-Pfade erzeugen keinen Fehlalarm), löscht `<id>.json`, `.bak` sowie zugehörige lokale Artwork-Dateien (`data/collections/artwork/<id>_*.jpg`) und antwortet mit `{"status": "success", "cleaned_nfo_count": <int>, "unpatched_paths": [...]}`. Optionales `delete_emby` (`bool`, Default `false`, JSON-Body oder Query `?delete_emby=1|0`): löscht bei `true` zusätzlich das Emby-BoxSet — zwingend erst nach `GET`-Verifikation `Type == "BoxSet"` (bei Nichterreichbarkeit als Pending-Op `delete_collection` in `data/emby_pending.json`, bei `Type != "BoxSet"` blockiert).
+
+### Emby-Anbindung, Bestands-Import & Sammlungs-Artwork (ROADMAP #113)
+Alle Emby-Endpunkte arbeiten strikt im LAN-/Tailscale-only-Modus (Whitelist: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `::1`, `fc00::/7`, `fe80::/10` ohne Zone-ID; öffentliche IPs und `169.254.0.0/16` werden mit HTTP `400` abgelehnt), mit einmaliger DNS-Auflösung + Socket-IP-Pinning, ohne automatische Redirect-Verfolgung und ausschließlich mit `X-Emby-Token`-Header (Token erscheint niemals in Logs, Antworten oder JSON-Stores).
+- **Herkunfts- & CSRF-Schutz:** Ausschließlich `GET`/`POST`/`PUT`/`DELETE` (kein `PATCH`, HTTP `405`). Mutierende Anfragen auf `/api/collections/emby/*`, `/api/collections/<id>/artwork/*` und `DELETE /api/collections/<id>` weisen Cross-Site-Browser-Requests (`Sec-Fetch-Site: cross-site` oder fremder `Origin`) immer mit HTTP `403` ab (auch ohne gesetztes App-Passwort; bei gesetztem App-Passwort greifen zusätzlich Session-Auth + `X-CSRF-Token`).
+- **Rate-Limit:** `/api/collections/emby/test`, `/sync`, `/import/preview` und `/import/apply` sind auf max. `5` Aufrufe pro `60 s` begrenzt (HTTP `429`).
+
+#### `POST /api/collections/emby/test`
+Prüft die Verbindung zu Emby (`GET /emby/System/Info` + `GET /emby/Library/VirtualFolders`). Akzeptiert optional ungespeicherte Parameter `{"emby_url"?, "emby_api_key"?, "emby_allow_self_signed"?}` (leerer/maskierter Key nutzt gespeicherten `EMBY_API_KEY` aus `.env`).
+- **Antwort `200`:** `{"status": "success", "ok": true, "connector_id": "emby", "server_name": "...", "version": "...", "server_id": "...", "locations": ["/media/Filme", ...], "locations_ok": true, "locations_error": null, "hint": "Emby 4.8 · nas-ts"}`.
+- **Fehlercodes:** `400` (ungültige/öffentliche URL, Whitelist-Verstoß, fehlender/ungültiger API-Key, Nicht-Boolean für `emby_allow_self_signed`), `403` (Cross-Site), `429` (Rate-Limit), `502` (Emby nicht erreichbar / Auth abgelehnt / Teilfehler beim Abruf von `/emby/Library/VirtualFolders` mit `ok: false`, `partial: true`, `locations_ok: false`, `locations_error`).
+
+#### `POST /api/collections/emby/sync`
+Verarbeitet offene Einträge aus `data/emby_pending.json` in Erstellungsreihenfolge (FIFO) und gleicht lokale Sammlungs-Profile mit Emby ab (`BoxSet` ab 1 Titel, `GET + Merge + POST` für `Name`/`Overview`/`ProviderIds.Tmdb`, Mitglieder-Zuweisung, Artwork-Push).
+- **Antwort `200`:** `{"status": "success", "synced": <int>, "pending": <int>, "conflict": <int>, "failed": [...]}`.
+- **Fehlercodes:** `400` (Emby-Connector inaktiv/unvollständig), `403`, `429`, `502`.
+
+#### `GET|POST /api/collections/emby/import/preview`
+Schreibfreie Vorschau aller bestehenden Emby-BoxSets inkl. Mitglieder-Rückwärtsmapping (`emby_remote_path_prefix` → `emby_local_path_prefix`, Fallback `ProviderIds` + Titel/Jahr), explizitem Ausweis nicht zuordenbarer Mitglieder (`unmatched_items`) und Klassifikation (`new`, `linked`, `conflict`).
+- **Antwort `200`:** `{"status": "success", "collections": [{"emby_id", "name", "description", "tmdb_collection_id", "status", "local_profile_id", "local_profile_name", "child_count", "matched_items", "unmatched_items", "has_primary_image", "has_backdrop_image"}], "summary": {"total", "new", "linked", "conflict"}}`.
+- **Fehlercodes:** `400`, `403`, `429`, `502`.
+
+#### `POST /api/collections/emby/import/apply`
+Übernimmt ausgewählte Emby-BoxSets (`{"selections": [{"emby_id": "...", "action": "import|link|skip", "local_profile_id"?: "...", "import_cover"?: bool, "import_backdrop"?: bool}]}`). Bei `link` bleiben bestehende lokale Felder führend (nur fehlende Felder werden ergänzt). Optionale Bilder durchlaufen dieselbe `15 MiB`-/36-MP-/`ffmpeg`-Pipeline wie lokale Uploads.
+- **Antwort `200`:** `{"status": "success", "imported": <int>, "linked": <int>, "skipped": <int>, "artwork_imported": <int>, "errors": [...]}`.
+- **Fehlercodes:** `400`, `403`, `429`, `502`.
+
+#### `GET|POST|DELETE /api/collections/<collection_id>/artwork/<cover|backdrop>`
+Verwaltet dauerhaftes Sammlungs-Artwork unter `data/collections/artwork/<uuid>_cover.jpg` bzw. `_backdrop.jpg` (`0o700`, `realpath`-Confinement).
+- **`GET`:** Liefert das re-encodierte JPEG (`Content-Type: image/jpeg`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`; `404` wenn nicht vorhanden).
+- **`POST`:** Payload `{"data_url": "data:image/(jpeg|png|webp);base64,..."}` (≤ `15 MiB`, ≥ `320×180`, ≤ `36 MP`, zwingend via `ffmpeg` als EXIF-bereinigtes JPEG gespeichert). Bei aktivem Emby erfolgt ein nicht-blockierender Base64-Push (`POST /emby/Items/{id}/Images/{Primary|Backdrop}`) bzw. Einreihung in `emby_pending.json`. Antwort `200`: `{"status": "success", "artwork_id", "size_bytes", "width", "height", "collection", "emby_sync"}`.
+- **`DELETE`:** Entfernt die lokale Datei, leert das Profil-Feld und löscht bei gesetzter `emby_id` auch in Emby (oder reiht `delete_artwork` ein). Antwort `200`: `{"status": "success", "deleted": <bool>, "collection", "emby_sync"}`.
+- **Fehlercodes:** `400` (ungültige UUID/Typ/Bilddaten), `403` (Cross-Site), `404` (Sammlung/Bild fehlt), `405` (`PATCH`).
+
+#### Live-NAS-Smoke-Test (`curl`-Schrittfolge, ohne echte Secrets)
+```bash
+# 1. Verbindungstest gegen Emby (ohne vorheriges Speichern)
+curl -sS -X POST http://localhost:5811/api/collections/emby/test \
+  -H 'Content-Type: application/json' \
+  -d '{"emby_url":"http://<nas-lan-oder-tailscale-ip>:8096","emby_api_key":"<EMBY_API_KEY>"}'
+
+# 2. Emby-Einstellungen speichern (API-Key landet ausschließlich in .env)
+curl -sS -X POST http://localhost:5811/api/settings \
+  -H 'Content-Type: application/json' \
+  -d '{"media_server":"emby","emby_enabled":true,"emby_url":"http://<nas-lan-oder-tailscale-ip>:8096","emby_api_key":"<EMBY_API_KEY>","emby_local_path_prefix":"/media","emby_remote_path_prefix":"<emby-location-aus-schritt-1>"}'
+
+# 3. Bestands-Import schreibfrei prüfen
+curl -sS http://localhost:5811/api/collections/emby/import/preview
+
+# 4. Manuellen Sync auslösen
+curl -sS -X POST http://localhost:5811/api/collections/emby/sync
+```
 
 ### `GET|POST /api/check-dependencies`
 Prüft Verfügbarkeit/Versionen externer Tools (`ffmpeg`, `rclone`).
