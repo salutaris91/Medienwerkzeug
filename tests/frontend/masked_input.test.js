@@ -823,6 +823,7 @@ test("Item 59 DOM Structure: All 6 masked-key-field blocks in index.html contain
     const expectedFieldIds = [
         "settings-tmdb-key",
         "settings-tvdb-key",
+        "settings-emby-api-key",
         "settings-telegram-token",
         "settings-telegram-chat-id",
         "settings-whatsapp-apikey",
@@ -846,5 +847,52 @@ test("Item 59 DOM Structure: All 6 masked-key-field blocks in index.html contain
             indexHtml.includes(`id="${fieldId}-confirm-no"`),
             `index.html must contain confirmation No button for field ${fieldId}`
         );
+    }
+});
+
+test("Unconfigured empty key field preserves newly typed or pasted value across blur and reports changed=true", () => {
+    const dom = createMockDOM(["settings-emby-api-key", "settings-tvdb-key"]);
+    try {
+        // 1. Typing into initially unconfigured empty field, then blurring to another field / button
+        const embyInput = dom.elements["settings-emby-api-key"];
+        const embyBadge = dom.elements["settings-emby-api-key-badge"];
+        setupMaskedInput(embyInput);
+        setMaskedInputValue(embyInput, "", { configured: "Hinterlegt", unconfigured: "Nicht konfiguriert" });
+
+        embyInput.focus();
+        embyInput.dispatch("keydown", { key: "a" });
+        embyInput.value = "emby_first_time_secret_key_42";
+        embyInput.dispatch("input");
+        embyInput.blur();
+
+        assert.strictEqual(embyInput.value, "emby_first_time_secret_key_42");
+        assert.strictEqual(embyInput.dataset.editing, "true");
+        assert.strictEqual(embyBadge.textContent, "✓");
+        assert.strictEqual(embyBadge.className, "masked-key-badge badge-valid");
+
+        const resTyped = validateMaskedInput(embyInput);
+        assert.strictEqual(resTyped.valid, true);
+        assert.strictEqual(resTyped.changed, true);
+        assert.strictEqual(resTyped.value, "emby_first_time_secret_key_42");
+
+        // 2. Pasting into initially unconfigured empty field, then blurring
+        const tvdbInput = dom.elements["settings-tvdb-key"];
+        setupMaskedInput(tvdbInput);
+        setMaskedInputValue(tvdbInput, "", { configured: "Hinterlegt", unconfigured: "Nicht konfiguriert" });
+
+        tvdbInput.focus();
+        tvdbInput.dispatch("paste");
+        tvdbInput.value = "pasted_initial_key_99";
+        tvdbInput.dispatch("input");
+        tvdbInput.blur();
+
+        assert.strictEqual(tvdbInput.value, "pasted_initial_key_99");
+        assert.strictEqual(tvdbInput.dataset.editing, "true");
+        const allRes = validateAllMaskedFields(["settings-emby-api-key", "settings-tvdb-key"]);
+        assert.strictEqual(allRes.valid, true);
+        assert.strictEqual(allRes.changedFields["settings-emby-api-key"], "emby_first_time_secret_key_42");
+        assert.strictEqual(allRes.changedFields["settings-tvdb-key"], "pasted_initial_key_99");
+    } finally {
+        dom.restore();
     }
 });
