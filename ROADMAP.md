@@ -2742,3 +2742,74 @@ Im Serien-Assistenten (`searchSeries()`) durchgängig Serien-Quellen (`type=tv`)
 
 ### Aufwand (grob)
 Klein (Frontend `gui/static/app.js` + Regressionstest).
+
+---
+
+## 112. Sammlungen & Sammlungs-Profile (Stufe 1): Lokale Profile, NFO-`<set>` für Film, Einzeldoku & Serie sowie Chip-Multi-Select mit Live-Fuzzy-Suche
+
+- [ ] **Status:** Geplant (Kreativteam-Beratung & Briefing `E1`/`E2` am 2026-12-10 erstellt, `docs/sessions/2026-12-10-sammlungen-112-beratung/` — wartet auf FP2-Planfreigabe durch Alex; Stufe 2 Emby-Connector & Artwork in `#113`, Dateinamen-Auto-Vorschlag in `#114`, Serien-Profil-Härtung in `#115`)
+
+**Einordnung / Priorität:** Hoch — direkter Wunsch von Alex (2026-12-09/10), um zusammengehörige Filme, Einzeldokus und Serien / Doku-Serien direkt aus dem Medienwerkzeug heraus wiederverwendbar in Sammlungen (Emby-Collections) zu bündeln und neue Sammlungen per Live-Fuzzy-Suche zuzuweisen oder anzulegen.
+
+**Ausgangslage & verifizierte Emby-Fakten (`MediaBrowser/NfoMetadata`, Stand 2026-12-05, Emby 4.8/4.9):**
+1. Im Medienwerkzeug existieren bisher nur Serien-Profile (`data/profiles/*.json`, `/api/profiles`), aber noch keine Sammlungs-Verwaltung, kein `<set>`-Schreib-/Patchpfad in `gui/mw_metadata.py` / `gui/core/nfo_mutation.py` und keine Emby-REST-API-Anbindung.
+2. Embys offizielles NFO-Plugin (`BaseNfoParser.cs` / `BaseNfoSaver.cs`) liest und schreibt `<set tmdbcolid="..."><name>…</name></set>` (auch mehrfach pro Item) über die gemeinsame Basisklasse für `Movie` und `Series` (`tvshow.nfo`), verwirft innerhalb von `<set>` jedoch `<overview>` (`ParseSetXml` Z. 1315–1321), legt Auto-Collections über NFO standardmäßig nur in Film-Bibliotheken ab `MinCollectionItems = 2` an und verwaltet BoxSet-Beschreibungen sowie Sammlungs-Artwork zentral über `metadata/collections/` bzw. die Emby-REST-API.
+
+**Ziel & Umfang von Stufe 1 (`#112`, 4:0-Kreativteam-Konsens):**
+1. **Gehärtete Sammlungs-Profile (`data/collections/<uuid>.json`, `/api/collections`):** Serververgebene UUID-v4, `realpath`-Confinement, `persistence.py`-Atomschreiber mit Lock & `.bak`, Reverse-Index `items[]` zum automatischen Nachziehen/Bereinigen von NFOs beim Umbenennen und Löschen sowie vorreservierte Datenmodell-Weichen (`emby_id`, `sync_state`, `cover_artwork_id`, `backdrop_artwork_id`, `MediaServerConnector`-Protocol) für `#113` und `#110`.
+2. **NFO-`<set>` für Film, Einzeldoku & Serie / Doku-Serie:** Multi-Value-`<set>`-Schreiben in `generate_movie_nfo` & `generate_tvshow_nfo` sowie byte-schonendes Multi-Value-Patchen/Leeren in `patch_nfo_fields` (nur auf `movie`/`tvshow`, mit `.bak`-Retention `<= 3` und Staffel-2+-Nachpatch auf bestehender `tvshow.nfo`).
+3. **Chip-Multi-Select mit Live-Fuzzy-Suche & native `<dialog>`-Verwaltung über alle 4 Einstiege:** Einheitlicher Picker (3-Stufen-Fuzzy-Ranking Wortanfang → Teilwort → Zeichenfolge + Umlaut-Toleranz) mit `+ Neue Sammlung…` in Film-Assistent Schritt 2, Doku-Assistent Schritt 2, Serien-Ansicht und NFO-Agent (Film & Serie), ergänzt um TMDb-`belongs_to_collection` als 1-Klick-Vorschlag (nie Auto-Import) und automatischen Filmreihen-Carry-Over (`Film 1 von N`).
+
+### Aufwand (grob)
+Mittel (2 Gate-A2-Etappen: `E1` Backend & NFO-Mutation, `E2` Frontend über 4 Einstiege & 5 Themes; `0` neue Abhängigkeiten).
+
+---
+
+## 113. Sammlungen (Stufe 2): Lokaler Emby-Connector, Sammlungs-Cover/-Hintergrund-Push & Ausstehend-Nachreichliste
+
+- [ ] **Status:** Offen (Stufe 2 des gestuften Hybrids aus `ROADMAP #112`, baut direkt auf den in `#112` angelegten Profil-Weichen & `MediaServerConnector` sowie dem `#108`-Staging-Store auf)
+
+**Einordnung / Priorität:** Mittel bis hoch — schließt die NFO-Systemgrenzen von Emby 4.8/4.9 (sofortige BoxSet-Anlage ab 1 Titel, Serien- & gemischte Film+Doku+Serien-Sammlungen, Sammlungs-Beschreibung sowie eigene Sammlungs-Cover `2:3` und Hintergrundbilder `16:9`).
+
+**Vorab vor Start von `#113` zwingend mit Alex zu klärende Freigabepunkte (`sicherheits-frage` / `design-frage` aus `synthese.md` §5.2):**
+- [ ] **`sicherheits-frage` (Emby-Zugriff & Token):** Bestätigung von LAN/Tailscale-only als harter Default (inkl. DNS-Rebinding-Socket-IP-Pinning, kein blindes Redirect-Folgen mit `X-Emby-Token`) und Speicherung von `EMBY_API_KEY` ausschließlich in `.env` mit Maskierung in den Einstellungen.
+- [ ] **`design-frage` (NFO-Besitzregel & NAS-Bestand):** Kurzer Abgleich auf Alex' NAS (Emby-Version 4.8/4.9, ob Emby selbst NFOs via `BaseNfoSaver` zurückschreibt, und ob bereits manuell angelegte Emby-Sammlungen für einen optionalen „Aus Emby importieren“-Dialog mit Konfliktauflösung existieren).
+
+**Ziel & Umfang:**
+1. **Gehärteter `EmbyConnector` (`urllib.request` / `http.client`, `X-Emby-Token`):** `POST /emby/Collections`, `POST|DELETE /emby/Collections/{Id}/Items`, `GET + Merge + POST /emby/Items/{CollectionId}` für Sammlungs-`Overview`, `POST /emby/Library/Media/Updated` nach erfolgreichem NAS-Transfer.
+2. **Nicht-blockierende Nachreich-Liste (`data/emby_pending.json`):** Eigener atomarer Pending-Store (getrennt von `sync_ledger.json`) gegen die Scan-Zeitlücke zwischen NAS-Transfer und Emby-Bibliotheksindexierung + ehrliche Sync-Status-Badges (`Lokal`, `Ausstehend`, `Synchronisiert`, `Konflikt`) und manueller „Jetzt mit Emby abgleichen“-Knopf.
+3. **Sammlungs-Artwork (`Primary` `2:3` & `Backdrop` `16:9`):** Browser-Upload im Sammlungs-Verwaltungsdialog über den bestehenden `#108`-Staging-Store (`ffmpeg`-Re-Encode, Größen-/Dimensions-Schranke) + Base64-Push an `POST /emby/Items/{CollectionId}/Images/{Type}` sowie Vorbereitung für KI-generiertes Sammlungs-Artwork (`ROADMAP #110`).
+
+### Aufwand (grob)
+Mittel (Connector + Sicherheitsleitplanken + `emby_pending.json` + Artwork-Upload & Live-NAS-Abnahme).
+
+---
+
+## 114. Intelligenter Sammlungs-Vorschlag aus Projekt- und Dateinamen (Fuzzy-Auto-Match)
+
+- [ ] **Status:** Offen (Entscheidung Alex vom 2026-12-10: bewusst aus `#112` ausgegliedert, um Trefferqualität und echten Mehrwert vorab in Ruhe zu prüfen statt zwischen Tür und Angel)
+
+**Einordnung / Priorität:** Niedrig bis mittel — optionale Komfort-Ergänzung auf Basis bestehender lokaler Sammlungs-Profile (`data/collections/`).
+
+**Idee & Qualitätsanforderung:**
+- Prüfen, unter welchen strengen Matching-Regeln (z. B. normalisierte Wortgrenzen, Mindestlänge, Ausschluss generischer Stoppwörter, Abgleich mit Reihen-/Sender-Präfixen wie *„Terra X“*) das Medienwerkzeug anhand des Projekt-/Dateinamens bzw. erkannter Metadaten passende lokale Sammlungen als **unaufdringlichen 1-Klick-Vorschlag** (niemals Auto-Zuweisung) anbieten kann, ohne durch Fehl-Vorschläge im Alltag zu nerven.
+
+### Aufwand (grob)
+Klein bis mittel (vorab kurze Trefferqualitäts-/Heuristik-Prüfung an echten Bibliotheksnamen + Vorschlags-Banner & Tests).
+
+---
+
+## 115. Sicherheits- & Persistenz-Härtung für bestehende Serien-Profile (`api_profiles`)
+
+- [ ] **Status:** Offen (Tech-Schuld-Befund aus `[advocatus]` W6 in der Kreativteam-Beratung zu `ROADMAP #112` am 2026-12-10)
+
+**Einordnung / Priorität:** Mittel — gezielte Härtung eines älteren Bestands-Endpunkts ohne Funktionsänderung nach außen.
+
+**Problem (`gui/api/system_api.py` Zeile 843–903):**
+- `POST /api/profiles` prüft `filename` bislang nur auf `filename.endswith(".json")` und verknüpft es direkt per `os.path.join(profiles_dir, filename)` ohne `os.path.basename`-/Confinement-Prüfung (`realpath`/`commonpath`), ohne Thread-Lock und mit direktem `open(..., "w")` statt atomarem Schreiben inkl. `.bak`-Backup aus `gui/core/persistence.py`.
+
+**Ziel:**
+- Strikte Dateinamen-/Pfad-Confinement-Validierung innerhalb von `profiles_dir` (Abwehr von `..`, Pfadtrennern und Symlink-Escapes mit HTTP `400`), Umstellung von Speichern/Lesen auf `read_json_file`/`write_json_file` unter einem dedizierten Profil-Lock bei 100 % Abwärtskompatibilität zu bestehenden `data/profiles/*.json`-Dateien + Regressionstests.
+
+### Aufwand (grob)
+Klein (1 Backend-Datei + `unittest`-Regressionstests).
