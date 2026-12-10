@@ -2789,7 +2789,7 @@ Mittel (Connector + Sicherheitsleitplanken + `emby_pending.json` + Artwork-Uploa
 
 ---
 
-## 114. Intelligenter Sammlungs-Vorschlag & Sendeplatz-Präfix-Abtrennung aus Projekt- und Dateinamen (Fuzzy-Auto-Match)
+## 114. Intelligenter Sammlungs-Vorschlag aus Projekt- und Dateinamen (Fuzzy-Auto-Match)
 
 - [ ] **Status:** Offen (Entscheidung Alex vom 2026-12-10: bewusst aus `#112` ausgegliedert, um Trefferqualität und echten Mehrwert vorab in Ruhe zu prüfen; am 2026-12-10 ergänzt um den konkreten KiKA-*„Sonntagsmärchen“*- / Sendeplatz-Praxisfall)
 
