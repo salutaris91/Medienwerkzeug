@@ -1,15 +1,27 @@
-import { applyTheme } from './js/theme.js?v=144';
-import { cleanSeriesName } from './js/utils.js?v=144';
-import { formatBytes } from './js/format.js?v=144';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=144';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=144';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=144';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=144';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=144';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=144';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=144';
-import { renderNfoEditor, buildMovieNfoOverrides, buildWizardMovieOverrides, normalizeFsk, parseGenres, buildFskLookupUrl, syncFskLookupAnchor } from './js/nfo_editor.js?v=144';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=144';
+import { applyTheme } from './js/theme.js?v=145';
+import { cleanSeriesName } from './js/utils.js?v=145';
+import { formatBytes } from './js/format.js?v=145';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=145';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=145';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=145';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=145';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=145';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=145';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=145';
+import {
+    renderNfoEditor,
+    buildMovieNfoOverrides,
+    buildWizardMovieOverrides,
+    normalizeFsk,
+    parseGenres,
+    buildFskLookupUrl,
+    syncFskLookupAnchor,
+    renderCollectionsPicker,
+    openCollectionsManageDialog,
+    normalizeCollectionsSelection,
+    collectionsListsEqual,
+} from './js/nfo_editor.js?v=145';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=145';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -57,6 +69,143 @@ function hideLoginScreen() {
     const screen = document.getElementById('login-screen');
     if (screen) {
         screen.classList.add('hidden');
+    }
+}
+
+// ==========================================================================
+// ROADMAP #112: Sammlungen (Serien-Ansicht & NFO-Agent, vm-Harness-sicher)
+// ==========================================================================
+let seriesCollectionsPicker = null;
+let seriesOriginalCollections = [];
+let seriesSelectedCollections = [];
+let nfoAgentCollectionsPicker = null;
+let nfoAgentOriginalCollections = [];
+let nfoAgentSelectedCollections = [];
+
+function normalizeCollectionsListSafe(rawList) {
+    if (typeof normalizeCollectionsSelection === "function") {
+        return normalizeCollectionsSelection(rawList);
+    }
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const entry of rawList) {
+        const name = String(typeof entry === "string" ? entry : (entry?.name ?? "")).replace(/[\x00-\x1f\x7f]/g, "").trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const rawId = typeof entry === "object" && entry ? (entry.tmdb_collection_id ?? entry.tmdbcolid ?? null) : null;
+        const tmdbId = rawId !== null && rawId !== undefined && /^\d{1,12}$/.test(String(rawId).trim()) ? String(rawId).trim() : null;
+        out.push({ name, tmdb_collection_id: tmdbId });
+    }
+    return out;
+}
+
+function areCollectionsListsEqualSafe(a, b) {
+    if (typeof collectionsListsEqual === "function") {
+        return collectionsListsEqual(a, b);
+    }
+    const na = normalizeCollectionsListSafe(a);
+    const nb = normalizeCollectionsListSafe(b);
+    if (na.length !== nb.length) return false;
+    return na.every((it, idx) => (
+        it.name.toLowerCase() === nb[idx].name.toLowerCase()
+        && (it.tmdb_collection_id || null) === (nb[idx].tmdb_collection_id || null)
+    ));
+}
+
+function formatCollectionsForOverride(list) {
+    return normalizeCollectionsListSafe(list).map((c) => (
+        c.tmdb_collection_id
+            ? { name: c.name, tmdb_collection_id: c.tmdb_collection_id }
+            : { name: c.name }
+    ));
+}
+
+function ensureSeriesCollectionsPicker() {
+    if (typeof renderCollectionsPicker !== "function") return null;
+    const container = document.getElementById("series-collections-container");
+    if (!container) return null;
+    if (seriesCollectionsPicker && seriesCollectionsPicker.container === container) {
+        return seriesCollectionsPicker;
+    }
+    seriesCollectionsPicker = renderCollectionsPicker(container, {
+        idPrefix: "series",
+        initialCollections: seriesSelectedCollections,
+        showManageButton: true,
+        onManageClick: () => {
+            if (typeof openCollectionsManageDialog === "function") {
+                openCollectionsManageDialog({ document });
+            }
+        },
+        onChange: (nextSelected) => {
+            seriesSelectedCollections = normalizeCollectionsListSafe(nextSelected);
+        },
+    });
+    return seriesCollectionsPicker;
+}
+
+function setSeriesCollectionsState(rawCollections, { asBaseline = true } = {}) {
+    const normalized = normalizeCollectionsListSafe(rawCollections);
+    seriesSelectedCollections = normalized.map((c) => ({ ...c }));
+    if (asBaseline) {
+        seriesOriginalCollections = normalized.map((c) => ({ ...c }));
+    }
+    const picker = ensureSeriesCollectionsPicker();
+    if (picker && typeof picker.setSelected === "function") {
+        picker.setSelected(normalized, { silent: true });
+    }
+    return seriesSelectedCollections;
+}
+
+function ensureNfoAgentCollectionsPicker() {
+    if (typeof renderCollectionsPicker !== "function") return null;
+    const container = document.getElementById("nfo-agent-collections-container");
+    if (!container) return null;
+    if (nfoAgentCollectionsPicker && nfoAgentCollectionsPicker.container === container) {
+        return nfoAgentCollectionsPicker;
+    }
+    nfoAgentCollectionsPicker = renderCollectionsPicker(container, {
+        idPrefix: "nfo-agent",
+        initialCollections: nfoAgentSelectedCollections,
+        showManageButton: true,
+        onManageClick: () => {
+            if (typeof openCollectionsManageDialog === "function") {
+                openCollectionsManageDialog({ document });
+            }
+        },
+        onChange: (nextSelected) => {
+            nfoAgentSelectedCollections = normalizeCollectionsListSafe(nextSelected);
+        },
+    });
+    return nfoAgentCollectionsPicker;
+}
+
+function setNfoAgentCollectionsState(rawCollections, { asBaseline = true } = {}) {
+    const normalized = normalizeCollectionsListSafe(rawCollections);
+    nfoAgentSelectedCollections = normalized.map((c) => ({ ...c }));
+    if (asBaseline) {
+        nfoAgentOriginalCollections = normalized.map((c) => ({ ...c }));
+    }
+    const picker = ensureNfoAgentCollectionsPicker();
+    if (picker && typeof picker.setSelected === "function") {
+        picker.setSelected(normalized, { silent: true });
+    }
+    return nfoAgentSelectedCollections;
+}
+
+function syncNfoAgentCollectionsVisibility() {
+    const host = document.getElementById("nfo-agent-collections-container");
+    if (!host) return;
+    const mediaType = document.getElementById("nfo-agent-media-type")?.value;
+    const mode = typeof nfoAgentEditContext !== "undefined" && nfoAgentEditContext ? nfoAgentEditContext.mode : "full";
+    const show = mediaType === "movie" || mode === "series" || mode === "full";
+    if (host.classList && typeof host.classList.toggle === "function") {
+        host.classList.toggle("hidden", !show);
+    }
+    if (host.style) {
+        host.style.display = show ? "" : "none";
     }
 }
 
@@ -1956,6 +2105,7 @@ function initViews() {
                         document.getElementById("series-nas-destination").value = getCatIdBySub("/Serien", "2");
                         document.getElementById("series-pcloud-destination").value = getCatIdBySub("/Serien", "2");
                         document.getElementById("series-search-query").value = cleanedQuery;
+                        ensureSeriesCollectionsPicker();
                         detectExistingSeries(currentProject);
                         updateSizeEstimation("series");
                         triggerQualityHintUpdates();
@@ -2904,6 +3054,7 @@ function selectProject(projectName, isDir = true) {
 
     selectedMovie = null;
     selectedShow = null;
+    setSeriesCollectionsState([], { asBaseline: true });
     const moviePanel = document.getElementById("selected-movie-panel");
     if (moviePanel) moviePanel.classList.add("hidden");
     const showPanel = document.getElementById("selected-show-panel");
@@ -3169,6 +3320,9 @@ async function scanProject(project) {
             globalThis.activeSeriesGroupName = "";
         }
         window.currentProjectFileNfoStatuses = data.file_nfo_statuses || {};
+        if (Array.isArray(data.metadata_collections)) {
+            setSeriesCollectionsState(data.metadata_collections, { asBaseline: true });
+        }
         const resolveLatestScanType = () => {
             const latestOverride = inboxMediaTypeOverrides.get(project);
             const effectiveIsDoku = latestOverride === "doku"
@@ -3319,7 +3473,8 @@ async function detectExistingSeries(projectName) {
                     title: data.title,
                     year: data.year,
                     plot: data.plot,
-                    mw_data: data.mw_data
+                    mw_data: data.mw_data,
+                    metadata_collections: Array.isArray(data.metadata_collections) ? data.metadata_collections : []
                 });
                 return;
             }
@@ -3360,7 +3515,8 @@ async function triggerSeriesMatchingFromFolder(folderName) {
                     title: data.title,
                     year: data.year,
                     plot: data.plot,
-                    mw_data: data.mw_data
+                    mw_data: data.mw_data,
+                    metadata_collections: Array.isArray(data.metadata_collections) ? data.metadata_collections : []
                 });
                 return;
             }
@@ -3624,6 +3780,10 @@ async function selectShow(show) {
     selectedShow = show;
     window.currentShowHasCustomProfile = false;
     currentShowProfileAutoH265 = null;
+    ensureSeriesCollectionsPicker();
+    if (Array.isArray(show?.metadata_collections)) {
+        setSeriesCollectionsState(show.metadata_collections, { asBaseline: true });
+    }
 
     // Update local profile dropdown selection to match this show if possible
     const localProfileSelect = document.getElementById("series-local-profile-select");
@@ -4837,6 +4997,14 @@ async function executeSeriesWorkflow() {
     if (showTitle) nfoOverrides.show.title = showTitle;
     if (showYear) nfoOverrides.show.year = showYear;
     if (showPlot) nfoOverrides.show.plot = showPlot;
+    const currentSeriesCols = (seriesCollectionsPicker && typeof seriesCollectionsPicker.getSelected === "function")
+        ? normalizeCollectionsListSafe(seriesCollectionsPicker.getSelected())
+        : normalizeCollectionsListSafe(seriesSelectedCollections);
+    const seriesColsChanged = !areCollectionsListsEqualSafe(currentSeriesCols, seriesOriginalCollections);
+    if (currentSeriesCols.length > 0 || (seriesOriginalCollections.length > 0 && seriesColsChanged)) {
+        nfoOverrides.show.collections = formatCollectionsForOverride(currentSeriesCols);
+        nfoOverrides.show.collections_explicit = true;
+    }
 
     if (!isManualSeriesMode) {
         rows.forEach((row, index) => {
@@ -12557,6 +12725,7 @@ function startSeriesGroupWorkflow(groupName, files) {
 
     selectedMovie = null;
     selectedShow = null;
+    setSeriesCollectionsState([], { asBaseline: true });
     const moviePanel = document.getElementById("selected-movie-panel");
     if (moviePanel) moviePanel.classList.add("hidden");
     const showPanel = document.getElementById("selected-show-panel");
@@ -16559,6 +16728,7 @@ window.clearSelectedShow = function() {
     if (seriesNfoTitle) seriesNfoTitle.value = "";
     if (seriesNfoYear) seriesNfoYear.value = "";
     if (seriesNfoPlot) seriesNfoPlot.value = "";
+    setSeriesCollectionsState([], { asBaseline: true });
 
     fetchNasSeasons();
 };
@@ -17056,6 +17226,7 @@ function applyNfoAgentEditMode() {
     if (mediaType !== "tvshow") {
         if (modeBar) modeBar.style.display = "none";
         if (detailsSection) detailsSection.style.display = "block";
+        syncNfoAgentCollectionsVisibility();
         updateNfoAgentCompletenessWarning();
         return;
     }
@@ -17079,6 +17250,7 @@ function applyNfoAgentEditMode() {
     if (mainSection) mainSection.style.display = showMainEditor && nfoAgentHasRenderedMainNfo ? "block" : "none";
     if (detailsSection) detailsSection.style.display = showMainEditor ? "block" : "none";
     if (episodesSection) episodesSection.style.display = showEpisodes ? "block" : "none";
+    syncNfoAgentCollectionsVisibility();
 
     const rows = document.querySelectorAll("#nfo-agent-episodes-list .nfo-episode-row");
     rows.forEach(row => {
@@ -17160,6 +17332,8 @@ function openNfoAgentModal(path, options = {}) {
         nfoAgentMovieEditor.setValues({ title: "", year: "", plot: "", fsk: "", genre: [] });
         nfoAgentMovieEditor.clearFieldSources();
     }
+    setNfoAgentCollectionsState([], { asBaseline: true });
+    syncNfoAgentCollectionsVisibility();
     syncSeriesNfoAgentFskLookupLink();
     nfoAgentFieldSources = {};
     ["title", "year", "plot", "genre", "fsk"].forEach(field => setNfoAgentFieldSource(field, "missing"));
@@ -17269,6 +17443,8 @@ function openNfoAgentModal(path, options = {}) {
                 if (fskSelect) fskSelect.value = data.metadata_fsk || "";
             }
             const initialSource = data.metadata_source === "nfo" ? "existing_nfo" : (data.metadata_source || "missing");
+            setNfoAgentCollectionsState(data.metadata_collections || [], { asBaseline: true });
+            syncNfoAgentCollectionsVisibility();
             setNfoAgentFieldSource("title", data.metadata_name ? initialSource : "missing");
             setNfoAgentFieldSource("year", data.metadata_year ? initialSource : "missing");
             setNfoAgentFieldSource("plot", data.metadata_plot ? initialSource : "missing");
@@ -17377,6 +17553,8 @@ function triggerNfoAgentMediaTypeChange() {
         }
     }
 
+    ensureNfoAgentCollectionsPicker();
+    syncNfoAgentCollectionsVisibility();
     if (nfoAgentScanData) renderNfoAgentFiles(nfoAgentScanData);
     else updateNfoAgentCompletenessWarning();
 }
@@ -18067,7 +18245,28 @@ function submitNfoAgentJob() {
     if (showGenres.length && includeMainField(showGenres, originalGenres)) { showOverrides.genres = showGenres; movieOverrides.genres = showGenres; }
     if (showFsk && includeMainField(showFsk, nfoAgentScanData?.metadata_fsk || "")) { showOverrides.fsk = showFsk; movieOverrides.fsk = showFsk; }
 
-    const includeMainNfo = nfoAgentEditContext.mode === "series" || nfoAgentEditContext.mode === "full";
+    const includeMainNfo = mediaType === "movie" || nfoAgentEditContext.mode === "series" || nfoAgentEditContext.mode === "full";
+    const currentAgentCols = (nfoAgentCollectionsPicker && typeof nfoAgentCollectionsPicker.getSelected === "function")
+        ? normalizeCollectionsListSafe(nfoAgentCollectionsPicker.getSelected())
+        : normalizeCollectionsListSafe(nfoAgentSelectedCollections);
+    const originalAgentCols = nfoAgentOriginalCollections.length > 0
+        ? normalizeCollectionsListSafe(nfoAgentOriginalCollections)
+        : normalizeCollectionsListSafe(nfoAgentScanData?.metadata_collections || []);
+    const agentColsChanged = !areCollectionsListsEqualSafe(currentAgentCols, originalAgentCols);
+    const shouldSendAgentCols = includeMainNfo && (
+        (currentAgentCols.length > 0 && (agentColsChanged || !existingMainNfo))
+        || (originalAgentCols.length > 0 && agentColsChanged)
+    );
+    if (shouldSendAgentCols) {
+        const formattedAgentCols = formatCollectionsForOverride(currentAgentCols);
+        if (mediaType === "movie") {
+            movieOverrides.collections = formattedAgentCols;
+            movieOverrides.collections_explicit = true;
+        } else {
+            showOverrides.collections = formattedAgentCols;
+            showOverrides.collections_explicit = true;
+        }
+    }
     const nfoOverrides = {
         show: includeMainNfo ? showOverrides : {},
         movie: includeMainNfo ? movieOverrides : {},
@@ -18224,6 +18423,7 @@ function closeNfoAgentModal() {
     if (showTitleReset) showTitleReset.value = "";
     const showYearReset = document.getElementById("nfo-agent-show-year");
     if (showYearReset) showYearReset.value = "";
+    setNfoAgentCollectionsState([], { asBaseline: true });
     syncSeriesNfoAgentFskLookupLink();
 
     if (wasFskModalOpenForNfoAgent) {

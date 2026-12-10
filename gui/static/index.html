@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=144">
+    <link rel="stylesheet" href="style.css?v=145">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -756,6 +756,8 @@
                             <option value="">-- Lokales Profil wählen --</option>
                         </select>
                     </div>
+
+                    <div id="series-collections-container" class="mw-collections-section"></div>
 
                     <h3>Neue Serie suchen (TMDB / TVDB)</h3>
                     <div class="form-group inline-style-29" >
@@ -2214,7 +2216,48 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=144"></script>
+<!-- Collections Dialogs (ROADMAP #112) -->
+<dialog id="collections-new-dialog" class="mw-collections-dialog mw-collections-new-dialog" aria-labelledby="collections-new-title">
+    <div class="mw-collections-dialog-header">
+        <h2 id="collections-new-title" class="mw-collections-dialog-title">Neue Sammlung anlegen</h2>
+        <button type="button" id="btn-collections-new-close" class="btn btn-secondary btn-sm mw-collections-close-btn" aria-label="Dialog schließen">&times;</button>
+    </div>
+    <form id="collections-new-form" class="mw-collections-dialog-body" novalidate>
+        <div class="mw-collections-form-field">
+            <label for="collections-new-name" class="mw-collections-form-label">Name</label>
+            <input type="text" id="collections-new-name" class="mw-collections-form-input" maxlength="200" required autocomplete="off" placeholder="z. B. James Bond-Reihe" aria-describedby="collections-new-name-error">
+            <div id="collections-new-name-error" class="mw-collections-field-error hidden" role="alert"></div>
+        </div>
+        <div class="mw-collections-form-field">
+            <label for="collections-new-description" class="mw-collections-form-label">Beschreibung (optional)</label>
+            <textarea id="collections-new-description" class="mw-collections-form-textarea" rows="3" maxlength="2000" placeholder="Optionale Beschreibung der Sammlung…"></textarea>
+            <p id="collections-new-description-hint" class="mw-collections-hint">Sammlungs-Beschreibungen werden lokal im Profil gespeichert und erst mit der Emby-Anbindung (ROADMAP #113) an Emby übertragen.</p>
+        </div>
+        <div id="collections-new-form-error" class="mw-collections-form-error hidden" role="alert"></div>
+        <div class="mw-collections-dialog-footer">
+            <button type="button" id="btn-collections-new-cancel" class="btn btn-secondary">Abbrechen</button>
+            <button type="submit" id="btn-collections-new-submit" class="btn btn-primary">Sammlung anlegen</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="collections-manage-dialog" class="mw-collections-dialog mw-collections-manage-dialog" aria-labelledby="collections-manage-title">
+    <div class="mw-collections-dialog-header">
+        <h2 id="collections-manage-title" class="mw-collections-dialog-title">Sammlungen verwalten</h2>
+        <button type="button" id="btn-collections-manage-close" class="btn btn-secondary btn-sm mw-collections-close-btn" aria-label="Sammlungen-Verwaltung schließen">&times;</button>
+    </div>
+    <div class="mw-collections-manage-toolbar">
+        <input type="search" id="collections-manage-search" class="mw-collections-form-input mw-collections-manage-search" placeholder="Sammlungen filtern…" aria-label="Sammlungen filtern" autocomplete="off">
+        <button type="button" id="btn-collections-manage-new" class="btn btn-primary btn-sm">+ Neue Sammlung</button>
+    </div>
+    <div id="collections-manage-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
+    <div id="collections-manage-list" class="mw-collections-manage-list"></div>
+    <div class="mw-collections-dialog-footer">
+        <button type="button" id="btn-collections-manage-done" class="btn btn-secondary">Schließen</button>
+    </div>
+</dialog>
+
+    <script type="module" src="app.js?v=145"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -2746,6 +2789,7 @@ group_add:
                         </div>
                     </div>
                     <div id="nfo-agent-movie-editor" class="hidden"></div>
+                    <div id="nfo-agent-collections-container" class="nfo-agent-collections-host"></div>
                 </section>
 
                 <!-- Episodes Grid -->
@@ -2808,6 +2852,7 @@ group_add:
                     <div id="mw-wizard-queue-status" class="mw-wizard-queue-status" aria-live="polite"></div>
                     <button type="button" id="mw-wizard-queue-skip-btn" class="btn btn-secondary btn-sm mw-wizard-queue-skip-btn">Film überspringen &rarr;</button>
                 </div>
+                <div id="mw-wizard-queue-collections-info" class="mw-wizard-queue-collections-info hidden" role="status" aria-live="polite"></div>
             </div>
 
             <div id="mw-wizard-stepper" class="mw-wizard-stepper">
@@ -2863,6 +2908,11 @@ group_add:
                     </div>
                     <div id="mw-wizard-duration-check" class="mw-wizard-duration-check hidden" role="status" aria-live="polite"></div>
                     <div id="mw-wizard-nfo-editor-container" class="mw-wizard-editor-host"></div>
+                    <div id="mw-wizard-tmdb-collection-banner" class="mw-wizard-tmdb-collection-banner hidden" role="status" aria-live="polite">
+                        <span id="mw-wizard-tmdb-collection-text" class="mw-wizard-tmdb-collection-text"></span>
+                        <button type="button" id="mw-wizard-tmdb-collection-apply-btn" class="btn btn-secondary btn-xs mw-wizard-tmdb-collection-apply-btn">Übernehmen</button>
+                    </div>
+                    <div id="mw-wizard-collections-container" class="mw-wizard-collections-host"></div>
                 </section>
 
                 <section id="mw-wizard-step-3" class="mw-wizard-panel hidden" data-step-panel="3">

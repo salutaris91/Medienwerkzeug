@@ -334,16 +334,19 @@ test('E2-AK2 & E2-AK4 & E2-AK5: 1:1 DOM parity (index.html <-> buildWizardDom), 
     const wizJs = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/js/film_wizard.js'), 'utf8');
     const roadmapMd = fs.readFileSync(path.join(REPO_ROOT, 'ROADMAP.md'), 'utf8');
 
-    // Sync ?v=144 across index.html, 12 app.js imports, and 3 film_wizard.js imports; utilities.css?v=1 intact
-    assert.match(indexHtml, /href="style\.css\?v=144"/);
-    assert.match(indexHtml, /src="app\.js\?v=144"/);
+    // Sync ?v>=144 across index.html, 12 app.js imports, and 3 film_wizard.js imports; utilities.css?v=1 intact
+    const styleVer = indexHtml.match(/href="style\.css\?v=(\d+)"/);
+    const appVer = indexHtml.match(/src="app\.js\?v=(\d+)"/);
+    assert.ok(styleVer && Number(styleVer[1]) >= 144);
+    assert.ok(appVer && Number(appVer[1]) >= 144);
+    assert.equal(styleVer[1], appVer[1]);
     assert.match(indexHtml, /href="utilities\.css\?v=1"/);
     const appImports = [...appJs.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
     assert.equal(appImports.length, 12);
-    assert.ok(appImports.every((v) => v === '144'));
+    assert.ok(appImports.every((v) => v === appVer[1] && Number(v) >= 144));
     const wizImports = [...wizJs.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
     assert.equal(wizImports.length, 3);
-    assert.ok(wizImports.every((v) => v === '144'));
+    assert.ok(wizImports.every((v) => v === appVer[1] && Number(v) >= 144));
 
     // Static DOM from index.html vs dynamic buildWizardDom()
     const modalStart = indexHtml.indexOf('<div id="modal-film-wizard"');
