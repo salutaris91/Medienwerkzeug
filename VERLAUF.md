@@ -2,6 +2,10 @@
 
 Hier befindet sich die kumulative Historie des projektfortschritts, ausgelagert aus `STAND.md`.
 
+## 2026-12-10 — Ergänzung `ROADMAP #114`: Sendeplatz-Präfix-Abtrennung (*Sonntagsmärchen*) & KiKA-Titelbereinigung (PR #198)
+
+- **Recherche & Roadmap-Präzisierung (`d6ee59c`, `8182356`, `788e618`, `e6d04c9`, Squash-Merge `41cd90f`):** Huckepack-Übertrag `#197` in `VERLAUF.md` (`824` Bytes, SHA-256 verifiziert). `ROADMAP #114` um den Praxisfall für Sendeplatz-Dachmarken ohne eigene Serien-DB-Einträge (KiKA *„Sonntagsmärchen"*, ARD *„Sechs auf einen Streich"*, ZDF *„Märchenperlen"*) als Einzel-Spielfilme + Emby-Sammlung ergänzt: dokumentiert den aktuellen `parts[0]`-Schnitt bei ` - ` in `/api/scan-project` (`gui/api/project_api.py:477-479`) sowie `_scan_inbox_suggestions` (`project_api.py:1954-2004`) und `initialQuery` (`gui/static/js/film_wizard.js`) zur gekoppelten Werk-Titelsuche + 1-Klick-Sammlungs-Empfehlung sowie die KiKA-`og:title`-Bereinigung (`Jetzt\s+streamen!?` in `_MEDIATHEK_TRAILING_SUFFIX_RE`, `gui/mw_metadata.py:3645-3653, 3828-3832`). Unabhängiger End-`HEAD`-Review (`VERDICT: APPROVE`, `0` Einwände) und Main-CI (`48649386540`, `48649386765`) grün.
+
 ## 2026-12-10 — Registrierung `ROADMAP #116`: Alltagssprache, Auto-Pfad-Erkennung & klare Richtungs-UX für Emby-Sammlungen und Einstellungsseite (PR #197)
 
 - **Live-Abnahme `#113` & UX-Roadmap-Aufnahme (`8bb24a8`, `77726aa`, Squash-Merge `50044d5`):** Huckepack-Übertrag `#196` in `VERLAUF.md` (`1287` Bytes, SHA-256 verifiziert). Nach erfolgreicher Live-Verbindung und Bestands-Import gegen Emby (`AlexNas91` `4.9.5.0`, `/media` ↔ `/kino/media`) auf `nas-ts` wurden Alex' UX- und Klartext-Rückmeldungen als offener Punkt `ROADMAP #116` dokumentiert (Richtungs-Sprache im Sammlungs-Dialog „An Emby senden" vs. „Aus Emby holen", automatische Stamm-Pfad-Erkennung aus `VirtualFolders`, Ausblendung der HTTPS-Zertifikatsoption bei `http://` sowie Entwirrung der Seite „Speicher & Sync" ohne Mac-/Docker-Altlasten).
