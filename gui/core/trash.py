@@ -50,6 +50,59 @@ def _get_mount_point(path: str) -> str:
         mount_point = parent
     return mount_point
 
+def _is_subpath(child_real: str, parent_real: str) -> bool:
+    try:
+        return os.path.commonpath([child_real, parent_real]) == parent_real
+    except ValueError:
+        return False
+
+
+def _is_protected_nas_metadata_path(real_path: str, settings: dict) -> bool:
+    """Return True if real_path is a protected series NFO inside the NAS archive (excluding nested inbox/outbox working dirs)."""
+    if os.path.basename(real_path).lower() not in ("tvshow.nfo", "season.nfo"):
+        return False
+
+    if not isinstance(settings, dict):
+        return False
+
+    nas_roots = []
+    raw_nas = settings.get("nas_root")
+    if isinstance(raw_nas, str) and raw_nas.strip():
+        nas_roots.append(os.path.realpath(os.path.expanduser(raw_nas.strip())))
+    for target in (settings.get("storage_targets") or []):
+        if isinstance(target, dict) and target.get("type") == "nas":
+            target_root = target.get("root_path") or target.get("path")
+            if isinstance(target_root, str) and target_root.strip():
+                target_real = os.path.realpath(os.path.expanduser(target_root.strip()))
+                if target_real not in nas_roots:
+                    nas_roots.append(target_real)
+
+    if not nas_roots:
+        return False
+
+    working_roots = []
+    for key in ("inbox_dir", "outbox_dir"):
+        raw_work = settings.get(key)
+        if isinstance(raw_work, str) and raw_work.strip():
+            work_real = os.path.realpath(os.path.expanduser(raw_work.strip()))
+            if work_real not in working_roots:
+                working_roots.append(work_real)
+
+    for nas_real in nas_roots:
+        if not _is_subpath(real_path, nas_real):
+            continue
+        is_in_nested_working_dir = any(
+            work_real != nas_real
+            and _is_subpath(work_real, nas_real)
+            and _is_subpath(real_path, work_real)
+            for work_real in working_roots
+        )
+        if not is_in_nested_working_dir:
+            return True
+
+    return False
+
+
 def send_to_trash(filepath: str, force: bool = False) -> bool:
     if not os.path.exists(filepath) and not os.path.islink(filepath):
         return True # Already gone
@@ -57,24 +110,15 @@ def send_to_trash(filepath: str, force: bool = False) -> bool:
     real_path = os.path.realpath(filepath)
     
     # 1. Guard check for NAS metadata files if not forced
-    if not force:
+    if not force and os.path.basename(real_path).lower() in ("tvshow.nfo", "season.nfo"):
         from gui.core.utils import load_settings
         settings = load_settings()
-        nas = settings.get("nas_root")
-        if nas:
-            nas_real = os.path.realpath(nas)
-            is_under_nas = False
-            try:
-                is_under_nas = (os.path.commonpath([real_path, nas_real]) == nas_real)
-            except ValueError:
-                pass
-            
-            if is_under_nas and os.path.basename(real_path).lower() in ("tvshow.nfo", "season.nfo"):
-                import traceback
-                from gui.core.helpers import log_message
-                tb_str = "".join(traceback.format_stack()[:-1])
-                log_message(f"🚨 BLOCKIERTE LÖSCHUNG auf NAS: {filepath} (force=False)\nStacktrace:\n{tb_str}")
-                raise TrashError(f"Löschen von Metadaten-Datei '{os.path.basename(real_path)}' auf dem NAS wurde blockiert, da force=False.")
+        if _is_protected_nas_metadata_path(real_path, settings):
+            import traceback
+            from gui.core.helpers import log_message
+            tb_str = "".join(traceback.format_stack()[:-1])
+            log_message(f"🚨 BLOCKIERTE LÖSCHUNG auf NAS: {filepath} (force=False)\nStacktrace:\n{tb_str}")
+            raise TrashError(f"Löschen von Metadaten-Datei '{os.path.basename(real_path)}' auf dem NAS wurde blockiert, da force=False.")
     
     # Prevent deleting the quarantine directory itself
     if ".medienwerkzeug-trash" in real_path.split(os.sep):
