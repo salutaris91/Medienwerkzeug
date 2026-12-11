@@ -318,7 +318,8 @@ def test_trash_guard_allows_nested_working_dirs_and_blocks_nas_archive(tmp_path,
     }
     apply_settings(base_settings)
 
-    with patch("gui.core.trash.os.stat", side_effect=stat_side_effect):
+    with patch("gui.core.trash.os.stat", side_effect=stat_side_effect), \
+         patch("gui.core.cleanup.prune_sync_ledger_paths"):
         # AK1: End-to-end cleanup moves nested Inbox/Outbox tvshow.nfo & season.nfo to quarantine
         payload, status_code = execute_paths_clean_request(
             settings=base_settings,

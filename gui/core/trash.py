@@ -70,7 +70,13 @@ def _is_protected_nas_metadata_path(real_path: str, settings: dict) -> bool:
     if isinstance(raw_nas, str) and raw_nas.strip():
         nas_roots.append(os.path.realpath(os.path.expanduser(raw_nas.strip())))
     for target in (settings.get("storage_targets") or []):
-        if isinstance(target, dict) and target.get("type") == "nas":
+        if not isinstance(target, dict):
+            continue
+        is_nas_target = (
+            str(target.get("type") or "").strip().lower() == "nas"
+            or str(target.get("id") or "").strip().lower() == "nas"
+        )
+        if is_nas_target:
             target_root = target.get("root_path") or target.get("path")
             if isinstance(target_root, str) and target_root.strip():
                 target_real = os.path.realpath(os.path.expanduser(target_root.strip()))
