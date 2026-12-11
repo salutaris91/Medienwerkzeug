@@ -269,6 +269,102 @@ def test_trash_guard_and_quarantine(tmp_path):
             os.environ.pop("MW_RUNTIME", None)
 
 
+def test_trash_guard_allows_nested_working_dirs_and_blocks_nas_archive(tmp_path, monkeypatch):
+    """Es prüft, dass tvshow.nfo/season.nfo in verschachtelten Inbox/Outbox-Arbeitsordnern unter nas_root bereinigt werden dürfen, während das echte NAS-Archiv (inkl. Symlinks & Fehlkonfigurationen) blockiert bleibt."""
+    import gui.core.persistence as persistence
+    import gui.core.utils as utils
+    from unittest.mock import patch
+    from gui.core.cleanup import execute_paths_clean_request
+    from gui.core.trash import TrashError, send_to_trash
+
+    media_root = tmp_path / "media"
+    inbox_dir = media_root / "Input"
+    outbox_dir = media_root / "Output"
+    archive_show = media_root / "Dokus" / "Doku-Serien" / "Alpha Centauri"
+    outbox_show = outbox_dir / "Dokus" / "Doku-Serien" / "Alpha Centauri"
+    inbox_show = inbox_dir / "Alpha Centauri"
+
+    for folder in (archive_show, outbox_show / "Staffel 1", inbox_show, outbox_dir / "SymlinkShow"):
+        folder.mkdir(parents=True)
+
+    archive_nfo = archive_show / "tvshow.nfo"
+    archive_nfo.write_text("<tvshow><title>Archive</title></tvshow>", encoding="utf-8")
+    outbox_tv_nfo = outbox_show / "tvshow.nfo"
+    outbox_tv_nfo.write_text("<tvshow><title>Outbox</title></tvshow>", encoding="utf-8")
+    outbox_season_nfo = outbox_show / "Staffel 1" / "season.nfo"
+    outbox_season_nfo.write_text("<season><seasonnumber>1</seasonnumber></season>", encoding="utf-8")
+    inbox_tv_nfo = inbox_show / "tvshow.nfo"
+    inbox_tv_nfo.write_text("<tvshow><title>Inbox</title></tvshow>", encoding="utf-8")
+    symlink_to_archive = outbox_dir / "SymlinkShow" / "tvshow.nfo"
+    symlink_to_archive.symlink_to(archive_nfo)
+
+    monkeypatch.setenv("MW_RUNTIME", "docker")
+    orig_os_stat = os.stat
+    media_real = os.path.realpath(str(media_root))
+
+    def stat_side_effect(path, *args, **kwargs):
+        res = orig_os_stat(path, *args, **kwargs)
+        dev = 123 if os.path.realpath(str(path)).startswith(media_real) else 456
+        return os.stat_result((res.st_mode, res.st_ino, dev, res.st_nlink, res.st_uid, res.st_gid, res.st_size, res.st_atime, res.st_mtime, res.st_ctime))
+
+    def apply_settings(cfg):
+        monkeypatch.setattr(utils, "_MOCK_SETTINGS", cfg)
+        monkeypatch.setattr(persistence, "_MOCK_SETTINGS", cfg)
+
+    base_settings = {
+        "nas_root": str(media_root),
+        "inbox_dir": str(inbox_dir),
+        "outbox_dir": str(outbox_dir),
+    }
+    apply_settings(base_settings)
+
+    with patch("gui.core.trash.os.stat", side_effect=stat_side_effect), \
+         patch("gui.core.cleanup.prune_sync_ledger_paths"):
+        # AK1: End-to-end cleanup moves nested Inbox/Outbox tvshow.nfo & season.nfo to quarantine
+        payload, status_code = execute_paths_clean_request(
+            settings=base_settings,
+            inbox_files=["Alpha Centauri/tvshow.nfo"],
+            output_files=[
+                "Dokus/Doku-Serien/Alpha Centauri/tvshow.nfo",
+                "Dokus/Doku-Serien/Alpha Centauri/Staffel 1/season.nfo",
+            ],
+            require_synced=False,
+            exists_fn=os.path.exists,
+            abspath_fn=os.path.abspath,
+            is_path_allowed_fn=lambda _p: True,
+            send_to_trash_fn=send_to_trash,
+        )
+        assert status_code == 200, payload
+        assert not outbox_tv_nfo.exists()
+        assert not outbox_season_nfo.exists()
+        assert not inbox_tv_nfo.exists()
+        assert archive_nfo.exists()
+
+        # AK2: Real NAS archive metadata (direct or via symlink from Outbox, or via storage_targets) stays blocked
+        with pytest.raises(TrashError, match="Löschen von Metadaten-Datei.*blockiert"):
+            send_to_trash(str(archive_nfo), force=False)
+        with pytest.raises(TrashError, match="Löschen von Metadaten-Datei.*blockiert"):
+            send_to_trash(str(symlink_to_archive), force=False)
+
+        apply_settings({
+            "nas_root": "",
+            "storage_targets": [{"id": "nas", "type": "nas", "root_path": str(media_root)}],
+            "outbox_dir": str(outbox_dir),
+        })
+        with pytest.raises(TrashError, match="Löschen von Metadaten-Datei.*blockiert"):
+            send_to_trash(str(archive_nfo), force=False)
+
+        # AK3: Fail-closed when outbox_dir == nas_root or nas_root is nested inside outbox_dir
+        for misconfig in (
+            {"nas_root": str(media_root), "outbox_dir": str(media_root)},
+            {"nas_root": str(media_root / "Dokus"), "outbox_dir": str(media_root)},
+        ):
+            apply_settings(misconfig)
+            with pytest.raises(TrashError, match="Löschen von Metadaten-Datei.*blockiert"):
+                send_to_trash(str(archive_nfo), force=False)
+        assert archive_nfo.exists()
+
+
 def test_nfo_helper_read_metadata_and_mw_data(tmp_path):
     from gui.core.nfo_helper import read_nfo_metadata, update_nfo_mw_data
     nfo_file = tmp_path / "tvshow.nfo"
