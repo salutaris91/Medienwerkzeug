@@ -2782,7 +2782,7 @@ Mittel (2 Gate-A2-Etappen: `E1` Backend & NFO-Mutation, `E2` Frontend über 4 Ei
 4. **Profilbewusster Medienserver-Abgleich (`emby` / `jellyfin` / `plex`, analog `artwork_validators.py`):**
    - **Emby & Jellyfin:** Teilen sich die `/Collections`-REST-Grundstruktur (`POST /Collections`, `POST|DELETE /Collections/{Id}/Items`, Bild-Upload); Jellyfin zeigt bei `tvshow.nfo` jedoch eine engere NFO-`<set>`-Grenze für Serien-Sammlungen als Emby, sodass ein späterer Jellyfin-Adapter denselben `MediaServerConnector`-Vertrag mit profilspezifischen Serien-Fähigkeiten nutzen kann.
    - **Plex:** Seit Plex `1.43.1+` liest der *Plex NFO Agent* auch `<set>` inkl. `<overview>` direkt aus lokalen NFOs; für Live-Synchronisation & Artwork bliebe ein separater, bibliotheksgebundener `PlexConnector` via `X-Plex-Token` (Sammlungen pro Bibliothek statt global) als eigenständige Connector-Implementierung unter `MediaServerConnector`.
-   - **Folgepunkte (bewusst ausgegliedert):** `#110`-Artwork-Andockung (`data/collections/artwork/`, inkl. offenem `[ ]` Herkunfts-Sidecar `<id>.meta.json` für Lizenz-/Modell-Nachweis vor `#110`), Jellyfin-Adapter, optionaler Backup-Export (ZIP) sowie offene `[ ]` Rückkanal-/Review-Nachzüge aus `docs/sessions/2026-12-10-sammlungen-113-briefing/rueckkanal.md` (`W2` DNS-Prüfung bei `POST /api/settings` nur bei geänderter `emby_url`/mit Timeout, damit Theme-/Settings-Auto-Save auch bei schlafendem NAS/MagicDNS nicht blockiert; `W3` Import-Apply ohne zweiten Preview-Scan; `W5` Pending-Mengenzähler im UI; `K1` Pending-Bereinigung + Hinweis bei `delete_emby` mit deaktiviertem Emby; `K2` ungenutzten Helfer `is_artwork_bytes_superseded` bereinigen; `fileIn.value = ""` Reset bei abgelehntem Bild-Upload; optionaler „In Emby öffnen“-Link).
+   - **Folgepunkte (bewusst ausgegliedert):** `#110`-Artwork-Andockung (`data/collections/artwork/`, inkl. offenem `[ ]` Herkunfts-Sidecar `<id>.meta.json` für Lizenz-/Modell-Nachweis vor `#110`), Jellyfin-Adapter, optionaler Backup-Export (ZIP), `LockData`- & Artwork-Reihenfolgeschutz für freie Themen-Sammlungen (`ROADMAP #117`) sowie offene `[ ]` Rückkanal-/Review-Nachzüge aus `docs/sessions/2026-12-10-sammlungen-113-briefing/rueckkanal.md` (`W2` DNS-Prüfung bei `POST /api/settings` nur bei geänderter `emby_url`/mit Timeout, damit Theme-/Settings-Auto-Save auch bei schlafendem NAS/MagicDNS nicht blockiert; `W3` Import-Apply ohne zweiten Preview-Scan; `W5` Pending-Mengenzähler im UI; `K1` Pending-Bereinigung + Hinweis bei `delete_emby` mit deaktiviertem Emby; `K2` ungenutzten Helfer `is_artwork_bytes_superseded` bereinigen; `fileIn.value = ""` Reset bei abgelehntem Bild-Upload; optionaler „In Emby öffnen“-Link).
 
 ### Aufwand (grob)
 Mittel (Connector + Sicherheitsleitplanken + `emby_pending.json` + Artwork-Upload & Live-NAS-Abnahme).
@@ -2863,3 +2863,30 @@ Klein (1 Backend-Datei + `unittest`-Regressionstests).
 
 ### Aufwand (grob)
 Klein bis mittel (überwiegend Frontend-Texte, progressive Ein-/Ausblendung, Auto-Präfix-Matcher auf bereits vorhandenen `VirtualFolders`-Daten + Tests).
+
+---
+
+## 117. Emby-BoxSet-Metadaten-Schutz (`LockData`) für freie Themen-Sammlungen & reihenfolgesicherer Artwork-Ersatz
+
+- [ ] **Status:** Offen (Live-Praxisbefund am 2026-12-17 auf `AlexNas91`, Emby `4.9.5.0`, beim Einspielen von 11 medienneutralen Themen- & Klassiker-Sammlungen inkl. Cover/Backdrop)
+
+**Einordnung / Priorität:** Mittel bis hoch — verhindert, dass Embys Hintergrund-BoxSet-Scraper freie Themen- und Stimmungs-Sammlungen (auch künftige Vorschläge aus `ROADMAP #114`) ungefragt mit zufällig namensähnlichen TMDb-Filmreihen-IDs, fremden `fanart.tv`-Logos, falschen Beschreibungen oder überschriebenen Covern verfälscht; ideal gemeinsam mit den `#113`-Connector-Nachzügen in `ROADMAP #116` umsetzbar.
+
+**Beobachtete Ursachen im Live-Betrieb (`gui/core/emby_connector.py` gegen Emby `4.9.5.0`):**
+1. **Ungefragte TMDb-Filmreihen-Zuordnung auf freien Themen-Sammlungen (`_update_boxset_metadata`, Z. 377–390):**
+   - Legt das Medienwerkzeug ein Emby-BoxSet ohne `tmdb_collection_id` an, sucht Embys BoxSet-Metadaten-Provider im Hintergrund allein anhand des Sammlungsnamens nach gleichnamigen TMDb-Collections (live beobachtet am 2026-12-17: *„Halloween“* → `ProviderIds.Tmdb = "91361"` [Michael-Myers-Horrorreihe] samt fremdem `fanart.tv`-`Logo` & `Thumb`; *„Parodie“* → `ProviderIds.Tmdb = "108693"` [*National Lampoon's Vacation*] samt fremdem `Logo` & `Thumb`; *„Apokalypse“* → `ProviderIds.Tmdb = "783802"`).
+   - Bisher übernimmt `_update_boxset_metadata()` (`gui/core/emby_connector.py` Z. 384–386) bestehende `dto["ProviderIds"]` unverändert, wenn `collection.get("tmdb_collection_id")` leer ist, und setzt weder `LockData` noch `LockedFields`.
+2. **Überschreiben eigener Sammlungsbilder & Backdrop-Slot-Ersatz (`push_artwork` / `delete_artwork`, Z. 403–423, 500–522, 652–665, 1253–1255):**
+   - Werden einem ungesperrten BoxSet nachträglich Mitglieder mit TMDb-Reihenbezug zugewiesen (live beobachtet bei *Terminator*-Titeln auf BoxSet `17339`), kann Emby ein zuvor gesetztes `Primary`-Cover durch ein externes TMDb-URL-Poster ersetzen.
+   - Zudem ersetzt `POST /emby/Items/{emby_id}/Images/Backdrop` ohne vorheriges Abräumen von `Backdrop/0` (`DELETE .../Images/Backdrop/0`) nicht in jedem Fall deterministisch den bestehenden ersten Hintergrund-Slot bzw. lässt fremde Auto-Scraper-Bildtypen (`Logo`, `Thumb`) stehen.
+
+**Ziel & geplante Umsetzung (`gui/core/emby_connector.py`, ggf. kleines Provenienz-Flag in `gui/core/collections.py`):**
+1. **Profilabhängiger `LockData`- & `ProviderIds`-Schutz in `_update_boxset_metadata()` sowie sofort bei BoxSet-Erstanlage (`_ensure_boxset` / `_run_with_404_rebind`, Z. 363–375, 654, 1141, 1253):**
+   - **Freie Themen-Sammlung (`tmdb_collection_id` ist `None`/leer):** Bereits unmittelbar nach `POST /emby/Collections` in `_ensure_boxset()` sowie in `_update_boxset_metadata()` gezielt nur einen unerwünschten `"Tmdb"`-Schlüssel (case-insensitiv) aus `dto["ProviderIds"]` entfernen (andere Provider-IDs erhalten), `dto["LockData"] = True` setzen und `"Name"` sowie `"Overview"` duplikatfrei in `dto["LockedFields"]` ergänzen (bestehende andere `LockedFields` wie `"Genres"`/`"Tags"` strikt erhalten). Fremde auto-gescrapte `Logo`-/`Thumb`-Bilder nur genau dann (`404`-tolerant) abräumen, wenn dabei tatsächlich eine unerwünschte `ProviderIds["Tmdb"]` bereinigt wurde — damit manuell in Emby gepflegte Logos und künftige `#110`-`clearlogo.png`-Uploads unangetastet bleiben.
+   - **Echte TMDb-Filmreihe (`tmdb_collection_id` gesetzt):** `dto["ProviderIds"]["Tmdb"] = str(tmdb_collection_id)` pflegen; wird eine freie Sammlung nachträglich mit einer `tmdb_collection_id` verknüpft, nur vom Medienwerkzeug selbst gesetzte `"Name"`/`"Overview"`-Sperren (über ein leichtgewichtiges Sync-Provenienz-Flag im Profil bzw. nicht-destruktive `LockedFields`-Prüfung; `LockData` nie auf `False` setzen, solange noch andere `LockedFields` aktiv sind) wieder öffnen.
+2. **Deterministischer Bild-Ersatz & Reihenfolge-Invariante:**
+   - In `push_artwork()` vor dem Hochladen eines neuen `backdrop` vorhandene `Backdrop`-Slots anhand von `BackdropImageTags` (bzw. `Primary` beim Ersetzen externer URL-Bilder) `404`-tolerant abräumen, damit das lokale JPEG garantiert allein/führend auf Slot `0` landet.
+   - Reihenfolge-Invariante `assign_items() -> push_artwork()` in `sync_collection()` (Z. 500–514) durch Tests absichern und beim Abarbeiten nachgereichter `assign_item`-Einträge (`_process_pending_entry`, Z. 652–665) zusammen mit dem sofortigen `LockData`-Schutz aus Punkt 1 sicherstellen, dass lokales Sammlungs-Artwork niemals durch nachrückende Mitglieder überschrieben wird.
+
+### Aufwand (grob)
+Klein (`gui/core/emby_connector.py`, optional 1 Feld in `gui/core/collections.py` + `unittest`-Regressionstests in `tests/test_roadmap_113_e1_emby_connector.py`).
