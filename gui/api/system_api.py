@@ -13,25 +13,26 @@ system_api = Blueprint('system_api', __name__)
 NAS_CONNECT_COOLDOWN_SECONDS = 5
 EMBY_RATE_LIMIT_MAX = 5
 EMBY_RATE_LIMIT_WINDOW_SECONDS = 60.0
+SUGGEST_ITEMS_RATE_LIMIT_MAX, KEYWORD_SEARCH_RATE_LIMIT_MAX = 10, 30
 failed_attempts = {}
 failed_attempts_lock = threading.Lock()
 _emby_rate_limit_hits = {}
 _emby_rate_limit_lock = threading.Lock()
+_suggest_items_rate_limit_hits, _suggest_items_rate_limit_lock = {}, threading.Lock()
+_keyword_search_rate_limit_hits, _keyword_search_rate_limit_lock = {}, threading.Lock()
+
+
+def _check_sliding_window_limit(bucket: dict, lock: threading.Lock, max_calls: int, window_s: float = 60.0) -> bool:
+    ip, now = request.remote_addr or "127.0.0.1", time.monotonic()
+    with lock:
+        ts = [t for t in bucket.get(ip, []) if t > now - window_s]
+        if len(ts) >= max_calls:
+            bucket[ip] = ts; return False
+        bucket[ip] = ts + [now]; return True
 
 
 def _check_emby_rate_limit() -> bool:
-    """In-memory sliding-window rate limiter (max 5 calls / 60s per client IP)."""
-    client_ip = request.remote_addr or "127.0.0.1"
-    now = time.monotonic()
-    cutoff = now - EMBY_RATE_LIMIT_WINDOW_SECONDS
-    with _emby_rate_limit_lock:
-        timestamps = [ts for ts in _emby_rate_limit_hits.get(client_ip, []) if ts > cutoff]
-        if len(timestamps) >= EMBY_RATE_LIMIT_MAX:
-            _emby_rate_limit_hits[client_ip] = timestamps
-            return False
-        timestamps.append(now)
-        _emby_rate_limit_hits[client_ip] = timestamps
-        return True
+    return _check_sliding_window_limit(_emby_rate_limit_hits, _emby_rate_limit_lock, EMBY_RATE_LIMIT_MAX, EMBY_RATE_LIMIT_WINDOW_SECONDS)
 
 # Global variables imported from processor
 from gui.workers.processor import SYSTEM_STATUS
@@ -1228,6 +1229,70 @@ def handle_api_collections():
         return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
 
 
+def _col_err(msg: str, code: int):
+    return jsonify({"status": "error", "error": msg, "message": msg}), code
+
+
+@system_api.route('/collections/match', methods=['POST'])
+def handle_api_collections_match():
+    from gui.core.collection_matcher import evaluate_collection_matches
+    p = request.get_json(silent=True)
+    if not isinstance(p, dict) or (p.get("keywords") is not None and not isinstance(p.get("keywords"), list)) or (p.get("genres") is not None and not isinstance(p.get("genres"), list)):
+        return _col_err("Ungültiger JSON-Body für Sammlungs-Matching.", 400)
+    try:
+        return jsonify({"status": "success", **evaluate_collection_matches(
+            **{k: str(p.get(k) or "") for k in ("title", "plot", "media_type", "title_en", "plot_en", "showcase_prefix")},
+            keywords=p.get("keywords") or [], genres=p.get("genres") or [], filename=str(p.get("filename") or p.get("project_name") or ""),
+        )}), 200
+    except Exception as exc:
+        log_message(f"⚠️ [Sammlungen] Matching fehlgeschlagen: {exc}")
+        return _col_err(str(exc), 500)
+
+
+@system_api.route('/collections/suggest-rules', methods=['POST'])
+def handle_api_collections_suggest_rules():
+    from gui.core.collection_matcher import sanitize_secret_text, suggest_rules_for_collection
+    from gui.core.collections import CollectionNotFoundError, CollectionValidationError
+    p = request.get_json(silent=True)
+    if not isinstance(p, dict) or not isinstance(inc := p.get("include_items", False), bool):
+        return _col_err("Ungültiger JSON-Body oder 'include_items' (Boolean erwartet).", 400)
+    if inc and not _check_sliding_window_limit(_suggest_items_rate_limit_hits, _suggest_items_rate_limit_lock, SUGGEST_ITEMS_RATE_LIMIT_MAX):
+        return _col_err("Zu viele Titel-Analysen (max. 10 pro Minute).", 429)
+    rn, cid = p.get("name", ""), p.get("collection_id")
+    if (rn is not None and not isinstance(rn, str)) or (cid is not None and not isinstance(cid, str)):
+        return _col_err("Ungültige Feldtypen für 'name' oder 'collection_id'.", 400)
+    try:
+        return jsonify({"status": "success", **suggest_rules_for_collection(name=rn or "", collection_id=(cid.strip() or None if cid else None), include_items=inc)}), 200
+    except (CollectionValidationError, CollectionNotFoundError) as exc:
+        return _col_err(str(exc), 400 if isinstance(exc, CollectionValidationError) else 404)
+    except Exception as exc:
+        safe = sanitize_secret_text(str(exc)); log_message(f"⚠️ [Sammlungen] Regel-Vorschlag fehlgeschlagen: {safe}")
+        return _col_err(safe, 500)
+
+
+@system_api.route('/collections/keywords/search', methods=['GET'])
+def handle_api_collections_keywords_search():
+    from gui.core.collection_matcher import get_de_hint_for_tag, sanitize_secret_text
+    from gui.core.collections import _NAME_CONTROL_RE
+    if not _check_sliding_window_limit(_keyword_search_rate_limit_hits, _keyword_search_rate_limit_lock, KEYWORD_SEARCH_RATE_LIMIT_MAX):
+        return _col_err("Zu viele Schlagwort-Suchen (max. 30 pro Minute).", 429)
+    rq = request.args.get("q", "")
+    if _NAME_CONTROL_RE.search(rq) or len(cq := rq.strip()) > 80:
+        return _col_err("Ungültiger Suchbegriff (keine Steuerzeichen, max. 80 Zeichen).", 400)
+    if not cq:
+        return jsonify({"status": "success", "query": "", "keywords": [], "results": []}), 200
+    try:
+        limit = max(1, min(int(request.args.get("limit", "15")), 30))
+    except (ValueError, TypeError):
+        limit = 15
+    try:
+        tags = mw_metadata.search_tmdb_keywords(cq, limit=limit)
+        return jsonify({"status": "success", "query": cq, "keywords": tags, "results": [{"tag": t, "de_hint": get_de_hint_for_tag(t)} for t in tags]}), 200
+    except Exception as exc:
+        safe = sanitize_secret_text(str(exc)); log_message(f"⚠️ [Sammlungen] Keyword-Suche fehlgeschlagen: {safe}")
+        return _col_err(safe, 500)
+
+
 @system_api.route('/collections/<path:collection_id>', methods=['GET', 'PUT', 'POST', 'DELETE'])
 def handle_api_collection_item(collection_id):
     from gui.core.collections import (
@@ -1262,6 +1327,8 @@ def handle_api_collection_item(collection_id):
             clean_id = validate_collection_id(collection_id)
             with get_profile_operation_lock(clean_id):
                 result = update_collection(clean_id, raw_payload)
+                if not result.get("emby_meta_changed"):
+                    return jsonify({"status": "success", **result}), 200
                 try:
                     from gui.core.emby_connector import sync_profile_update_best_effort
                     sync_profile_update_best_effort(result["collection"])

@@ -22,15 +22,11 @@ def _is_cross_site_browser_request() -> bool:
 
 
 def _is_origin_protected_collection_mutation() -> bool:
-    """Protect mutating Emby/collection/artwork routes against cross-site browser calls (FP2-F1-A)."""
+    """Protect all mutating /api/collections* routes against cross-site browser calls."""
     if request.method not in ("POST", "PUT", "DELETE"):
         return False
     path = request.path or ""
-    return (
-        path.startswith("/api/collections/emby/")
-        or (path.startswith("/api/collections/") and "/artwork/" in path)
-        or (request.method == "DELETE" and path.startswith("/api/collections/"))
-    )
+    return path == "/api/collections" or path.startswith("/api/collections/")
 
 
 def auth_before_request():

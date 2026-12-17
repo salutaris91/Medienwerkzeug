@@ -7,6 +7,7 @@ import os
 import re
 import threading
 from typing import Protocol, runtime_checkable
+import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -34,6 +35,8 @@ ARTWORK_ID_RE = re.compile(
 _NAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DESC_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _HINT_SECRET_RE = re.compile(r"(?i)(?:api_key\s*=|x-emby-token|[?&]token\s*=)")
+_RULE_HYPHEN_RE = re.compile(r"[\u2010-\u2015\u2212]")
+_RULE_WS_RE = re.compile(r"\s+")
 
 VALID_SYNC_STATES = {"local", "pending", "synced", "conflict"}
 VALID_MEDIA_TYPES = {"movie", "doku", "tvshow"}
@@ -41,6 +44,10 @@ VALID_MEDIA_TYPES = {"movie", "doku", "tvshow"}
 MAX_NAME_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 2000
 MAX_CONNECTOR_HINT_LENGTH = 240
+MAX_MATCH_TAGS, MAX_MATCH_TAG_LENGTH = 60, 80
+MAX_MATCH_TERMS, MAX_MATCH_TERM_LENGTH = 60, 80
+MAX_EXCLUDE_GENRES, MAX_EXCLUDE_GENRE_LENGTH = 20, 60
+_RULE_PAYLOAD_KEYS = ("match_tags", "match_terms", "media_types", "exclude_genres", "add_match_tag", "add_match_term")
 
 _UNSET = object()
 
@@ -246,6 +253,57 @@ def validate_profile_artwork_id(raw_value, *, expected_type: str | None = None) 
     return raw_value
 
 
+_RULE_SPEC = (("match_tags", MAX_MATCH_TAGS, MAX_MATCH_TAG_LENGTH), ("match_terms", MAX_MATCH_TERMS, MAX_MATCH_TERM_LENGTH), ("exclude_genres", MAX_EXCLUDE_GENRES, MAX_EXCLUDE_GENRE_LENGTH))
+
+
+def _validate_rule_token(raw_value, *, field_name: str, max_length: int) -> str:
+    if not isinstance(raw_value, str) or _NAME_CONTROL_RE.search(raw_value):
+        raise CollectionValidationError(f"Ungültiger Wert in {field_name}.")
+    cleaned = _RULE_WS_RE.sub(" ", _RULE_HYPHEN_RE.sub("-", unicodedata.normalize("NFKC", raw_value))).strip()
+    if len(cleaned) > max_length:
+        raise CollectionValidationError(f"Eintrag in {field_name} darf maximal {max_length} Zeichen lang sein.")
+    return cleaned
+
+
+def _validate_rule_list(raw_value, *, field_name: str, max_items: int, max_length: int) -> list[str]:
+    if not isinstance(raw_value, list) or len(raw_value) > max_items:
+        raise CollectionValidationError(f"{field_name} muss eine Liste mit max. {max_items} Einträgen sein.")
+    out, seen = [], set()
+    for entry in raw_value:
+        if (cleaned := _validate_rule_token(entry, field_name=field_name, max_length=max_length)) and cleaned.casefold() not in seen:
+            seen.add(cleaned.casefold()); out.append(cleaned)
+    return out
+
+
+def _validate_media_types(raw_value) -> list[str]:
+    if not isinstance(raw_value, list):
+        raise CollectionValidationError("media_types muss eine Liste sein.")
+    out, seen = [], set()
+    for entry in raw_value:
+        if not isinstance(entry, str) or _NAME_CONTROL_RE.search(entry) or (cleaned := entry.strip().lower()) not in VALID_MEDIA_TYPES:
+            raise CollectionValidationError("Ungültiger Medientyp in media_types (erlaubt: movie, doku, tvshow).")
+        if cleaned not in seen:
+            seen.add(cleaned); out.append(cleaned)
+    return out
+
+
+def _extract_rule_fields(payload: dict, base: dict | None = None) -> dict:
+    b = base or {}
+    res = {fn: (_validate_rule_list(payload[fn], field_name=fn, max_items=mn, max_length=ml) if fn in payload else list(b.get(fn) or [])) for fn, mn, ml in _RULE_SPEC}
+    res["media_types"] = _validate_media_types(payload["media_types"]) if "media_types" in payload else list(b.get("media_types") or [])
+    for k, fn, mn, ml in (("add_match_tag", "match_tags", MAX_MATCH_TAGS, MAX_MATCH_TAG_LENGTH), ("add_match_term", "match_terms", MAX_MATCH_TERMS, MAX_MATCH_TERM_LENGTH)):
+        if k in payload:
+            if not (tok := _validate_rule_token(payload[k], field_name=fn, max_length=ml)):
+                raise CollectionValidationError(f"{fn} darf nicht leer sein.")
+            if all(it.casefold() != tok.casefold() for it in res[fn]):
+                if len(res[fn]) >= mn: raise CollectionValidationError(f"{fn} darf maximal {mn} Einträge enthalten.")
+                res[fn].append(tok)
+    if "rules_configured" in payload and not isinstance(payload["rules_configured"], bool):
+        raise CollectionValidationError("rules_configured muss ein Boolean sein.")
+    res["rules_configured"] = True if any(k in payload for k in _RULE_PAYLOAD_KEYS) else (payload["rules_configured"] if "rules_configured" in payload else bool(b.get("rules_configured", False)))
+    return res
+
+
 def _normalize_items(raw_items) -> list[dict]:
     """Normalize and deduplicate canonical reverse-index entries by ``realpath(nfo_path)``."""
     if not isinstance(raw_items, list):
@@ -313,6 +371,12 @@ def _normalize_stored_profile(raw: dict, fallback_id: str) -> dict | None:
     except CollectionValidationError:
         backdrop_art_id = None
 
+    def _safe_rule(fn, default):
+        try:
+            return fn()
+        except CollectionValidationError:
+            return default
+
     return {
         "id": profile_id,
         "name": name,
@@ -325,6 +389,9 @@ def _normalize_stored_profile(raw: dict, fallback_id: str) -> dict | None:
         "connector_hint": raw_hint,
         "cover_artwork_id": cover_art_id,
         "backdrop_artwork_id": backdrop_art_id,
+        **{fn: _safe_rule(lambda f=fn, n=mn, l=ml: _validate_rule_list(raw.get(f), field_name=f, max_items=n, max_length=l), []) for fn, mn, ml in _RULE_SPEC},
+        "media_types": _safe_rule(lambda: _validate_media_types(raw.get("media_types")), []),
+        "rules_configured": raw["rules_configured"] if isinstance(raw.get("rules_configured"), bool) else False,
         "items": _normalize_items(raw.get("items")),
     }
 
@@ -432,6 +499,7 @@ def create_collection(payload: dict) -> tuple[dict, bool]:
     name = _validate_name(payload.get("name"))
     description = _validate_description(payload.get("description", ""))
     tmdb_col_id = _validate_tmdb_collection_id(payload.get("tmdb_collection_id"))
+    rule_fields = _extract_rule_fields(payload)
     if_exists = str(payload.get("if_exists") or "").strip().lower()
 
     with _collections_lock:
@@ -475,6 +543,7 @@ def create_collection(payload: dict) -> tuple[dict, bool]:
             "connector_hint": "",
             "cover_artwork_id": None,
             "backdrop_artwork_id": None,
+            **rule_fields,
             "items": [],
         }
         if not _save_profile_unlocked(new_profile):
@@ -509,6 +578,7 @@ def update_collection(collection_id: str, payload: dict) -> dict:
             if "tmdb_collection_id" in payload
             else profile["tmdb_collection_id"]
         )
+        new_rule_fields = _extract_rule_fields(payload, base=profile)
 
         new_name_folded = new_name.casefold()
         for other in _load_all_unlocked():
@@ -528,6 +598,7 @@ def update_collection(collection_id: str, payload: dict) -> dict:
         profile["name"] = new_name
         profile["description"] = new_description
         profile["tmdb_collection_id"] = new_tmdb_col_id
+        profile.update(new_rule_fields)
         profile["updated_at"] = _utc_now_iso()
         if meta_changed and profile.get("emby_id") and profile.get("sync_state") in ("local", "synced"):
             profile["sync_state"] = "pending"
@@ -599,6 +670,7 @@ def update_collection(collection_id: str, payload: dict) -> dict:
             "collection": profile,
             "patched_nfo_count": patched_nfo_count,
             "unpatched_paths": unpatched_paths,
+            "emby_meta_changed": meta_changed,
         }
 
 

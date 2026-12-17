@@ -435,6 +435,7 @@ def handle_api_scan_project():
     # Determine suggested search query
     folder_base = project if not is_single_file else os.path.splitext(project)[0]
     suggested_query = folder_base
+    detected_collection_prefix = None
     is_obfuscated = False
     if folder_base:
         # Check if there are any separators
@@ -442,13 +443,14 @@ def handle_api_scan_project():
         has_separator = any(c in folder_base for c in separators)
         if not has_separator and len(folder_base) >= 10:
             is_obfuscated = True
-            
-    if video_files:
-        # Get the first video file's base name
-        first_video = video_files[0]
-        video_base = os.path.basename(first_video)
-        video_base_no_ext = os.path.splitext(video_base)[0]
-        suggested_query = get_cleaner_suggested_query(folder_base, video_base_no_ext)
+
+    video_base_no_ext = os.path.splitext(os.path.basename(video_files[0]))[0] if video_files else ""
+    is_ctx_split = bool((not is_single_file) and folder_base and video_base_no_ext and folder_base.lower().endswith(" - " + video_base_no_ext.lower()))
+    eff_folder, eff_video = folder_base, video_base_no_ext
+    if len(video_files) <= 1:
+        from gui.core.collection_matcher import split_showcase_for_project
+        detected_collection_prefix, eff_folder, eff_video = split_showcase_for_project(folder_base, video_base_no_ext, is_context_split=is_ctx_split)
+    suggested_query = get_cleaner_suggested_query(eff_folder, eff_video) if video_files else eff_folder
 
     # Clean up suggested_query from episode / season suffix patterns (or doku markers)
     if suggested_query:
@@ -755,6 +757,7 @@ def handle_api_scan_project():
         "has_inefficient_video": has_inefficient_video,
         "codec_checked": scan_codec_checked,
         "suggested_query": suggested_query,
+        "detected_collection_prefix": detected_collection_prefix,
         "is_single_file": is_single_file,
         "metadata_provider": metadata_provider,
         "metadata_id": metadata_id,
@@ -1795,6 +1798,9 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
     codec_cache_dirty = False
     suggestions = []
     video_exts = GROUP_VIDEO_EXTENSIONS
+    from gui.core.collection_matcher import split_showcase_for_project
+    from gui.core.collections import list_collections
+    local_collection_names = [str(c.get("name") or "").strip() for c in list_collections() if isinstance(c, dict) and str(c.get("name") or "").strip()]
 
     for item in os.listdir(inbox_dir):
         if item.startswith('.') or item.lower().endswith('_neu.mkv'):
@@ -1952,11 +1958,17 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
             is_obfuscated = True
             
         query_source_item = item
+        detected_collection_prefix = None
+        video_base_no_ext = os.path.splitext(os.path.basename(video_files[0]))[0] if video_files else ""
+        is_ctx_split = bool(is_dir and video_base_no_ext and item.lower().endswith(" - " + video_base_no_ext.lower()))
+        eff_folder, eff_video = folder_base, video_base_no_ext
+        if video_count <= 1:
+            detected_collection_prefix, eff_folder, eff_video = split_showcase_for_project(folder_base, video_base_no_ext, is_context_split=is_ctx_split, local_names=local_collection_names)
+            if detected_collection_prefix:
+                suggested_query = query_source_item = eff_folder
         if video_files:
-            video_base = os.path.basename(video_files[0])
-            video_base_no_ext = os.path.splitext(video_base)[0]
-            suggested_query = get_cleaner_suggested_query(folder_base, video_base_no_ext)
-            if is_dir and video_base_no_ext and item.lower().endswith(" - " + video_base_no_ext.lower()):
+            suggested_query = get_cleaner_suggested_query(eff_folder, eff_video)
+            if is_ctx_split:
                 prefix_candidate = item[:-(len(video_base_no_ext) + 3)].strip()
                 if prefix_candidate:
                     query_source_item = prefix_candidate
@@ -2057,6 +2069,7 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
             "profile_match": profile_match,
             "profile": profile,
             "suggested_query": suggested_query,
+            "detected_collection_prefix": detected_collection_prefix,
             "video_count": video_count,
             "has_inefficient_codec": has_inefficient,
             "codec_checked": codec_checked,

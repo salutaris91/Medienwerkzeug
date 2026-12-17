@@ -2013,6 +2013,71 @@ def generate_movie_nfo(
 
     return {"nfo": needs_nfo, "poster": poster_done, "fanart": fanart_done, "logo": logo_done, "banner": not needs_banner}
 
+def _dedup_kw(items):
+    out, seen = [], set()
+    for it in (items if isinstance(items, (list, tuple)) else ()):
+        if (v := str((it.get("name") if isinstance(it, dict) else (it if isinstance(it, str) else "")) or "").strip()) and v.casefold() not in seen:
+            seen.add(v.casefold()); out.append(v)
+    return out
+
+
+def _tmdb_extra_fields(data, *, is_tv=False, fallback_en=False):
+    if not isinstance(data, dict):
+        return {"keywords": [], "plot_en": "", "title_en": ""}
+    raw_kw = data.get("keywords")
+    p, f = ("results", "keywords") if is_tv else ("keywords", "results")
+    kws = _dedup_kw(raw_kw.get(p) if isinstance(raw_kw.get(p), list) else raw_kw.get(f)) if isinstance(raw_kw, dict) else _dedup_kw(raw_kw)
+    tk, orig = ("name", str(data.get("original_name") or "").strip()) if is_tv else ("title", str(data.get("original_title") or "").strip())
+    t_en = p_en = ""
+    entries = (data.get("translations") or {}).get("translations") if isinstance(data.get("translations"), dict) else None
+    for e in sorted((x for x in (entries if isinstance(entries, list) else ()) if isinstance(x, dict) and str(x.get("iso_639_1") or "").lower() == "en"), key=lambda x: str(x.get("iso_3166_1") or "").upper() != "US"):
+        td = e.get("data") if isinstance(e.get("data"), dict) else {}
+        p_en, t_en = p_en or str(td.get("overview") or "").strip(), t_en or str(td.get(tk) or "").strip()
+    t_en = orig if (str(data.get("original_language") or "").lower() == "en" and orig) else (t_en or orig)
+    if fallback_en:
+        t_en, p_en = t_en or str(data.get(tk) or ""), p_en or str(data.get("overview") or "")
+    return {"keywords": kws, "plot_en": p_en, "title_en": t_en}
+
+
+def _ensure_kw(fn):
+    import functools
+    @functools.wraps(fn)
+    def _w(*args, **kwargs):
+        res = fn(*args, **kwargs)
+        if isinstance(res, dict): res.setdefault("keywords", [])
+        return res
+    return _w
+
+
+def fetch_tmdb_item_keywords(tmdb_id, media_type="movie"):
+    if not re.fullmatch(r"\d{1,12}", cid := str(tmdb_id or "").strip()):
+        raise ValueError("Ungültige TMDb-ID (1–12 Ziffern erwartet).")
+    if not TMDB_API_KEY:
+        raise MetadataKeyMissing("TMDb API-Key nicht konfiguriert.")
+    is_tv = str(media_type or "").strip().lower() in ("tv", "tvshow")
+    url = f"https://api.themoviedb.org/3/{'tv' if is_tv else 'movie'}/{cid}/keywords?api_key={TMDB_API_KEY}"
+    return _tmdb_extra_fields({"keywords": fetch_json_with_retry(lambda: make_tmdb_request(url), context="TMDb Schlagwörter")}, is_tv=is_tv)["keywords"]
+
+
+def search_tmdb_keywords(query, limit=15):
+    from gui.core.collection_matcher import bridge_keyword_query_to_en, sanitize_secret_text
+    if not (cq := str(query or "").strip()):
+        return []
+    cap, (cat_tags, probes) = max(1, min(int(limit or 15), 30)), bridge_keyword_query_to_en(cq)
+    out = _dedup_kw(cat_tags)
+    if TMDB_API_KEY:
+        for pr in probes[:2]:
+            if len(out) >= cap: break
+            try:
+                u = f"https://api.themoviedb.org/3/search/keyword?api_key={TMDB_API_KEY}&query={urllib.parse.quote(pr)}"
+                d = fetch_json_with_retry(lambda url=u: make_tmdb_request(url), context="TMDb Keyword-Suche")
+                out = _dedup_kw(out + (d.get("results") or [] if isinstance(d, dict) else []))
+            except Exception as exc:
+                log_message(f"⚠️ [Sammlungen] TMDb-Keyword-Suche fehlgeschlagen ('{pr}'): {sanitize_secret_text(str(exc))}")
+    return out[:cap]
+
+
+@_ensure_kw
 def fetch_show_nfo_data(provider, show_id):
     from gui.core.nfo_mutation import normalize_fsk
 
@@ -2077,8 +2142,12 @@ def fetch_show_nfo_data(provider, show_id):
                 if rating.get("country") == "deu":
                     fsk = normalize_fsk(rating.get("name", "")).replace("FSK ", "")
                     break
-            genres = [genre.get("name", "") for genre in data.get("genres", []) if genre.get("name")]
-            return {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres}
+            genres = [genre.get("name", "") for genre in (data.get("genres") or []) if genre.get("name")]
+            tr = trans if isinstance(trans, dict) else {}
+            is_eng = str(data.get("originalLanguage") or "").lower() == "eng"
+            t_en = str(data.get("name") or "") if is_eng else next((str(t["name"]) for t in (tr.get("nameTranslations") or []) if isinstance(t, dict) and t.get("language") == "eng" and t.get("name")), "")
+            p_en = str(data.get("overview") or "") if is_eng else next((str(t["overview"]) for t in (tr.get("overviewTranslations") or []) if isinstance(t, dict) and t.get("language") == "eng" and t.get("overview")), "")
+            return {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres, "keywords": _dedup_kw(data.get("tags")), "plot_en": p_en, "title_en": t_en}
         except Exception as e:
             log_message(f"⚠️ [NFO Agent] TVDB-Serien-Details für '{show_id}' nicht abrufbar: {e}")
             return {
@@ -2088,18 +2157,18 @@ def fetch_show_nfo_data(provider, show_id):
     elif provider in ["tmdb_tv", "tmdb_tv_en"]:
         try:
             lang = "en-US" if provider == "tmdb_tv_en" else "de-DE"
-            url = f"https://api.themoviedb.org/3/tv/{show_id}?api_key={TMDB_API_KEY}&language={lang}&append_to_response=content_ratings"
+            url = f"https://api.themoviedb.org/3/tv/{show_id}?api_key={TMDB_API_KEY}&language={lang}&append_to_response=content_ratings,keywords,translations"
             data = fetch_json_with_retry(lambda: make_tmdb_request(url), context="TMDb Serien-Details")
             title = data.get('name', '')
             plot = data.get('overview', '')
             year = data.get('first_air_date', '')[:4] if data.get('first_air_date') else ''
             fsk = ""
-            for rating in data.get("content_ratings", {}).get("results", []):
+            for rating in ((data.get("content_ratings") or {}).get("results") or []):
                 if rating.get("iso_3166_1") == "DE":
                     fsk = normalize_fsk(rating.get("rating", "")).replace("FSK ", "")
                     break
-            genres = [genre.get("name", "") for genre in data.get("genres", []) if genre.get("name")]
-            return {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres}
+            genres = [genre.get("name", "") for genre in (data.get("genres") or []) if genre.get("name")]
+            return {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres, **_tmdb_extra_fields(data, is_tv=True, fallback_en=(provider == "tmdb_tv_en"))}
         except Exception as e:
             log_message(f"⚠️ [NFO Agent] TMDb-Serien-Details für '{show_id}' nicht abrufbar: {e}")
             return {
@@ -2108,6 +2177,7 @@ def fetch_show_nfo_data(provider, show_id):
             }
     return {"title": "", "plot": "", "year": "", "fsk": "", "genres": []}
 
+@_ensure_kw
 def fetch_movie_nfo_data(provider, movie_id):
     from gui.core.nfo_mutation import normalize_fsk
 
@@ -2163,6 +2233,7 @@ def fetch_movie_nfo_data(provider, movie_id):
                 "genres": genres,
                 "channel": item.get("channel", ""),
                 "duration_seconds": item.get("duration_seconds"),
+                **({"showcase_prefix": str(item["showcase_prefix"]).strip()} if item.get("showcase_prefix") else {}),
             }
 
         topic = str(movie_id or "")
@@ -2183,6 +2254,7 @@ def fetch_movie_nfo_data(provider, movie_id):
                         "genres": list(resolved_item.get("genres") or ["Dokumentarfilm"]),
                         "channel": resolved_item.get("channel", ""),
                         "duration_seconds": resolved_item.get("duration_seconds"),
+                        **({"showcase_prefix": str(resolved_item["showcase_prefix"]).strip()} if resolved_item.get("showcase_prefix") else {}),
                     }
         return {
             "title": topic,
@@ -2225,13 +2297,13 @@ def fetch_movie_nfo_data(provider, movie_id):
             }
     else: # TMDB
         try:
-            url = f"https://api.themoviedb.org/3/movie/{movie_id}?api_key={TMDB_API_KEY}&language=de-DE&append_to_response=release_dates"
+            url = f"https://api.themoviedb.org/3/movie/{movie_id}?api_key={TMDB_API_KEY}&language=de-DE&append_to_response=release_dates,keywords,translations"
             data = fetch_json_with_retry(lambda: make_tmdb_request(url), context="TMDb Film-Details")
             title = data.get('title', '')
             plot = data.get('overview', '')
             year = data.get('release_date', '')[:4] if data.get('release_date') else ''
             fsk = ""
-            for country in data.get("release_dates", {}).get("results", []):
+            for country in ((data.get("release_dates") or {}).get("results") or []):
                 if country.get("iso_3166_1") == "DE":
                     for release in country.get("release_dates", []):
                         fsk = normalize_fsk(release.get("certification", "")).replace("FSK ", "")
@@ -2239,8 +2311,8 @@ def fetch_movie_nfo_data(provider, movie_id):
                             break
                 if fsk:
                     break
-            genres = [genre.get("name", "") for genre in data.get("genres", []) if genre.get("name")]
-            result = {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres}
+            genres = [genre.get("name", "") for genre in (data.get("genres") or []) if genre.get("name")]
+            result = {"title": title, "plot": plot, "year": year, "fsk": fsk, "genres": genres, **_tmdb_extra_fields(data, is_tv=False)}
             btc = data.get("belongs_to_collection")
             if isinstance(btc, dict):
                 col_id = btc.get("id")
@@ -2349,6 +2421,9 @@ def fetch_movie_comparison_data(providers_spec):
                     "id": str(tmdb_col["id"]).strip(),
                     "name": str(tmdb_col["name"]).strip(),
                 }
+            entry.update({"keywords": _dedup_kw(data.get("keywords")), "plot_en": str(data.get("plot_en") or "").strip(), "title_en": str(data.get("title_en") or "").strip()})
+            if data.get("showcase_prefix"):
+                entry["showcase_prefix"] = str(data.get("showcase_prefix")).strip()
             return prov, entry
         except Exception as exc:
             log_message(f"⚠️ [Provider-Vergleich] Abruf für {prov} ({movie_id}) fehlgeschlagen: {exc}")
@@ -3648,7 +3723,7 @@ _MEDIATHEK_TRAILING_SUFFIX_RE = re.compile(
     r"3sat[\s-]+Mediathek|3sat|Phoenix|KiKA|BR\s+Mediathek|BR|NDR|WDR|SWR|MDR|hr-fernsehen|rbb|"
     r"SR\s+Mediathek|ORF\s+ON|ORF-TVthek|ORF|Play\s+SRF|SRF|MediathekViewWeb|"
     r"Sendung\s+verpasst\??|hier\s+anschauen|ganze\s+Folge|ganze\s+Doku|Die\s+ganze\s+Doku|"
-    r"im\s+Livestream|Livestream|Stream|Video)\s*\)?\s*$",
+    r"Jetzt\s+streamen!?|im\s+Livestream|Livestream|Stream|Video)\s*\)?\s*$",
     re.IGNORECASE,
 )
 
@@ -3832,6 +3907,8 @@ def resolve_mediathek_url_metadata(url):
     title = og_title or jsonld_title or html_title or _mediathek_url_path_heuristic(val) or ""
     if not title:
         return None
+    from gui.core.collection_matcher import split_showcase_prefix
+    showcase_prefix, title = split_showcase_prefix(title)
 
     og_desc = _extract_meta_tag_content(html_text, ("og:description", "twitter:description"))
     jsonld_plot = str(jsonld.get("plot") or "").strip()
@@ -3853,6 +3930,7 @@ def resolve_mediathek_url_metadata(url):
         "channel": channel, "duration_seconds": jsonld.get("duration_seconds"),
         "genres": list(jsonld.get("genres") or ["Dokumentarfilm"]),
         "image_urls": image_urls,
+        **({"showcase_prefix": showcase_prefix} if showcase_prefix else {}),
     }
 
 
@@ -3988,12 +4066,15 @@ def _build_mediathek_item_record(raw_item):
             pass
     full_title = f"{topic} – {raw_title}" if (topic and topic.lower() != raw_title.lower()) else raw_title
     item_id = _encode_mediathek_api_id(channel, topic, raw_title, release_date)
+    from gui.core.collection_matcher import KNOWN_SHOWCASE_PREFIXES
+    showcase_prefix = next((k for k in KNOWN_SHOWCASE_PREFIXES if topic and k.casefold() == topic.casefold()), None)
     return {
         "id": item_id, "name": f"{full_title} [{channel}]", "title": full_title,
         "topic": topic, "raw_title": raw_title, "plot": str(raw_item.get("description") or "").strip(),
         "channel": channel, "release_date": release_date, "year": year,
         "duration_seconds": duration_seconds, "url_website": str(raw_item.get("url_website") or "").strip(),
         "genres": ["Dokumentarfilm"],
+        **({"showcase_prefix": showcase_prefix} if showcase_prefix else {}),
     }
 
 
