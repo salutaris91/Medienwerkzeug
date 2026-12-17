@@ -2890,3 +2890,22 @@ Klein bis mittel (überwiegend Frontend-Texte, progressive Ein-/Ausblendung, Aut
 
 ### Aufwand (grob)
 Klein (`gui/core/emby_connector.py`, optional 1 Feld in `gui/core/collections.py` + `unittest`-Regressionstests in `tests/test_roadmap_113_e1_emby_connector.py`).
+
+---
+
+## 118. Automatischer Hintergrund-Abgleich neuer Emby-Sammlungen beim Start
+
+- [ ] **Status:** Offen (Wunsch von Alex am 2026-12-17 im Rahmen der Konzeption zu `ROADMAP #114`; sachlich eng verwandt mit `ROADMAP #116` und `#117`)
+
+**Einordnung / Priorität:** Mittel — Komfort-Abrundung für die Emby-Sammlungs-Anbindung (`#113`), damit direkt in Emby neu angelegte Sammlungen ohne manuellen Klick auf „Aus Emby importieren…“ im Medienwerkzeug zur Verfügung stehen.
+
+**Problem:**
+Aktuell müssen direkt in Emby angelegte Sammlungen (`BoxSet`) manuell über `#collections-import-dialog` („Aus Emby importieren…“) abgeholt werden. Legt man in Emby am Fernseher oder im Web-UI eine neue Sammlung an, fehlt sie beim nächsten Öffnen des Medienwerkzeugs noch in den lokalen Sammlungs-Profilen und Vorschlags-Chips.
+
+**Ziel & Sicherheitsleitplanken:**
+1. **Nicht-blockierender Hintergrund-Abgleich (mit Cooldown/TTL):** Beim App-Start (bzw. gedrosselt beim ersten Laden des Sammlungs-Pickers, sofern Emby aktiviert ist) im Hintergrund `preview_import()` abfragen, ohne den Seitenaufbau zu verzögern oder bei schlafendem/unerreichbarem Emby Fehlermeldungen aufzudrängen.
+2. **Kein stilles Überschreiben lokaler Änderungen (Besitzregel):** Automatisch übernommen werden ausschließlich eindeutig **neue** Emby-Sammlungen (`status == "new"`), sofern für deren `emby_id` kein offener Löschauftrag (`delete_collection` in `data/emby_pending.json`) und kein lokales Lösch-Tombstone vorliegt. Lokale Profile mit `sync_state == "pending"`, lokale `match_tags`/`match_terms`-Zuordnungen sowie Namenskonflikte (`status == "conflict"`) bleiben unangetastet (Konflikte werden lediglich ruhig im Verwaltungs-Dialog markiert).
+3. **Einstellungs-Schalter:** Optional in den Emby-Einstellungen (`#settings-emby-block`, vgl. `#116`) ein-/ausschaltbar (`emby_auto_import_on_start`, Default aktiv bei eingerichtetem Emby).
+
+### Aufwand (grob)
+Klein bis mittel (Hintergrund-Sync-Helfer mit TTL & Lösch-Tombstone-Schutz in `gui/core/emby_connector.py` + dezenter Statushinweis & Einstellungsschalter + Tests).
