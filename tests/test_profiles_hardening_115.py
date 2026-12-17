@@ -1,5 +1,6 @@
-import json, os, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from unittest.mock import patch
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gui.core.persistence as persistence
 import gui.core.utils as utils
 
@@ -52,11 +53,27 @@ class TestProfilesHardening115(unittest.TestCase):
         self.assertEqual(self.client.get("/api/profiles").json["profiles"], [])
         with open(outside, "r", encoding="utf-8") as f: self.assertEqual(json.load(f), {"secret": "untouched"})
 
+        evil_main = os.path.join(self.profiles_dir, "EvilBak.json")
+        with open(evil_main, "w", encoding="utf-8") as f: f.write("{corrupt")
+        os.symlink(outside, evil_main + ".bak")
+        self.assertEqual(self.client.get("/api/profiles").json["profiles"], [])
+        with open(evil_main, "r", encoding="utf-8") as f: self.assertEqual(f.read(), "{corrupt")
+        with open(outside, "r", encoding="utf-8") as f: self.assertEqual(json.load(f), {"secret": "untouched"})
+        os.remove(evil_main + ".bak")
+        os.remove(evil_main)
+
+        ext_dir = os.path.join(self.temp_dir.name, "external_profiles")
+        os.makedirs(ext_dir, exist_ok=True)
+        with open(os.path.join(ext_dir, "ExternalShow.json"), "w", encoding="utf-8") as f:
+            json.dump({"schema": "absolut"}, f)
         sym_dir = os.path.join(self.temp_dir.name, "symlink_profiles_dir")
-        os.symlink(self.profiles_dir, sym_dir)
+        os.symlink(ext_dir, sym_dir)
         s = persistence.load_settings(); s["profiles_path"] = sym_dir; persistence.save_settings(s)
         res = self.client.get("/api/profiles")
         self.assertEqual((res.status_code, res.json["profiles"]), (200, []))
+        self.assertEqual(self._post({"action": "save", "filename": "SafeFallback.json", "data": {"schema": "staffeln"}}).status_code, 200)
+        self.assertTrue(os.path.isfile(os.path.join(self.profiles_dir, "SafeFallback.json")))
+        self.assertFalse(os.path.exists(os.path.join(ext_dir, "SafeFallback.json")))
 
     def test_ak4_atomic_persistence_bak_recovery_and_legitimate_filenames(self):
         cases = [("Breaking Bad.json", {"schema": "staffeln", "auto_h265": "n", "provider": "tvdb"}), ("Terra X - Faszination Erde (Doku).json", {"schema": "absolut", "auto_h265": "j", "provider": "tmdb_tv"}), ("Mr. Robot.json", {"schema": "staffeln", "pcloud_sonstiges": "j"})]

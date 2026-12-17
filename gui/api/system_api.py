@@ -948,7 +948,10 @@ def api_profiles():
                 except ValueError as e:
                     log_message(f"⚠️ Überspringe ungültigen Profil-Eintrag: {f} ({e})")
                     continue
-                if not os.path.isfile(candidate_real):
+                if not os.path.isfile(candidate_real) or os.path.islink(candidate_real):
+                    continue
+                if os.path.islink(candidate_real + ".bak") or os.path.islink(candidate_real + ".tmp"):
+                    log_message(f"⚠️ Überspringe Profil-Eintrag mit Symlink-Begleitdatei: {f}")
                     continue
                 data = persistence.read_json_file(candidate_real, profiles_lock, default_data=sentinel)
                 if not isinstance(data, dict) or "__mw_invalid_profile__" in data:
