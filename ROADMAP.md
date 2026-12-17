@@ -2791,7 +2791,8 @@ Mittel (Connector + Sicherheitsleitplanken + `emby_pending.json` + Artwork-Uploa
 
 ## 114. Intelligenter Sammlungs-Vorschlag aus Projekt- und Dateinamen (Fuzzy-Auto-Match)
 
-- [ ] **Status:** Offen (Entscheidung Alex vom 2026-12-10: bewusst aus `#112` ausgegliedert, um Trefferqualität und echten Mehrwert vorab in Ruhe zu prüfen; am 2026-12-10 ergänzt um den konkreten KiKA-*„Sonntagsmärchen“*- / Sendeplatz-Praxisfall sowie erweitert zum **KI-gestützten Sammlungs-Kurator** für Bestands-Durchsicht, Weiterentwicklung importierter Emby-Sammlungen und 1-Klick-Vorschläge)
+- [x] **Status (Heuristik-Stufe, 2026-12-17):** erledigt — Zuordnungs-Tags (`match_tags`) & Text-Begleitworte (`match_terms`) direkt am Sammlungs-Profil, 0-Zusatz-Request-Schlagwortabruf (TMDb `keywords,translations` + TVDB `tags`), unzensierte 4-Stufen-Relevanzsortierung mit eigenem Schlagwort-Fenster (`#collections-keywords-dialog`), Schnell-Chips in allen 4 Einstiegen, auswählbare Tag-/Begleitwort-Vorschläge im Sammlungs-Editor (inkl. Bestands-Extraktion) sowie Sendeplatz-Präfix-Erkennung (`Sonntagsmärchen`, `Märchenperlen`, `Sechs auf einen Streich` …) & KiKA-Titelbereinigung.
+- [ ] **Status (KI-Kurator-Ausbaustufe, Punkte 4–7):** Offen (bewusst nachgelagert — baut auf `match_tags`/`match_terms` auf; vor Umsetzung der KI-Stufen Kreativteam-Planung & `sicherheits-frage` / `design-frage` zu KI-Provider & Datenschutz).
 
 **Einordnung / Priorität:** Mittel bis hoch — verbindet kostenlose lokale Sendeplatz-/Reihen-Erkennung (Stufe 0, inkl. sauberer TMDb-/OFDb-Titelsuche für MediathekView-Downloads) mit einer optionalen KI-gestützten Bibliotheks-Kuratierung (Stufe 1–4) auf Basis der fertiggestellten Sammlungs-Infrastruktur (`#112` lokale Profile & NFO-`<set>`, `#113` Emby-Connector, Bestands-Import & Sammlungs-Cover).
 

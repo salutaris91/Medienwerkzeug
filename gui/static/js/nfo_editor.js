@@ -1158,6 +1158,33 @@ export function collectionsListsEqual(listA, listB) {
     ));
 }
 
+function normalizeStringArray(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of rawList) {
+        const cleaned = cleanCollectionName(raw);
+        if (!cleaned) continue;
+        const key = cleaned.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(cleaned);
+    }
+    return out;
+}
+
+const VALID_RULE_MEDIA_TYPES = new Set(["movie", "doku", "tvshow"]);
+
+function normalizeRuleMediaTypes(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const out = [];
+    for (const raw of rawList) {
+        const val = String(raw || "").trim().toLowerCase();
+        if (VALID_RULE_MEDIA_TYPES.has(val) && !out.includes(val)) out.push(val);
+    }
+    return out;
+}
+
 function normalizeCollectionProfile(raw) {
     if (!raw || typeof raw !== "object") return null;
     const name = cleanCollectionName(raw.name);
@@ -1174,6 +1201,11 @@ function normalizeCollectionProfile(raw) {
         connector_hint: String(raw.connector_hint || ""),
         cover_artwork_id: raw.cover_artwork_id ?? null,
         backdrop_artwork_id: raw.backdrop_artwork_id ?? null,
+        match_tags: normalizeStringArray(raw.match_tags),
+        match_terms: normalizeStringArray(raw.match_terms),
+        media_types: normalizeRuleMediaTypes(raw.media_types),
+        exclude_genres: normalizeStringArray(raw.exclude_genres),
+        rules_configured: Boolean(raw.rules_configured),
         items: Array.isArray(raw.items) ? raw.items.map((it) => ({ ...it })) : [],
     };
 }
@@ -1299,6 +1331,10 @@ function notifyMountedPickers(eventInfo = { type: "refresh" }) {
 export function getCachedCollections() {
     return sharedCollectionsCache.map((c) => ({
         ...c,
+        match_tags: Array.isArray(c.match_tags) ? c.match_tags.slice() : [],
+        match_terms: Array.isArray(c.match_terms) ? c.match_terms.slice() : [],
+        media_types: Array.isArray(c.media_types) ? c.media_types.slice() : [],
+        exclude_genres: Array.isArray(c.exclude_genres) ? c.exclude_genres.slice() : [],
         items: Array.isArray(c.items) ? c.items.map((it) => ({ ...it })) : [],
     }));
 }
@@ -1440,6 +1476,167 @@ function getPathBasename(rawPath) {
     return parts.length > 0 ? parts[parts.length - 1] : String(rawPath || "");
 }
 
+const RULE_MEDIA_TYPES = [["movie", "Filme"], ["doku", "Dokus"], ["tvshow", "Serien"]];
+const postColJson = (f, u, b, m = "POST") => fetchCollectionJson(f, u, { method: m, headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+
+function formatMatchReason(it) {
+    const via = String(it?.matched_via || "").trim().toLowerCase(), val = cleanCollectionName(it?.matched_value || it?.matched_values?.[0] || "");
+    return via === "prefix" ? "Dateiname" : via === "tag" ? (val ? `Tag: ${val}` : "Schlagwort") : via === "text" ? (val ? `Text: „${val}“` : "Beschreibung") : val;
+}
+
+function normalizeSuggestionsPayload(raw, prefix = "") {
+    const s = raw && typeof raw === "object" ? raw : {};
+    const nM = (m, def) => {
+        const name = cleanCollectionName(m?.name);
+        return name ? { collection_id: String(m.collection_id || ""), name, tmdb_collection_id: cleanTmdbCollectionId(m.tmdb_collection_id), matched_via: String(m.matched_via || def).trim().toLowerCase(), matched_value: cleanCollectionName(m.matched_value || ""), matched_values: normalizeStringArray(m.matched_values || (m.matched_value ? [m.matched_value] : [])) } : null;
+    };
+    const nT = (e) => { const tag = cleanCollectionName(typeof e === "string" ? e : e?.tag); return tag ? { tag, de_hint: cleanCollectionName(typeof e === "object" ? e?.de_hint : "") } : null; };
+    const t1 = (Array.isArray(s.tier1_tag_matches) ? s.tier1_tag_matches : []).map((m) => nM(m, "tag")).filter(Boolean);
+    const t2 = (Array.isArray(s.tier2_text_matches) ? s.tier2_text_matches : []).map((m) => nM(m, "text")).filter(Boolean);
+    const t3 = (Array.isArray(s.tier3_core_tags) ? s.tier3_core_tags : []).map(nT).filter(Boolean);
+    const t4 = (Array.isArray(s.tier4_other_tags) ? s.tier4_other_tags : []).map(nT).filter(Boolean);
+    const sc = cleanCollectionName(prefix), scK = sc.toLowerCase();
+    if (sc && !t1.some((m) => m.matched_via === "prefix" || m.name.toLowerCase() === scK) && !t2.some((m) => m.name.toLowerCase() === scK)) {
+        const c = sharedCollectionsCache.find((x) => x.name.toLowerCase() === scK);
+        t1.unshift({ collection_id: c?.id || "", name: c?.name || sc, tmdb_collection_id: c?.tmdb_collection_id || null, matched_via: "prefix", matched_value: sc, matched_values: [sc] });
+    }
+    const tot = Number(s.total_keywords);
+    return { tier1_tag_matches: t1, tier2_text_matches: t2, tier3_core_tags: t3, tier4_other_tags: t4, total_keywords: Number.isFinite(tot) && tot >= 0 ? Math.round(tot) : (t3.length + t4.length) };
+}
+
+function createCollectionRulesEditor(doc, opts = {}) {
+    const mk = (t, o, c) => createColEl(doc, t, o, c), R = "mw-rules-";
+    const fFn = typeof opts.fetch === "function" ? opts.fetch : (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+    const setT = typeof opts.setTimeout === "function" ? opts.setTimeout : globalThis.setTimeout.bind(globalThis);
+    const clrT = typeof opts.clearTimeout === "function" ? opts.clearTimeout : globalThis.clearTimeout.bind(globalThis);
+    const ms = typeof opts.debounceMs === "number" ? Math.max(0, opts.debounceMs) : 250;
+    const pre = String(opts.idPrefix || "mw-col-rules"), cid = String(opts.collectionId || "").trim(), nItems = Number(opts.itemsCount || 0);
+    const getName = typeof opts.getCurrentName === "function" ? opts.getCurrentName : () => "";
+
+    let tags = normalizeStringArray(opts.initialMatchTags), terms = normalizeStringArray(opts.initialMatchTerms);
+    let mtypes = normalizeRuleMediaTypes(opts.initialMediaTypes), exGenres = normalizeStringArray(opts.initialExcludeGenres);
+    let dirty = Boolean(opts.markDirty), sTags = [], sTerms = [], hints = {}, kRes = [], iTags = [], dead = false;
+    const timers = { n: null, k: null }, gens = { n: 0, k: 0 };
+
+    const details = mk("details", { cls: "mw-collections-rules-panel" });
+    if (opts.openByDefault || tags.length || terms.length || mtypes.length || exGenres.length) { details.open = true; safeSetAttribute(details, "open", ""); }
+    const tagsW = mk("div", { cls: `${R}pill-group` }), termsW = mk("div", { cls: `${R}pill-group` });
+    const sugW = mk("div", { cls: `${R}suggestions hidden` }), sugP = mk("div", { cls: `${R}pill-group` });
+    const sIn = mk("input", { id: `${pre}-kw-search`, type: "text", cls: `mw-collections-form-input ${R}search-input`, placeholder: "Schlagwort oder Begleitwort suchen / eingeben…", attrs: { autocomplete: "off", "aria-label": "Schlagwort oder Begleitwort hinzufügen" } });
+    const sResW = mk("div", { cls: `${R}pill-group ${R}search-results hidden` });
+    const iStat = mk("div", { cls: `mw-collections-hint ${R}items-status hidden`, attrs: { role: "status", "aria-live": "polite" } });
+    const iPills = mk("div", { cls: `${R}pill-group ${R}item-pills hidden` });
+    const mCbs = new Map();
+    const mediaRow = mk("div", { cls: `${R}guardrail-row` }, [
+        mk("span", { cls: `${R}sub-label`, text: "Medienart (optional):" }),
+        ...RULE_MEDIA_TYPES.map(([v, l]) => {
+            const cb = mk("input", { id: `${pre}-mt-${v}`, type: "checkbox", cls: `${R}mt-cb`, value: v });
+            cb.checked = mtypes.includes(v);
+            cb.addEventListener("change", () => { mtypes = RULE_MEDIA_TYPES.filter(([k]) => mCbs.get(k)?.checked).map(([k]) => k); markDirty(); });
+            mCbs.set(v, cb);
+            return mk("label", { cls: `${R}mt-label`, attrs: { for: cb.id } }, [cb, mk("span", { text: l })]);
+        }),
+    ]);
+    const exIn = mk("input", { id: `${pre}-exclude-genres`, type: "text", cls: `mw-collections-form-input ${R}exclude-input`, value: exGenres.join(", "), placeholder: "z. B. Komödie, Animation", attrs: { autocomplete: "off" } });
+    exIn.addEventListener("input", () => { exGenres = parseGenresInput(exIn.value); markDirty(); });
+
+    const getSnapshot = () => ({ match_tags: tags.slice(), match_terms: terms.slice(), media_types: mtypes.slice(), exclude_genres: parseGenresInput(exIn.value), dirty });
+    const markDirty = () => { dirty = true; opts.onStateChange?.(getSnapshot()); };
+    const hasV = (arr, v) => arr.some((x) => x.toLowerCase() === v.toLowerCase());
+    const addV = (arr, raw) => {
+        let ch = false;
+        for (const p of String(raw || "").split(/[,;]/).map(cleanCollectionName).filter(Boolean)) if (!hasV(arr, p)) { arr.push(p); ch = true; }
+        if (ch) { markDirty(); renderAll(); }
+        return ch;
+    };
+    const mkBtn = (cls, text, attrs, fn) => { const b = mk("button", { type: "button", cls, text, attrs }); b.addEventListener("click", fn); return b; };
+    const hintOf = (v) => cleanCollectionName(hints[v] || hints[v.toLowerCase()] || "");
+    const renderSel = (w, list, kind) => {
+        w.innerHTML = "";
+        if (!list.length) { w.appendChild(mk("span", { cls: `mw-collections-hint ${R}empty-hint`, text: kind === "tag" ? "Noch keine Schlagwörter gewählt." : "Noch keine Begleitworte gewählt." })); return; }
+        for (const v of list) {
+            const h = kind === "tag" ? hintOf(v) : "";
+            w.appendChild(mk("span", { cls: `${R}pill is-${kind}`, attrs: { "data-rule-value": v } }, [
+                mk("span", { cls: `${R}pill-text`, text: h ? `${v} · ${h}` : v }),
+                mkBtn(`${R}pill-remove`, "×", { "aria-label": `${kind === "tag" ? "Schlagwort" : "Begleitwort"} „${v}“ entfernen` }, () => {
+                    if (kind === "tag") tags = tags.filter((t) => t.toLowerCase() !== v.toLowerCase()); else terms = terms.filter((t) => t.toLowerCase() !== v.toLowerCase());
+                    markDirty(); renderAll();
+                }),
+            ]));
+        }
+    };
+    const renderBtnList = (w, items, host = w) => { w.innerHTML = ""; setElementClass(host, "hidden", !items.length); items.forEach((b) => w.appendChild(b)); };
+    const renderAll = () => {
+        renderSel(tagsW, tags, "tag"); renderSel(termsW, terms, "term");
+        renderBtnList(sugP, [
+            ...sTags.filter((t) => !hasV(tags, t)).map((t) => mkBtn(`${R}suggest-pill is-tag`, hintOf(t) ? `+ ${t} (${hintOf(t)})` : `+ ${t}`, { "data-suggest-kind": "tag", "data-suggest-value": t }, () => addV(tags, t))),
+            ...sTerms.filter((t) => !hasV(terms, t)).map((t) => mkBtn(`${R}suggest-pill is-term`, `+ ${t}`, { "data-suggest-kind": "term", "data-suggest-value": t }, () => addV(terms, t))),
+        ], sugW);
+        renderBtnList(sResW, kRes.filter((r) => !hasV(tags, r.tag)).map((r) => {
+            if (r.de_hint) hints[r.tag] = r.de_hint;
+            return mkBtn(`${R}suggest-pill is-tag is-search-hit`, r.de_hint ? `+ ${r.tag} (${r.de_hint})` : `+ ${r.tag}`, { "data-search-tag": r.tag }, () => { clearTimer("k"); addV(tags, r.tag); sIn.value = ""; kRes = []; renderAll(); });
+        }));
+        renderBtnList(iPills, iTags.filter((r) => !hasV(tags, r.tag)).map((r) => {
+            if (r.de_hint) hints[r.tag] = r.de_hint;
+            return mkBtn(`${R}suggest-pill is-tag is-item-hit`, `+ ${r.tag} · ${r.count}/${r.inspected} Titel`, { "data-item-tag": r.tag }, () => addV(tags, r.tag));
+        }));
+    };
+    const clearTimer = (k) => { if (timers[k] !== null) { clrT(timers[k]); timers[k] = null; } gens[k] += 1; };
+    const cancelPending = () => { clearTimer("n"); clearTimer("k"); };
+    const debounce = (k, raw, onClear, run) => {
+        if (timers[k] !== null) { clrT(timers[k]); timers[k] = null; }
+        const g = ++gens[k], q = cleanCollectionName(raw);
+        if (dead || !fFn || q.length < 2) { onClear(); renderAll(); return; }
+        timers[k] = setT(async () => { timers[k] = null; if (!dead && g === gens[k]) { await run(q, g); if (!dead && g === gens[k]) renderAll(); } }, ms);
+    };
+    const scheduleNameSuggestions = (raw) => debounce("n", raw, () => { sTags = []; sTerms = []; }, async (q, g) => {
+        const out = await postColJson(fFn, "/api/collections/suggest-rules", cid ? { name: q, collection_id: cid, include_items: false } : { name: q, include_items: false });
+        if (dead || g !== gens.n) return;
+        sTags = out.ok && out.data ? normalizeStringArray(out.data.suggested_tags) : [];
+        sTerms = out.ok && out.data ? normalizeStringArray(out.data.suggested_terms) : [];
+        if (out.ok && out.data?.tag_hints && typeof out.data.tag_hints === "object") hints = { ...hints, ...out.data.tag_hints };
+    });
+    const commit = (arr) => { if (addV(arr, sIn.value)) { clearTimer("k"); sIn.value = ""; kRes = []; renderAll(); } };
+    sIn.addEventListener("input", () => debounce("k", sIn.value, () => { kRes = []; }, async (q, g) => {
+        const out = await fetchCollectionJson(fFn, `/api/collections/keywords/search?q=${encodeURIComponent(q)}&limit=15`);
+        if (dead || g !== gens.k) return;
+        const rr = out.ok && out.data ? (Array.isArray(out.data.results) ? out.data.results : (out.data.keywords || []).map((t) => ({ tag: t, de_hint: "" }))) : [];
+        kRes = rr.map((r) => ({ tag: cleanCollectionName(r?.tag || r), de_hint: cleanCollectionName(r?.de_hint || "") })).filter((r) => r.tag);
+    }));
+    sIn.addEventListener("keydown", (e) => { if (e && (e.key === "Enter" || e.key === ",")) { e.preventDefault?.(); e.stopPropagation?.(); commit(tags); } });
+
+    sugW.appendChild(mk("div", { cls: `${R}sub-label`, text: "Vorschläge zum Namen (anklicken zum Übernehmen):" })); sugW.appendChild(sugP);
+    const kids = [
+        mk("div", { cls: `${R}section` }, [mk("div", { cls: `${R}sub-label`, text: "Schlagwörter (Stufe 1 — TMDb / TVDB):" }), tagsW]),
+        mk("div", { cls: `${R}section` }, [mk("div", { cls: `${R}sub-label`, text: "Deutsche Begleitworte (Stufe 2 — Titel & Handlung):" }), termsW]),
+        sugW, mk("div", { cls: `${R}search-row` }, [sIn, mkBtn(`${COL_BTN_XS}${R}add-tag-btn`, "+ Schlagwort", {}, () => commit(tags)), mkBtn(`${COL_BTN_XS}${R}add-term-btn`, "+ Begleitwort", {}, () => commit(terms))]), sResW,
+    ];
+    if (cid && nItems > 0) {
+        const ib = mkBtn(`${COL_BTN_XS}${R}from-items-btn`, "Aus enthaltenen Titeln vorschlagen", {}, async () => {
+            if (!fFn || ib.disabled) return;
+            ib.disabled = true; iStat.textContent = "Analysiere enthaltene Titel…"; setElementClass(iStat, "hidden", false);
+            const out = await postColJson(fFn, "/api/collections/suggest-rules", { name: cleanCollectionName(getName()), collection_id: cid, include_items: true });
+            ib.disabled = false;
+            if (dead) return;
+            if (!out.ok || !out.data) { iStat.textContent = out.error || "Titel-Analyse fehlgeschlagen."; return; }
+            iTags = (Array.isArray(out.data.item_tags) ? out.data.item_tags : []).map((it) => ({ tag: cleanCollectionName(it?.tag), count: Number(it?.count || 0), inspected: Number(it?.inspected || out.data.inspected_items || 0), de_hint: cleanCollectionName(it?.de_hint) })).filter((it) => it.tag);
+            const w0 = (out.data.warnings || []).filter(Boolean)[0] || "", msg = !iTags.length ? (w0 || "Keine gemeinsamen TMDb-Schlagwörter gefunden.") : w0;
+            iStat.textContent = msg; setElementClass(iStat, "hidden", !msg); renderAll();
+        });
+        kids.push(mk("div", { cls: `${R}items-row` }, [ib, iStat, iPills]));
+    }
+    kids.push(mediaRow, mk("div", { cls: `${R}exclude-row` }, [mk("label", { cls: `${R}sub-label`, text: "Ausschluss-Genres (optional):", attrs: { for: exIn.id } }), exIn]));
+    details.appendChild(mk("summary", { cls: "mw-collections-rules-summary", text: "Automatische Vorschlags-Tags & Begleitworte" }));
+    details.appendChild(mk("div", { cls: "mw-collections-rules-body" }, kids));
+    renderAll();
+
+    return {
+        element: details, scheduleNameSuggestions, cancelPending, hasChanges: () => dirty, getSnapshot,
+        getRuleFields: () => ({ match_tags: tags.slice(), match_terms: terms.slice(), media_types: mtypes.slice(), exclude_genres: parseGenresInput(exIn.value) }),
+        destroy() { dead = true; cancelPending(); },
+    };
+}
+
 function ensureCollectionsNewDialogDom(doc) {
     let dialog = typeof doc.getElementById === "function" ? doc.getElementById("collections-new-dialog") : null;
     if (dialog) return dialog;
@@ -1481,6 +1678,7 @@ function ensureCollectionsNewDialogDom(doc) {
                     text: "Sammlungs-Beschreibungen werden lokal im Profil gespeichert und bei aktiver Emby-Anbindung beim Abgleich an Emby übertragen.",
                 }),
             ]),
+            createColEl(doc, "div", { id: "collections-new-rules-host", cls: "mw-collections-rules-host" }),
             createColEl(doc, "div", { id: "collections-new-form-error", cls: "mw-collections-form-error hidden", attrs: { role: "alert" } }),
             createColEl(doc, "div", { cls: "mw-collections-dialog-footer" }, [
                 createColEl(doc, "button", { id: "btn-collections-new-cancel", type: "button", cls: "btn btn-secondary", text: "Abbrechen" }),
@@ -1537,15 +1735,48 @@ export function openCollectionsNewDialog(options = {}) {
     const nameInput = getById("collections-new-name");
     const nameError = getById("collections-new-name-error");
     const descInput = getById("collections-new-description");
+    let rulesHost = getById("collections-new-rules-host");
     const formError = getById("collections-new-form-error");
     const closeBtn = getById("btn-collections-new-close");
     const cancelBtn = getById("btn-collections-new-cancel");
     const submitBtn = getById("btn-collections-new-submit");
 
+    if (!rulesHost && form) {
+        rulesHost = createColEl(doc, "div", { id: "collections-new-rules-host", cls: "mw-collections-rules-host" });
+        if (formError && typeof form.insertBefore === "function") form.insertBefore(rulesHost, formError);
+        else form.appendChild(rulesHost);
+    }
+
+    dialog._mwNewState?.rulesEditor?.destroy?.();
+
+    const activeFetchInit = options.fetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+    const initTags = normalizeStringArray(options.initialMatchTags || []);
+    const initTerms = normalizeStringArray(options.initialMatchTerms || []);
+    const hasPrefilledRules = initTags.length > 0 || initTerms.length > 0;
+    const rulesEditor = rulesHost
+        ? createCollectionRulesEditor(doc, {
+            idPrefix: "collections-new-rules",
+            fetch: activeFetchInit,
+            setTimeout: options.setTimeout,
+            clearTimeout: options.clearTimeout,
+            debounceMs: options.suggestDebounceMs,
+            initialMatchTags: initTags,
+            initialMatchTerms: initTerms,
+            markDirty: hasPrefilledRules,
+            openByDefault: hasPrefilledRules,
+            getCurrentName: () => (nameInput ? nameInput.value : ""),
+        })
+        : null;
+    if (rulesHost && rulesEditor) {
+        rulesHost.innerHTML = "";
+        rulesHost.appendChild(rulesEditor.element);
+    }
+
     dialog._mwNewState = {
-        fetchFn: options.fetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null),
+        fetchFn: activeFetchInit,
         onCreated: typeof options.onCreated === "function" ? options.onCreated : null,
         tmdbCollectionId: cleanTmdbCollectionId(options.tmdbCollectionId),
+        rulesEditor,
         submitting: false,
     };
 
@@ -1578,16 +1809,27 @@ export function openCollectionsNewDialog(options = {}) {
 
     if (!dialog._mwNewListenersBound) {
         dialog._mwNewListenersBound = true;
-        const handleClose = () => closeNativeDialogSafe(dialog);
+        const handleClose = () => {
+            dialog._mwNewState?.rulesEditor?.cancelPending?.();
+            closeNativeDialogSafe(dialog);
+        };
+        dialog.addEventListener?.("close", () => {
+            dialog._mwNewState?.rulesEditor?.cancelPending?.();
+        });
         closeBtn?.addEventListener?.("click", handleClose);
         cancelBtn?.addEventListener?.("click", handleClose);
         nameInput?.addEventListener?.("blur", () => validateName());
-        nameInput?.addEventListener?.("input", () => { setFieldError(""); setFormError(""); });
+        nameInput?.addEventListener?.("input", () => {
+            setFieldError("");
+            setFormError("");
+            dialog._mwNewState?.rulesEditor?.scheduleNameSuggestions?.(nameInput.value);
+        });
         descInput?.addEventListener?.("input", () => setFormError(""));
         form?.addEventListener?.("submit", async (e) => {
             e?.preventDefault?.();
             const st = dialog._mwNewState || {};
             if (st.submitting) return;
+            st.rulesEditor?.cancelPending?.();
             setFormError("");
             const validName = validateName();
             if (!validName) {
@@ -1609,6 +1851,9 @@ export function openCollectionsNewDialog(options = {}) {
             try {
                 const body = { name: validName, description };
                 if (st.tmdbCollectionId) body.tmdb_collection_id = st.tmdbCollectionId;
+                if (st.rulesEditor && st.rulesEditor.hasChanges()) {
+                    Object.assign(body, st.rulesEditor.getRuleFields());
+                }
                 const res = await activeFetch("/api/collections", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -1620,6 +1865,7 @@ export function openCollectionsNewDialog(options = {}) {
                     return;
                 }
                 const saved = upsertCollectionInCache(data.collection);
+                st.rulesEditor?.cancelPending?.();
                 closeNativeDialogSafe(dialog);
                 if (typeof st.onCreated === "function" && saved) st.onCreated(saved);
             } catch (err) {
@@ -1631,11 +1877,15 @@ export function openCollectionsNewDialog(options = {}) {
         });
     }
 
-    if (nameInput) nameInput.value = cleanCollectionName(options.initialName || "");
+    const initialName = cleanCollectionName(options.initialName || "");
+    if (nameInput) nameInput.value = initialName;
     if (descInput) descInput.value = String(options.initialDescription || "");
     setFieldError("");
     setFormError("");
     showNativeDialogSafe(dialog);
+    if (initialName && rulesEditor) {
+        rulesEditor.scheduleNameSuggestions(initialName);
+    }
     nameInput?.focus?.();
     return dialog;
 }
@@ -1866,7 +2116,20 @@ export async function openCollectionsManageDialog(options = {}) {
     const listEl = getById("collections-manage-list");
     const fetchFn = options.fetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
 
-    dialog._mwManageState = { fetchFn, editingId: null, deletingId: null, busyId: null, artworkOpenId: null, syncing: false, editDraft: null };
+    dialog._mwManageState?.activeRulesEditor?.destroy?.();
+    dialog._mwManageState = {
+        fetchFn,
+        setTimeout: options.setTimeout,
+        clearTimeout: options.clearTimeout,
+        suggestDebounceMs: options.suggestDebounceMs,
+        editingId: null,
+        deletingId: null,
+        busyId: null,
+        artworkOpenId: null,
+        syncing: false,
+        editDraft: null,
+        activeRulesEditor: null,
+    };
 
     const setStatus = (msg, kind = "") => {
         if (!statusBanner) return;
@@ -1883,8 +2146,18 @@ export async function openCollectionsManageDialog(options = {}) {
         const curForm = st.editingId ? listEl.querySelector?.(".mw-collection-edit-form") : null;
         if (curForm && curForm.getAttribute?.("data-edit-form-id") === st.editingId) {
             const cn = curForm.querySelector?.(".mw-collection-edit-name"), cd = curForm.querySelector?.(".mw-collection-edit-desc");
-            if (cn || cd) st.editDraft = { id: st.editingId, name: String(cn?.value ?? ""), description: String(cd?.value ?? "") };
+            const rulesSnap = st.activeRulesEditor ? st.activeRulesEditor.getSnapshot() : null;
+            if (cn || cd || rulesSnap) {
+                st.editDraft = {
+                    id: st.editingId,
+                    name: String(cn?.value ?? ""),
+                    description: String(cd?.value ?? ""),
+                    rules: rulesSnap,
+                };
+            }
         }
+        st.activeRulesEditor?.destroy?.();
+        st.activeRulesEditor = null;
         listEl.innerHTML = "";
         const query = searchInput ? String(searchInput.value || "") : "";
         const filtered = fuzzyFilterCollections(getCachedCollections(), query);
@@ -1978,7 +2251,32 @@ export async function openCollectionsManageDialog(options = {}) {
                     value: draft ? draft.description : (col.description || ""),
                     attrs: { rows: 3, maxlength: COLLECTION_DESC_MAX },
                 });
-                const saveDraft = () => { st.editDraft = { id: col.id, name: String(eNameInput.value ?? ""), description: String(eDescInput.value ?? "") }; };
+                const rulesDraft = draft && draft.rules ? draft.rules : null;
+                const editRulesEditor = createCollectionRulesEditor(doc, {
+                    idPrefix: `mw-col-edit-rules-${col.id}`,
+                    fetch: st.fetchFn,
+                    setTimeout: st.setTimeout,
+                    clearTimeout: st.clearTimeout,
+                    debounceMs: st.suggestDebounceMs,
+                    collectionId: col.id,
+                    itemsCount: Array.isArray(col.items) ? col.items.length : 0,
+                    initialMatchTags: rulesDraft ? rulesDraft.match_tags : (col.match_tags || []),
+                    initialMatchTerms: rulesDraft ? rulesDraft.match_terms : (col.match_terms || []),
+                    initialMediaTypes: rulesDraft ? rulesDraft.media_types : (col.media_types || []),
+                    initialExcludeGenres: rulesDraft ? rulesDraft.exclude_genres : (col.exclude_genres || []),
+                    markDirty: Boolean(rulesDraft && rulesDraft.dirty),
+                    getCurrentName: () => String(eNameInput.value ?? ""),
+                    onStateChange: () => saveDraft(),
+                });
+                st.activeRulesEditor = editRulesEditor;
+                const saveDraft = () => {
+                    st.editDraft = {
+                        id: col.id,
+                        name: String(eNameInput.value ?? ""),
+                        description: String(eDescInput.value ?? ""),
+                        rules: editRulesEditor.getSnapshot(),
+                    };
+                };
                 const setEditErr = (msg) => {
                     eNameErr.textContent = msg || "";
                     setElementClass(eNameErr, "hidden", !msg);
@@ -1992,11 +2290,22 @@ export async function openCollectionsManageDialog(options = {}) {
                     return cleaned;
                 };
                 eNameInput.addEventListener("blur", validateEditName);
-                eNameInput.addEventListener("input", () => { setEditErr(""); saveDraft(); });
+                eNameInput.addEventListener("input", () => {
+                    setEditErr("");
+                    saveDraft();
+                    editRulesEditor.scheduleNameSuggestions(eNameInput.value);
+                });
                 eDescInput.addEventListener("input", saveDraft);
+                editRulesEditor.scheduleNameSuggestions(eNameInput.value);
 
                 const eCancelBtn = createColEl(doc, "button", { type: "button", cls: "btn btn-secondary btn-xs", text: "Abbrechen" });
-                eCancelBtn.addEventListener("click", () => { st.editingId = null; st.editDraft = null; renderCards(); });
+                eCancelBtn.addEventListener("click", () => {
+                    editRulesEditor.destroy();
+                    st.activeRulesEditor = null;
+                    st.editingId = null;
+                    st.editDraft = null;
+                    renderCards();
+                });
                 const eSaveBtn = createColEl(doc, "button", { type: "submit", cls: "btn btn-primary btn-xs mw-collection-edit-save-btn", text: "Speichern" });
 
                 const artworkDetails = buildCollectionArtworkPanel(doc, col, badgeInfo.state, st, setStatus, renderCards);
@@ -2010,11 +2319,13 @@ export async function openCollectionsManageDialog(options = {}) {
                     eNameErr,
                     createColEl(doc, "label", { cls: "mw-collections-form-label", text: "Beschreibung", attrs: { for: eDescInput.id } }),
                     eDescInput,
+                    editRulesEditor.element,
                     artworkDetails,
                     createColEl(doc, "div", { cls: "mw-collection-inline-actions" }, [eCancelBtn, eSaveBtn]),
                 ]);
                 editForm.addEventListener("submit", async (e) => {
                     e?.preventDefault?.();
+                    editRulesEditor.cancelPending();
                     const validName = validateEditName();
                     if (!validName) return;
                     const activeFetch = st.fetchFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
@@ -2022,10 +2333,14 @@ export async function openCollectionsManageDialog(options = {}) {
                     st.busyId = col.id;
                     eSaveBtn.disabled = true;
                     try {
+                        const putBody = { name: validName, description: String(eDescInput.value || "").trim() };
+                        if (editRulesEditor.hasChanges()) {
+                            Object.assign(putBody, editRulesEditor.getRuleFields());
+                        }
                         const res = await activeFetch(`/api/collections/${encodeURIComponent(col.id)}`, {
                             method: "PUT",
                             headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ name: validName, description: String(eDescInput.value || "").trim() }),
+                            body: JSON.stringify(putBody),
                         });
                         const data = res && typeof res.json === "function" ? await res.json() : null;
                         if (!res || !res.ok || !data || !data.collection) {
@@ -2033,6 +2348,8 @@ export async function openCollectionsManageDialog(options = {}) {
                             return;
                         }
                         const previousName = col.name;
+                        editRulesEditor.destroy();
+                        st.activeRulesEditor = null;
                         st.editingId = null;
                         st.editDraft = null;
                         st.busyId = null;
@@ -2136,7 +2453,15 @@ export async function openCollectionsManageDialog(options = {}) {
 
     if (!dialog._mwManageListenersBound) {
         dialog._mwManageListenersBound = true;
-        const handleClose = () => closeNativeDialogSafe(dialog);
+        const handleClose = () => {
+            dialog._mwManageState?.activeRulesEditor?.destroy?.();
+            if (dialog._mwManageState) dialog._mwManageState.activeRulesEditor = null;
+            closeNativeDialogSafe(dialog);
+        };
+        dialog.addEventListener?.("close", () => {
+            dialog._mwManageState?.activeRulesEditor?.destroy?.();
+            if (dialog._mwManageState) dialog._mwManageState.activeRulesEditor = null;
+        });
         closeBtn?.addEventListener?.("click", handleClose);
         doneBtn?.addEventListener?.("click", handleClose);
         searchInput?.addEventListener?.("input", () => dialog._mwManageRender?.());
@@ -2198,6 +2523,169 @@ export async function openCollectionsManageDialog(options = {}) {
     return dialog;
 }
 
+function ensureCollectionsKeywordsDialogDom(doc) {
+    let dlg = doc.getElementById?.("collections-keywords-dialog");
+    if (dlg) return dlg;
+    const mk = (t, o, c) => createColEl(doc, t, o, c), P = "mw-collections-";
+    dlg = mk("dialog", { id: "collections-keywords-dialog", cls: `${P}dialog ${P}keywords-dialog`, attrs: { "aria-labelledby": "collections-keywords-title" } }, [
+        mk("div", { cls: `${P}dialog-header` }, [mk("h2", { id: "collections-keywords-title", cls: `${P}dialog-title`, text: "Schlagwörter & Zuordnung" }), mk("button", { id: "btn-collections-keywords-close", type: "button", cls: `btn btn-secondary btn-sm ${P}close-btn`, text: "×", attrs: { "aria-label": "Schlagwort-Fenster schließen" } })]),
+        mk("div", { id: "collections-keywords-context", cls: `${P}keywords-context hidden` }),
+        mk("div", { id: "collections-keywords-status", cls: `${P}status hidden`, attrs: { role: "status", "aria-live": "polite" } }),
+        mk("div", { id: "collections-keywords-body", cls: `${P}manage-list ${P}keywords-body` }),
+        mk("div", { cls: `${P}dialog-footer` }, [mk("button", { id: "btn-collections-keywords-done", type: "button", cls: "btn btn-secondary", text: "Schließen" })]),
+    ]);
+    doc.body?.appendChild?.(dlg);
+    return dlg;
+}
+
+async function assignSuggestedCollection(item, activeFetch, picker, options = {}) {
+    if (!item?.name) return { ok: false, error: "Ungültiger Sammlungsvorschlag." };
+    const af = activeFetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+    const snapEpoch = typeof picker?.getContextEpoch === "function" ? picker.getContextEpoch() : null;
+    const isCurrent = () => (typeof options.isCurrent === "function"
+        ? Boolean(options.isCurrent())
+        : (snapEpoch === null || typeof picker?.isContextCurrent !== "function" || picker.isContextCurrent(snapEpoch)));
+    if (item.collection_id || !af) {
+        if (!isCurrent()) return { ok: false, stale: true, collection: item };
+        picker?.addCollection?.({ name: item.name, tmdb_collection_id: item.tmdb_collection_id || null }, { silent: false, reason: "add" });
+        return { ok: true, collection: item };
+    }
+    const out = await postColJson(af, "/api/collections", { name: item.name, if_exists: "return" });
+    if (!out.ok || !out.data?.collection) return { ok: false, error: out.error || `Sammlung „${item.name}“ konnte nicht angelegt werden.` };
+    const saved = upsertCollectionInCache(out.data.collection);
+    if (!isCurrent()) return { ok: false, stale: true, collection: saved || item };
+    Object.assign(item, { collection_id: saved?.id || item.collection_id, name: saved?.name || item.name, tmdb_collection_id: saved?.tmdb_collection_id || item.tmdb_collection_id || null });
+    picker?.addCollection?.({ name: item.name, tmdb_collection_id: item.tmdb_collection_id }, { silent: false, reason: "add" });
+    return { ok: true, collection: saved || item };
+}
+
+export function openCollectionsKeywordsDialog(options = {}) {
+    const doc = options.document || (typeof document !== "undefined" ? document : null);
+    if (!doc) return null;
+    const dlg = ensureCollectionsKeywordsDialogDom(doc), mk = (t, o, c) => createColEl(doc, t, o, c), K = "mw-keywords-";
+    const [closeBtn, doneBtn, ctxEl, statusEl, bodyEl] = ["btn-collections-keywords-close", "btn-collections-keywords-done", "collections-keywords-context", "collections-keywords-status", "collections-keywords-body"].map((id) => doc.getElementById?.(id) || null);
+    const fFn = options.fetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+    const picker = options.picker || null, gen = (dlg._mwKwGen || 0) + 1;
+    dlg._mwKwGen = gen;
+    const pickerEpoch = typeof picker?.getContextEpoch === "function" ? picker.getContextEpoch() : null;
+    const isPickerCur = () => pickerEpoch === null || typeof picker?.isContextCurrent !== "function" || picker.isContextCurrent(pickerEpoch);
+    const isCur = () => dlg._mwKwGen === gen && Boolean(dlg.open) && isPickerCur();
+    const raw = options.matchContext || picker?.getMatchContext?.() || {};
+    const st = {
+        ctx: { title: String(raw.title || "").trim(), plot: String(raw.plot || "").trim(), title_en: String(raw.title_en || "").trim(), plot_en: String(raw.plot_en || "").trim(), media_type: String(raw.media_type || "").trim(), keywords: normalizeStringArray(raw.keywords), genres: parseGenresInput(raw.genres || []), filename: String(raw.filename || "").trim(), showcase_prefix: cleanCollectionName(raw.showcase_prefix) },
+        sug: normalizeSuggestionsPayload(raw.suggestions, raw.showcase_prefix), expTag: "", busyTag: "", loadingCols: false,
+    };
+    const setSt = (m, k = "") => setBannerStatus(statusEl, m, k);
+    const isSel = (it) => (picker?.getSelected?.() || []).some((s) => s.name.toLowerCase() === cleanCollectionName(it?.name).toLowerCase() || (cleanTmdbCollectionId(it?.tmdb_collection_id) && s.tmdb_collection_id === cleanTmdbCollectionId(it?.tmdb_collection_id)));
+    const refreshMatch = async () => {
+        const af = fFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+        if (!af) { renderBody(); return; }
+        const kws = st.ctx.keywords.length ? st.ctx.keywords : [...st.sug.tier3_core_tags.map((t) => t.tag), ...st.sug.tier4_other_tags.map((t) => t.tag), ...st.sug.tier1_tag_matches.flatMap((m) => (m.matched_via === "tag" ? m.matched_values : []))];
+        const out = await postColJson(af, "/api/collections/match", { ...st.ctx, keywords: normalizeStringArray(kws) });
+        if (!isCur()) return;
+        if (!out.ok || !out.data) { setSt(out.error || "Aktualisierung fehlgeschlagen.", "error"); renderBody(); return; }
+        st.sug = normalizeSuggestionsPayload(out.data, st.ctx.showcase_prefix);
+        picker?.setMatchContext?.({ ...st.ctx, suggestions: st.sug }, { notify: true, preserveEpoch: true });
+        options.onContextUpdated?.({ ...st.ctx, suggestions: st.sug });
+        renderBody();
+    };
+    const mkTier = (num, title, items, empty, rowFn) => mk("section", { cls: `${K}tier`, attrs: { "data-tier": String(num) } }, [
+        mk("h3", { cls: `${K}tier-title`, text: title }),
+        mk("div", { cls: `${K}tier-list` }, items.length ? items.map(rowFn) : [mk("p", { cls: `mw-collections-hint ${K}empty`, text: empty })]),
+    ]);
+    const matchRow = (it) => {
+        const on = isSel(it), rsn = formatMatchReason(it);
+        const btn = mk("button", { type: "button", cls: `btn ${on ? "btn-secondary" : "btn-primary"} btn-xs ${K}assign-btn${on ? " is-assigned" : ""}`, text: on ? "✓ Zugewiesen" : "Zuweisen", attrs: { "data-collection-name": it.name, "data-collection-id": it.collection_id || "" } });
+        btn.disabled = on;
+        btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            const res = await assignSuggestedCollection(it, fFn, picker, { isCurrent: isCur });
+            if (!isCur()) return;
+            if (!res.ok) { btn.disabled = false; setSt(res.error, "error"); return; }
+            setSt(`Sammlung „${it.name}“ zugewiesen.`, "success"); renderBody();
+        });
+        return mk("div", { cls: `${K}row ${K}match-row`, attrs: { "data-collection-name": it.name } }, [
+            mk("div", { cls: `${K}row-info` }, [mk("span", { cls: `${K}row-name`, text: it.name }), rsn ? mk("span", { cls: `${K}row-reason`, text: rsn }) : null]), btn,
+        ]);
+    };
+    const tagRow = (e) => {
+        const key = e.tag.toLowerCase(), exp = st.expTag === key, busy = st.busyTag === key;
+        const mapBtn = mk("button", { type: "button", cls: `${COL_BTN_XS}${K}map-btn`, text: "Sammlung zuordnen…", attrs: { "data-tag": e.tag, "aria-expanded": exp ? "true" : "false" } });
+        mapBtn.disabled = busy;
+        mapBtn.addEventListener("click", async () => {
+            st.expTag = st.expTag === key ? "" : key;
+            if (st.expTag && !sharedCollectionsLoaded) {
+                st.loadingCols = true; renderBody();
+                const lr = await ensureCollectionsLoaded(fFn);
+                st.loadingCols = false;
+                if (!isCur()) return;
+                if (!lr.ok && lr.error) setSt(lr.error, "error");
+            }
+            renderBody();
+        });
+        const newBtn = mk("button", { type: "button", cls: `${COL_BTN_XS}${K}new-col-btn`, text: "+ Neue Sammlung…", attrs: { "data-tag": e.tag } });
+        newBtn.disabled = busy;
+        newBtn.addEventListener("click", () => openCollectionsNewDialog({
+            document: doc, fetch: fFn, initialName: e.de_hint || e.tag, initialMatchTags: [e.tag],
+            onCreated: async (saved) => {
+                if (!isPickerCur()) return;
+                picker?.addCollection?.({ name: saved.name, tmdb_collection_id: saved.tmdb_collection_id || null }, { silent: false, reason: "create" });
+                if (!isCur()) return;
+                setSt(`Neue Sammlung „${saved.name}“ mit Schlagwort „${e.tag}“ angelegt.`, "success"); await refreshMatch();
+            },
+        }));
+        const kids = [mk("div", { cls: `${K}row-top` }, [
+            mk("div", { cls: `${K}row-info` }, [mk("span", { cls: `${K}tag-name`, text: e.tag }), e.de_hint ? mk("span", { cls: `${K}tag-hint`, text: `· ${e.de_hint}` }) : null]),
+            mk("div", { cls: `${K}row-actions` }, [mapBtn, newBtn]),
+        ])];
+        if (exp) {
+            const cols = st.loadingCols ? null : getCachedCollections();
+            if (st.loadingCols) kids.push(mk("div", { cls: `${K}map-panel mw-collections-hint`, text: "Sammlungen werden geladen…" }));
+            else if (!cols.length) kids.push(mk("div", { cls: `${K}map-panel mw-collections-hint`, text: "Noch keine Sammlungen vorhanden — nutze „+ Neue Sammlung…“." }));
+            else {
+                const sel = mk("select", { cls: `mw-collections-form-input ${K}map-select`, attrs: { "aria-label": `Sammlung für Schlagwort ${e.tag} wählen` } }, cols.map((c) => mk("option", { value: c.id, text: c.name })));
+                sel.value = cols[0].id;
+                const okBtn = mk("button", { type: "button", cls: `btn btn-primary btn-xs ${K}map-confirm-btn`, text: "Zuordnen" });
+                okBtn.disabled = busy;
+                okBtn.addEventListener("click", async () => {
+                    const tid = String(sel.value || "").trim(), af = fFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+                    if (!tid) return;
+                    st.busyTag = key; okBtn.disabled = true;
+                    const out = await postColJson(af, `/api/collections/${encodeURIComponent(tid)}`, { add_match_tag: e.tag }, "PUT");
+                    st.busyTag = "";
+                    if (!isCur()) return;
+                    if (!out.ok || !out.data?.collection) { setSt(out.error || `Zuordnung von „${e.tag}“ fehlgeschlagen.`, "error"); renderBody(); return; }
+                    const saved = upsertCollectionInCache(out.data.collection);
+                    st.expTag = "";
+                    if (saved) picker?.addCollection?.({ name: saved.name, tmdb_collection_id: saved.tmdb_collection_id || null }, { silent: false, reason: "add" });
+                    setSt(`Schlagwort „${e.tag}“ der Sammlung „${saved?.name || ""}“ zugeordnet.`, "success");
+                    await refreshMatch();
+                });
+                kids.push(mk("div", { cls: `${K}map-panel` }, [sel, okBtn]));
+            }
+        }
+        return mk("div", { cls: `${K}row ${K}tag-row`, attrs: { "data-tag": e.tag } }, kids);
+    };
+    const renderBody = () => {
+        if (!bodyEl) return;
+        bodyEl.innerHTML = "";
+        bodyEl.appendChild(mkTier(1, "1. Passende Sammlungen über Schlagwörter / Reihe", st.sug.tier1_tag_matches, "Keine direkten Schlagwort- oder Reihen-Treffer.", matchRow));
+        bodyEl.appendChild(mkTier(2, "2. Passende Sammlungen über Inhaltsbeschreibung & Titel", st.sug.tier2_text_matches, "Keine Treffer über Titel oder Beschreibung.", matchRow));
+        bodyEl.appendChild(mkTier(3, "3. Kern-Schlagwörter aus der Beschreibung (noch ohne Sammlung)", st.sug.tier3_core_tags, "Keine unzugeordneten Kern-Schlagwörter.", tagRow));
+        bodyEl.appendChild(mkTier(4, "4. Weitere Schlagwörter dieses Titels", st.sug.tier4_other_tags, "Keine weiteren Schlagwörter vorhanden.", tagRow));
+    };
+    if (!dlg._mwKwListenersBound) {
+        dlg._mwKwListenersBound = true;
+        const close = () => { dlg._mwKwGen = (dlg._mwKwGen || 0) + 1; closeNativeDialogSafe(dlg); };
+        dlg.addEventListener?.("close", () => { if (!dlg.open) dlg._mwKwGen = (dlg._mwKwGen || 0) + 1; });
+        closeBtn?.addEventListener?.("click", close); doneBtn?.addEventListener?.("click", close);
+    }
+    if (ctxEl) { const l = st.ctx.title || st.ctx.filename || ""; ctxEl.textContent = l ? `Titel: ${l}` : ""; setElementClass(ctxEl, "hidden", !l); }
+    setSt(""); showNativeDialogSafe(dlg); renderBody();
+    return dlg;
+}
+
 export function renderCollectionsPicker(container, options = {}) {
     if (!container) throw new Error("renderCollectionsPicker requires a valid container element");
     const doc = container.ownerDocument || (typeof document !== "undefined" ? document : null);
@@ -2206,6 +2694,7 @@ export function renderCollectionsPicker(container, options = {}) {
     const idPrefix = String(options.idPrefix || "mw-collections").trim() || "mw-collections";
     const showManageButton = options.showManageButton !== false;
     const onChange = typeof options.onChange === "function" ? options.onChange : null;
+    const onMatchContextChange = typeof options.onMatchContextChange === "function" ? options.onMatchContextChange : null;
     const fetchFn = options.fetch || null;
     const onManageClick = typeof options.onManageClick === "function" ? options.onManageClick : null;
 
@@ -2218,6 +2707,11 @@ export function renderCollectionsPicker(container, options = {}) {
     let renderedOptions = [];
     let isLoadingList = false;
     let loadErrorText = "";
+    let matchContext = null;
+    let destroyed = false;
+    let contextEpoch = 0;
+    const getContextEpoch = () => contextEpoch;
+    const isContextCurrent = (epoch) => !destroyed && contextEpoch === epoch;
 
     const label = createColEl(doc, "label", {
         cls: "mw-collections-label",
@@ -2238,6 +2732,17 @@ export function renderCollectionsPicker(container, options = {}) {
             else openCollectionsManageDialog({ document: doc, fetch: fetchFn });
         });
     }
+
+    const suggestionsRow = createColEl(doc, "div", {
+        id: `${idPrefix}-collections-suggestions`,
+        cls: "mw-collections-suggestions hidden",
+        attrs: { "aria-label": "Sammlungsvorschläge" },
+    });
+    const suggestErrorEl = createColEl(doc, "div", {
+        id: `${idPrefix}-collections-suggest-error`,
+        cls: "mw-collections-field-error hidden",
+        attrs: { role: "alert" },
+    });
 
     const chipsList = createColEl(doc, "div", {
         id: `${idPrefix}-collections-chips`,
@@ -2264,12 +2769,72 @@ export function renderCollectionsPicker(container, options = {}) {
     });
     const root = createColEl(doc, "div", { cls: "mw-collections-picker", attrs: { "data-collections-picker": idPrefix } }, [
         createColEl(doc, "div", { cls: "mw-collections-header" }, [label, manageBtn]),
+        suggestionsRow,
+        suggestErrorEl,
         chipsList,
         createColEl(doc, "div", { cls: "mw-collections-combobox-wrap" }, [input, listbox]),
     ]);
     container.appendChild(root);
 
     const emitChange = (reason) => { if (onChange) onChange(getSelected(), { reason }); };
+
+    function setSuggestError(msg) { suggestErrorEl.textContent = msg || ""; setElementClass(suggestErrorEl, "hidden", !msg); }
+    function isAlreadySelected(item) {
+        const key = cleanCollectionName(item?.name).toLowerCase(), tid = cleanTmdbCollectionId(item?.tmdb_collection_id);
+        return selected.some((s) => s.name.toLowerCase() === key || (tid && s.tmdb_collection_id && String(s.tmdb_collection_id) === tid));
+    }
+    function renderSuggestions() {
+        suggestionsRow.innerHTML = ""; setSuggestError("");
+        const sug = matchContext?.suggestions;
+        if (!sug) { setElementClass(suggestionsRow, "hidden", true); return; }
+        const combined = [], seen = new Set();
+        for (const [tier, list] of [[1, sug.tier1_tag_matches], [2, sug.tier2_text_matches]]) {
+            for (const item of list) {
+                const key = item.name.toLowerCase();
+                if (!seen.has(key) && !isAlreadySelected(item)) { seen.add(key); combined.push({ tier, item }); }
+            }
+        }
+        const vis = combined.slice(0, 3), nM = sug.tier1_tag_matches.length + sug.tier2_text_matches.length;
+        const nK = Math.max(Number(sug.total_keywords || 0), sug.tier3_core_tags.length + sug.tier4_other_tags.length);
+        if (!vis.length && !nK && !nM) { setElementClass(suggestionsRow, "hidden", true); return; }
+        setElementClass(suggestionsRow, "hidden", false);
+        for (const { tier, item } of vis) {
+            const rsn = formatMatchReason(item);
+            const btn = createColEl(doc, "button", { type: "button", cls: `mw-collection-suggest-chip mw-collection-suggest-chip--tier${tier}`, attrs: { "data-collection-id": item.collection_id || "", "data-collection-name": item.name, "data-match-tier": String(tier), "data-matched-via": item.matched_via || "" } }, [
+                createColEl(doc, "span", { cls: "mw-collection-suggest-name", text: `+ ${item.name}` }),
+                rsn ? createColEl(doc, "span", { cls: "mw-collection-suggest-reason", text: rsn }) : null,
+            ]);
+            btn.addEventListener("click", async () => {
+                if (btn.disabled) return;
+                const clickEpoch = contextEpoch;
+                btn.disabled = true; setSuggestError("");
+                const res = await assignSuggestedCollection(item, fetchFn, controller, { isCurrent: () => isContextCurrent(clickEpoch) });
+                if (!isContextCurrent(clickEpoch)) return;
+                if (!res.ok) { btn.disabled = false; setSuggestError(res.error); }
+            });
+            suggestionsRow.appendChild(btn);
+        }
+        if (nK > 0 || nM > 0) {
+            const kwBtn = createColEl(doc, "button", { id: `${idPrefix}-collections-keywords-btn`, type: "button", cls: "mw-collections-keywords-btn", text: `Schlagwörter & Zuordnung (${nK > 0 ? nK : nM})…` });
+            kwBtn.addEventListener("click", () => { closeDropdown(); openCollectionsKeywordsDialog({ document: doc, fetch: fetchFn, picker: controller, matchContext: getMatchContext() }); });
+            suggestionsRow.appendChild(kwBtn);
+        }
+    }
+    function setMatchContext(ctx, opts = {}) {
+        if (!opts || !opts.preserveEpoch) contextEpoch += 1;
+        if (!ctx || typeof ctx !== "object") { matchContext = null; renderSuggestions(); if (opts?.notify && onMatchContextChange) onMatchContextChange(null); return null; }
+        const sc = cleanCollectionName(ctx.showcase_prefix || ""), hasSug = Boolean(ctx.suggestions && typeof ctx.suggestions === "object"), kws = normalizeStringArray(ctx.keywords || []);
+        if (!hasSug && !sc && !kws.length) { matchContext = null; renderSuggestions(); if (opts?.notify && onMatchContextChange) onMatchContextChange(null); return null; }
+        const base = hasSug ? ctx.suggestions : { tier1_tag_matches: [], tier2_text_matches: [], tier3_core_tags: [], tier4_other_tags: kws.map((t) => ({ tag: t, de_hint: "" })), total_keywords: kws.length };
+        matchContext = { title: String(ctx.title ?? "").trim(), plot: String(ctx.plot ?? "").trim(), title_en: String(ctx.title_en ?? "").trim(), plot_en: String(ctx.plot_en ?? "").trim(), media_type: String(ctx.media_type ?? "").trim(), keywords: kws, genres: parseGenresInput(ctx.genres || []), filename: String(ctx.filename ?? ctx.project_name ?? "").trim(), showcase_prefix: sc, suggestions: normalizeSuggestionsPayload(base, sc) };
+        renderSuggestions();
+        const snap = getMatchContext();
+        if (opts?.notify && onMatchContextChange) onMatchContextChange(snap);
+        return snap;
+    }
+    function getMatchContext() {
+        return matchContext ? { ...matchContext, keywords: matchContext.keywords.slice(), genres: matchContext.genres.slice(), suggestions: normalizeSuggestionsPayload(matchContext.suggestions, "") } : null;
+    }
 
     function renderChips() {
         chipsList.innerHTML = "";
@@ -2409,8 +2974,10 @@ export function renderCollectionsPicker(container, options = {}) {
     }
 
     function setSelected(nextList, { silent = true } = {}) {
+        contextEpoch += 1;
         selected = normalizeCollectionsSelection(nextList || []);
         renderChips();
+        renderSuggestions();
         if (dropdownOpen) renderListbox();
         if (!silent) emitChange("set");
         return getSelected();
@@ -2423,10 +2990,12 @@ export function renderCollectionsPicker(container, options = {}) {
         const existing = selected.find((c) => c.name.toLowerCase() === candidate.name.toLowerCase());
         if (existing) {
             if (!existing.tmdb_collection_id && candidate.tmdb_collection_id) existing.tmdb_collection_id = candidate.tmdb_collection_id;
+            renderSuggestions();
             return false;
         }
         selected.push(candidate);
         renderChips();
+        renderSuggestions();
         if (dropdownOpen) renderListbox();
         if (!silent) emitChange(reason);
         return true;
@@ -2439,18 +3008,56 @@ export function renderCollectionsPicker(container, options = {}) {
         selected = selected.filter((c) => c.name.toLowerCase() !== key);
         if (selected.length === before) return false;
         renderChips();
+        renderSuggestions();
         if (dropdownOpen) renderListbox();
         if (!silent) emitChange(selected.length === 0 ? "clear" : "remove");
         return true;
     }
 
     function clear({ silent = false } = {}) {
+        contextEpoch += 1;
         const hadAny = selected.length > 0;
         selected = [];
         input.value = "";
         renderChips();
+        renderSuggestions();
         if (dropdownOpen) renderListbox();
         if (!silent && hadAny) emitChange("clear");
+    }
+
+    function syncSuggestionsWithCacheEvent(eventInfo) {
+        if (!matchContext || !matchContext.suggestions) return false;
+        const sug = matchContext.suggestions;
+        let changed = false;
+        const updateTier = (arr) => {
+            if (eventInfo.type === "delete") {
+                const delId = String(eventInfo.id || "");
+                const delKey = cleanCollectionName(eventInfo.name || "").toLowerCase();
+                const next = arr.filter((m) => !(delId && m.collection_id && m.collection_id === delId) && !(delKey && m.name.toLowerCase() === delKey));
+                if (next.length !== arr.length) changed = true;
+                return next;
+            }
+            if ((eventInfo.type === "rename" || eventInfo.type === "upsert") && eventInfo.collection) {
+                const col = eventInfo.collection;
+                const oldKey = cleanCollectionName(eventInfo.oldName || col.name).toLowerCase();
+                const colKey = col.name.toLowerCase();
+                return arr.map((m) => {
+                    const hitById = Boolean(col.id && m.collection_id && m.collection_id === col.id);
+                    const hitByName = m.name.toLowerCase() === oldKey || m.name.toLowerCase() === colKey;
+                    if (hitById || hitByName) {
+                        if (m.name !== col.name || m.collection_id !== col.id || m.tmdb_collection_id !== (col.tmdb_collection_id || null)) {
+                            changed = true;
+                        }
+                        return { ...m, collection_id: col.id || m.collection_id, name: col.name, tmdb_collection_id: col.tmdb_collection_id || m.tmdb_collection_id || null };
+                    }
+                    return m;
+                });
+            }
+            return arr;
+        };
+        sug.tier1_tag_matches = updateTier(sug.tier1_tag_matches);
+        sug.tier2_text_matches = updateTier(sug.tier2_text_matches);
+        return changed;
     }
 
     function handleCacheEvent(eventInfo) {
@@ -2471,7 +3078,10 @@ export function renderCollectionsPicker(container, options = {}) {
             selected = selected.filter((c) => c.name.toLowerCase() !== delKey);
             if (selected.length !== before) mutated = true;
         }
+        const sugChanged = syncSuggestionsWithCacheEvent(eventInfo);
         if (mutated) { renderChips(); emitChange("sync"); }
+        if (mutated || sugChanged || eventInfo.type === "refresh") renderSuggestions();
+        if (sugChanged && onMatchContextChange) onMatchContextChange(getMatchContext());
         if (dropdownOpen) renderListbox();
     }
 
@@ -2519,21 +3129,28 @@ export function renderCollectionsPicker(container, options = {}) {
     };
     doc.addEventListener?.("click", handleDocClick);
     renderChips();
+    renderSuggestions();
 
     const controller = {
         container,
-        elements: { root, label, manageBtn, chipsList, input, listbox },
+        elements: { root, label, manageBtn, suggestionsRow, chipsList, input, listbox },
         getSelected,
         setSelected,
         addCollection,
         removeCollection,
         clear,
+        setMatchContext,
+        getMatchContext,
+        getContextEpoch,
+        isContextCurrent,
         openDropdown: () => openDropdown({ triggerLazyLoad: true }),
         closeDropdown,
         isOpen: () => dropdownOpen,
-        refreshFromCache: () => { if (dropdownOpen) renderListbox(); },
+        refreshFromCache: () => { renderSuggestions(); if (dropdownOpen) renderListbox(); },
         _handleCacheEvent: handleCacheEvent,
         destroy() {
+            destroyed = true;
+            contextEpoch += 1;
             mountedCollectionPickers.delete(controller);
             doc.removeEventListener?.("click", handleDocClick);
         },
@@ -2569,4 +3186,5 @@ export default {
     renderCollectionsPicker,
     openCollectionsNewDialog,
     openCollectionsManageDialog,
+    openCollectionsKeywordsDialog,
 };

@@ -134,19 +134,20 @@ test('AK2: Direct movie/doku URL hit in searchSeries() opens openFilmWizard and 
     assert.ok(doc.getElementById('context-movie').classList.contains('hidden'));
 });
 
-test('AK6: Cache-Busting ?v=148 is synchronous across index.html, app.js (12) and film_wizard.js (3), and ROADMAP #111 & #115 are done', () => {
+test('AK6: Cache-Busting ?v>=148 is synchronous across index.html, app.js (12) and film_wizard.js (3), and ROADMAP #111 & #115 are done', () => {
     const html = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/index.html'), 'utf8');
     const app = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/app.js'), 'utf8');
     const wiz = fs.readFileSync(path.join(REPO_ROOT, 'gui/static/js/film_wizard.js'), 'utf8');
     const md = fs.readFileSync(path.join(REPO_ROOT, 'ROADMAP.md'), 'utf8');
 
-    assert.match(html, /href="style\.css\?v=148"/);
-    assert.match(html, /src="app\.js\?v=148"/);
+    const styleV = html.match(/href="style\.css\?v=(\d+)"/)?.[1];
+    const appV = html.match(/src="app\.js\?v=(\d+)"/)?.[1];
+    assert.ok(Number(styleV) >= 148 && styleV === appV);
     assert.match(html, /href="utilities\.css\?v=1"/);
-    const appV = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-    const wizV = [...wiz.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-    assert.ok(appV.length === 12 && appV.every((v) => v === '148'));
-    assert.ok(wizV.length === 3 && wizV.every((v) => v === '148'));
+    const appImports = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
+    const wizImports = [...wiz.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
+    assert.ok(appImports.length === 12 && appImports.every((v) => v === appV));
+    assert.ok(wizImports.length === 3 && wizImports.every((v) => v === appV));
 
     const i111 = md.indexOf('## 111. Serien-Suche bei Zielkategorie `Doku-Serien`: `type=tv` statt Einzeldoku-Suche (`type=doku`)');
     const i112 = md.indexOf('## 112.');

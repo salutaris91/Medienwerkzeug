@@ -5902,3 +5902,41 @@ body.theme-superfood-light {
 .mw-collection-delete-emby-label, .mw-collection-import-choice, .mw-collection-import-title-label { display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text-main); cursor: pointer; }
 dialog.mw-collections-import-dialog { width: min(760px, 94vw); }
 .mw-collection-import-unmatched { padding: 6px 8px; border-radius: var(--radius-sm); border-left: 3px solid var(--collection-badge-pending-border); background: var(--bg-card); }
+
+/* ==========================================================================
+   ROADMAP #114 E2: Schnell-Chips, 4-Stufen-Schlagwort-Fenster & Regel-Editor
+   ========================================================================== */
+:root { --collection-suggest-bg: var(--collection-chip-bg); --collection-suggest-fg: var(--text-main); --collection-suggest-sub-fg: var(--text-muted); --collection-suggest-border: var(--text-muted); }
+body.theme-superfood-light { --collection-suggest-bg: #ffffff; --collection-suggest-fg: var(--text-main); --collection-suggest-sub-fg: var(--text-muted); --collection-suggest-border: var(--primary); }
+.mw-collections-suggestions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mw-collections-suggestions.hidden, .mw-collections-keywords-context.hidden, .mw-rules-suggestions.hidden, .mw-rules-search-results.hidden, .mw-rules-item-pills.hidden, .mw-rules-items-status.hidden { display: none; }
+.mw-collection-suggest-chip { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px dashed var(--collection-suggest-border); background: var(--collection-suggest-bg); color: var(--collection-suggest-fg); font-size: 0.8rem; line-height: 1.3; cursor: pointer; }
+.mw-collection-suggest-chip:hover:not(:disabled), .mw-rules-suggest-pill:hover:not(:disabled) { background: var(--bg-hover); border-style: solid; border-color: var(--artwork-focus-ring, var(--primary)); }
+.mw-collection-suggest-name { font-weight: 600; color: var(--collection-suggest-fg); }
+.mw-collection-suggest-reason { font-size: 0.74rem; color: var(--collection-suggest-sub-fg); }
+.mw-collections-keywords-btn { margin-left: auto; padding: 4px 10px; border-radius: var(--radius-sm); border: 1px solid var(--collection-suggest-border); background: var(--collection-btn-secondary-bg); color: var(--text-main); font-size: 0.78rem; font-weight: 500; cursor: pointer; }
+.mw-collections-keywords-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--artwork-focus-ring, var(--primary)); }
+dialog.mw-collections-keywords-dialog { width: min(740px, 94vw); }
+.mw-collections-keywords-context { padding: 8px 18px; font-size: 0.82rem; color: var(--collection-suggest-sub-fg); background: var(--collection-surface-bg); border-bottom: 1px solid var(--border-glass); }
+.mw-keywords-tier { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-light); background: var(--collection-surface-bg); }
+.mw-keywords-tier-title { margin: 0; font-size: 0.86rem; font-weight: 600; color: var(--text-main); }
+.mw-keywords-tier-list, .mw-rules-section, .mw-rules-suggestions, .mw-rules-items-row, .mw-rules-exclude-row { display: flex; flex-direction: column; gap: 6px; }
+.mw-keywords-row { display: flex; flex-direction: column; gap: 6px; padding: 7px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); color: var(--text-main); }
+.mw-keywords-match-row, .mw-keywords-row-top { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mw-keywords-row-info, .mw-keywords-row-actions, .mw-keywords-map-panel { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mw-keywords-row-name, .mw-keywords-tag-name { font-size: 0.84rem; font-weight: 600; color: var(--text-main); }
+.mw-keywords-row-reason, .mw-keywords-tag-hint { font-size: 0.78rem; color: var(--collection-suggest-sub-fg); }
+.mw-keywords-map-select { min-width: 180px; width: auto; padding: 4px 8px; font-size: 0.8rem; }
+.mw-keywords-empty { margin: 0; }
+.mw-collections-rules-panel { border: 1px solid var(--border-glass); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--collection-surface-bg); }
+.mw-collections-rules-summary { cursor: pointer; font-size: 0.84rem; font-weight: 600; color: var(--text-main); user-select: none; }
+.mw-collections-rules-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.mw-rules-sub-label { font-size: 0.78rem; font-weight: 600; color: var(--text-main); }
+.mw-rules-pill-group, .mw-rules-search-row, .mw-rules-guardrail-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mw-rules-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border-light); background: var(--collection-chip-bg); color: var(--collection-chip-fg); font-size: 0.78rem; }
+.mw-rules-pill-remove { border: none; background: transparent; color: var(--collection-chip-fg); font-size: 0.9rem; line-height: 1; cursor: pointer; padding: 0 2px; }
+.mw-rules-suggest-pill { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; border: 1px dashed var(--collection-suggest-border); background: var(--collection-suggest-bg); color: var(--collection-suggest-fg); font-size: 0.78rem; cursor: pointer; }
+.mw-rules-search-input { flex: 1 1 200px; }
+.mw-rules-mt-label { display: inline-flex; align-items: center; gap: 5px; font-size: 0.8rem; color: var(--text-main); cursor: pointer; }
+.mw-collection-suggest-chip:focus-visible, .mw-collections-keywords-btn:focus-visible, .mw-rules-suggest-pill:focus-visible, .mw-rules-pill-remove:focus-visible, dialog.mw-collections-dialog select:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
+@media (forced-colors: active) { .mw-collection-suggest-chip, .mw-collections-keywords-btn, .mw-rules-pill, .mw-rules-suggest-pill, dialog.mw-collections-keywords-dialog { border: 1px solid ButtonText; forced-color-adjust: auto; } }
