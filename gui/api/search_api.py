@@ -1020,12 +1020,23 @@ def handle_api_artwork_candidates():
         return jsonify({"error": str(e)}), 502
 
 
+def _match_for_entry(fields_or_res, *, media_type, filename, showcase_prefix, extra=None, collections=None):
+    from gui.core.collection_matcher import evaluate_collection_matches
+    s = extra if extra is not None else fields_or_res
+    return evaluate_collection_matches(
+        title=fields_or_res.get("title", ""), plot=fields_or_res.get("plot", ""), keywords=s.get("keywords") or [],
+        genres=fields_or_res.get("genres") or [], media_type=media_type or "movie", title_en=s.get("title_en", ""),
+        plot_en=s.get("plot_en", ""), filename=filename, showcase_prefix=showcase_prefix or s.get("showcase_prefix", ""), collections=collections,
+    )
+
+
 @search_api.route('/metadata/fetch', methods=['GET', 'POST'])
 def handle_api_metadata_fetch():
     try:
         params = request.get_json(silent=True) or {}
     except Exception:
         params = {}
+    if not isinstance(params, dict): params = {}
     query = request.args
     media_type = query.get("media_type") or params.get("media_type") or ""
     provider = query.get("provider") or params.get("provider") or ""
@@ -1035,11 +1046,24 @@ def handle_api_metadata_fetch():
             providers = json.loads(query.get("providers"))
         except Exception:
             providers = None
+    fn = str(query.get("filename") or query.get("project_name") or params.get("filename") or params.get("project_name") or "").strip()
+    sp = str(query.get("showcase_prefix") or params.get("showcase_prefix") or "").strip()
+    ri = params.get("include_suggestions") if "include_suggestions" in params else query.get("include_suggestions")
+    opt_in = bool(fn or sp or ri is True or (isinstance(ri, str) and ri.strip().lower() in ("1", "true", "yes")))
 
     result = {}
     try:
         if providers and isinstance(providers, (list, tuple, dict)) and (not media_type or media_type in ("movie", "doku")):
             result = mw_metadata.fetch_movie_comparison_data(providers)
+            if isinstance(result, dict) and isinstance(result.get("providers"), dict):
+                try:
+                    from gui.core.collections import list_collections
+                    cols = list_collections()
+                    for e in result["providers"].values():
+                        if isinstance(e, dict) and e.get("status") == "ok":
+                            e["collection_suggestions"] = _match_for_entry(e.get("fields") or {}, media_type=media_type or "movie", filename=fn, showcase_prefix=sp, extra=e, collections=cols)
+                except Exception as exc:
+                    log_message(f"⚠️ [Sammlungen] Matching übersprungen: {exc}")
         elif media_type == "tv":
             show_id = query.get("show_id", "") or str(params.get("show_id", "") or "")
             result = mw_metadata.fetch_show_nfo_data(provider, show_id)
@@ -1051,6 +1075,11 @@ def handle_api_metadata_fetch():
             season = query.get("season", "") or str(params.get("season", "") or "")
             episode = query.get("episode", "") or str(params.get("episode", "") or "")
             result = mw_metadata.fetch_episode_nfo_data(provider, show_id, season, episode)
+        if not providers and media_type in ("movie", "doku", "tv") and isinstance(result, dict) and not result.get("error") and ("keywords" in result or opt_in):
+            try:
+                result = {**result, "collection_suggestions": _match_for_entry(result, media_type=media_type, filename=fn, showcase_prefix=sp)}
+            except Exception as exc:
+                log_message(f"⚠️ [Sammlungen] Matching übersprungen: {exc}")
     except Exception as e:
         result = {"error": str(e)}
 

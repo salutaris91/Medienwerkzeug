@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=148';
-import { cleanSeriesName } from './js/utils.js?v=148';
-import { formatBytes } from './js/format.js?v=148';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=148';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=148';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=148';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=148';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=148';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=148';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=148';
+import { applyTheme } from './js/theme.js?v=149';
+import { cleanSeriesName } from './js/utils.js?v=149';
+import { formatBytes } from './js/format.js?v=149';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=149';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=149';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=149';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=149';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=149';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=149';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=149';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=148';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=148';
+} from './js/nfo_editor.js?v=149';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=149';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -121,6 +121,33 @@ function formatCollectionsForOverride(list) {
             ? { name: c.name, tmdb_collection_id: c.tmdb_collection_id }
             : { name: c.name }
     ));
+}
+
+function applyPickerMatchContextSafe(picker, meta, { mediaType = "movie", title = "", plot = "", filename = "", fallbackPrefix = "" } = {}) {
+    if (!picker || typeof picker.setMatchContext !== "function") return;
+    if (!meta) { picker.setMatchContext(null); return; }
+    const sp = (typeof meta.showcase_prefix === "string" && meta.showcase_prefix.trim())
+        ? meta.showcase_prefix.trim()
+        : ((typeof meta.detected_collection_prefix === "string" && meta.detected_collection_prefix.trim())
+            ? meta.detected_collection_prefix.trim()
+            : (fallbackPrefix || ""));
+    const kws = Array.isArray(meta.keywords) ? meta.keywords : [];
+    if (!meta.collection_suggestions && kws.length === 0 && !sp) { picker.setMatchContext(null); return; }
+    const genres = Array.isArray(meta.genres)
+        ? meta.genres
+        : (Array.isArray(meta.metadata_genres) ? meta.metadata_genres : []);
+    picker.setMatchContext({
+        suggestions: meta.collection_suggestions || null,
+        title: title || meta.title || meta.name || "",
+        plot: plot || meta.plot || "",
+        title_en: meta.title_en || "",
+        plot_en: meta.plot_en || "",
+        media_type: mediaType,
+        keywords: kws,
+        genres,
+        filename: filename || "",
+        showcase_prefix: sp,
+    });
 }
 
 function ensureSeriesCollectionsPicker() {
@@ -386,6 +413,7 @@ let currentScannedHasInefficientVideo = false;
 let currentScannedCodecKnown = false;
 let currentScannedLocalMetadata = null;
 let currentScannedFileDurationSeconds = null;
+let currentScannedDetectedCollectionPrefix = null;
 let currentProjectHasInefficientVideo = false;
 let currentProjectCodecKnown = false;
 let currentShowProfileAutoH265 = null;
@@ -2092,6 +2120,7 @@ function initViews() {
                                 codecChecked: projCtx.codecChecked,
                                 localMetadata: projCtx.localMetadata,
                                 fileDurationSeconds: projCtx.fileDurationSeconds,
+                                detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
                                 smartConversionDefault: isSmartConversionEnabled(),
                                 resolveDefaultDestinationId: (mt) => (
                                     mt === "doku"
@@ -2112,6 +2141,9 @@ function initViews() {
                         document.getElementById("series-pcloud-destination").value = getCatIdBySub("/Serien", "2");
                         document.getElementById("series-search-query").value = cleanedQuery;
                         ensureSeriesCollectionsPicker();
+    if (seriesCollectionsPicker && typeof seriesCollectionsPicker.setMatchContext === "function") {
+        seriesCollectionsPicker.setMatchContext(null);
+    }
                         detectExistingSeries(currentProject);
                         updateSizeEstimation("series");
                         triggerQualityHintUpdates();
@@ -3206,6 +3238,7 @@ async function scanProject(project) {
         currentScannedCodecKnown = false;
         currentScannedLocalMetadata = null;
         currentScannedFileDurationSeconds = null;
+        currentScannedDetectedCollectionPrefix = null;
     }
     updateProjectProcessingStatus(activeProjectsProcessing);
     const title = document.getElementById("current-project-title");
@@ -3298,6 +3331,9 @@ async function scanProject(project) {
         currentScannedFileDurationSeconds = (typeof data.file_duration_seconds === "number" && data.file_duration_seconds > 0)
             ? Math.round(data.file_duration_seconds)
             : null;
+        currentScannedDetectedCollectionPrefix = (typeof data.detected_collection_prefix === "string" && data.detected_collection_prefix.trim())
+            ? data.detected_collection_prefix.trim()
+            : null;
         if (scanCodecKnown) {
             applySmartConversionDefault(currentScannedHasInefficientVideo, { codecKnown: true });
         } else if (hasExplicitScanCodec && data.has_inefficient_video === true) {
@@ -3315,6 +3351,7 @@ async function scanProject(project) {
                     codecChecked: scanCodecKnown,
                     localMetadata: currentScannedLocalMetadata,
                     fileDurationSeconds: currentScannedFileDurationSeconds,
+                    detectedCollectionPrefix: currentScannedDetectedCollectionPrefix,
                     smartConversionDefault: isSmartConversionEnabled(),
                 });
             }
@@ -3591,6 +3628,7 @@ function openMovieOrDokuFromSeriesSearch(targetMediaType, showObj, wizardQuery, 
             isDir: projCtx.isDir, videoFilenames: projCtx.videoFilenames,
             hasInefficientCodec: projCtx.hasInefficientCodec, codecChecked: projCtx.codecChecked,
             localMetadata: projCtx.localMetadata, fileDurationSeconds: projCtx.fileDurationSeconds,
+            detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
             smartConversionDefault: isSmartConversionEnabled(),
             resolveDefaultDestinationId: (mt) => (mt === "doku" ? getCatIdBySub("/Dokus/Einzelne Dokus", "3") : getCatIdBySub("/Filme", "1")),
             onMediaTypeChange: handleWizardMediaTypeChange, onSwitchToSeries: switchWizardProjectToSeries,
@@ -3830,6 +3868,9 @@ async function selectShow(show) {
     window.currentShowHasCustomProfile = false;
     currentShowProfileAutoH265 = null;
     ensureSeriesCollectionsPicker();
+    if (seriesCollectionsPicker && typeof seriesCollectionsPicker.setMatchContext === "function") {
+        seriesCollectionsPicker.setMatchContext(null);
+    }
     const hasExplicitShowCollections = Array.isArray(show?.metadata_collections);
     if (hasExplicitShowCollections) {
         setSeriesCollectionsState(show.metadata_collections, { asBaseline: true });
@@ -3917,9 +3958,15 @@ async function selectShow(show) {
         if (seriesNfoTitle) seriesNfoTitle.value = show.title || "";
         if (seriesNfoYear) seriesNfoYear.value = show.year || "";
         if (seriesNfoPlot) seriesNfoPlot.value = show.plot || "";
+        if (currentScannedDetectedCollectionPrefix) {
+            applyPickerMatchContextSafe(ensureSeriesCollectionsPicker(), { showcase_prefix: currentScannedDetectedCollectionPrefix }, { mediaType: "tvshow", title: show.title || show.name || "", plot: show.plot || "", filename: currentProject || "" });
+        }
     } else {
         // Fetch and populate show NFO metadata (background thread, guarded)
-        fetch(`/api/metadata/fetch?media_type=tv&provider=${encodeURIComponent(show.provider)}&show_id=${encodeURIComponent(show.id)}`)
+        let tvFetchUrl = `/api/metadata/fetch?media_type=tv&provider=${encodeURIComponent(show.provider)}&show_id=${encodeURIComponent(show.id)}`;
+        if (currentProject) tvFetchUrl += `&filename=${encodeURIComponent(currentProject)}`;
+        if (currentScannedDetectedCollectionPrefix) tvFetchUrl += `&showcase_prefix=${encodeURIComponent(currentScannedDetectedCollectionPrefix)}`;
+        fetch(tvFetchUrl)
             .then(res => {
                 if (currentRequestId !== selectShowRequestId) return null;
                 return res.json();
@@ -3929,6 +3976,7 @@ async function selectShow(show) {
                 if (seriesNfoTitle && data.title) seriesNfoTitle.value = data.title;
                 if (seriesNfoYear && data.year) seriesNfoYear.value = data.year;
                 if (seriesNfoPlot) seriesNfoPlot.value = data.plot || "";
+                applyPickerMatchContextSafe(ensureSeriesCollectionsPicker(), data, { mediaType: "tvshow", title: data.title || show.name || "", plot: data.plot || "", filename: currentProject || "", fallbackPrefix: currentScannedDetectedCollectionPrefix || "" });
             })
             .catch(err => {
                 console.error("Error fetching show NFO preview:", err);
@@ -12014,6 +12062,9 @@ function resolveWizardProjectContext(projectName) {
             hasInefficientCodec = currentScannedHasInefficientVideo;
             codecChecked = true;
         }
+        const matchPrefix = (typeof match.detected_collection_prefix === "string" && match.detected_collection_prefix.trim())
+            ? match.detected_collection_prefix.trim()
+            : ((projectName && currentScannedProject === projectName) ? currentScannedDetectedCollectionPrefix : null);
         return {
             isDir: Boolean(match.is_dir),
             videoFilenames: getInboxItemVideoFilenames(match),
@@ -12021,6 +12072,7 @@ function resolveWizardProjectContext(projectName) {
             codecChecked,
             localMetadata: (projectName && currentScannedProject === projectName) ? currentScannedLocalMetadata : undefined,
             fileDurationSeconds: (projectName && currentScannedProject === projectName) ? currentScannedFileDurationSeconds : undefined,
+            detectedCollectionPrefix: matchPrefix,
         };
     }
     if (projectName && currentScannedProject === projectName) {
@@ -12031,6 +12083,7 @@ function resolveWizardProjectContext(projectName) {
             codecChecked: Boolean(currentScannedCodecKnown),
             localMetadata: currentScannedLocalMetadata,
             fileDurationSeconds: currentScannedFileDurationSeconds,
+            detectedCollectionPrefix: currentScannedDetectedCollectionPrefix,
         };
     }
     return {
@@ -12040,6 +12093,7 @@ function resolveWizardProjectContext(projectName) {
         codecChecked: false,
         localMetadata: undefined,
         fileDurationSeconds: undefined,
+        detectedCollectionPrefix: null,
     };
 }
 
@@ -12712,6 +12766,9 @@ function updateBulkActionsBarUI() {
                     codecChecked: typeof item.codec_checked === "boolean"
                         ? item.codec_checked
                         : (typeof item.has_inefficient_codec === "boolean" ? true : undefined),
+                    detectedCollectionPrefix: (typeof item.detected_collection_prefix === "string" && item.detected_collection_prefix.trim())
+                        ? item.detected_collection_prefix.trim()
+                        : undefined,
                 }));
 
                 const firstIsDoku = queueItems.length > 0 && queueItems[0].mediaType === "doku";
@@ -17537,6 +17594,9 @@ function openNfoAgentModal(path, options = {}) {
         nfoAgentMovieEditor.clearFieldSources();
     }
     setNfoAgentCollectionsState([], { asBaseline: true });
+    if (nfoAgentCollectionsPicker && typeof nfoAgentCollectionsPicker.setMatchContext === "function") {
+        nfoAgentCollectionsPicker.setMatchContext(null);
+    }
     syncNfoAgentCollectionsVisibility();
     syncSeriesNfoAgentFskLookupLink();
     nfoAgentFieldSources = {};
@@ -17648,6 +17708,8 @@ function openNfoAgentModal(path, options = {}) {
             }
             const initialSource = data.metadata_source === "nfo" ? "existing_nfo" : (data.metadata_source || "missing");
             setNfoAgentCollectionsState(data.metadata_collections || [], { asBaseline: true });
+            const scanPrefix = typeof data.detected_collection_prefix === "string" ? data.detected_collection_prefix.trim() : "";
+            applyPickerMatchContextSafe(ensureNfoAgentCollectionsPicker(), data, { mediaType: data.type === "movie" ? "movie" : "tvshow", title: data.metadata_name || data.suggested_search_name || "", plot: data.metadata_plot || "", filename: pathBasename || "", fallbackPrefix: scanPrefix });
             syncNfoAgentCollectionsVisibility();
             setNfoAgentFieldSource("title", data.metadata_name ? initialSource : "missing");
             setNfoAgentFieldSource("year", data.metadata_year ? initialSource : "missing");
@@ -17961,6 +18023,12 @@ function loadNfoAgentDetails(id, provider, type, season) {
     } else {
         url = `/api/metadata/fetch?media_type=movie&provider=${provider}&movie_id=${id}`;
     }
+    const agentBasename = String(nfoAgentCurrentPath || "").split(/[\\/]/).filter(Boolean).pop() || "";
+    const agentScanPrefix = (nfoAgentScanData && typeof nfoAgentScanData.detected_collection_prefix === "string")
+        ? nfoAgentScanData.detected_collection_prefix.trim()
+        : "";
+    if (agentBasename) url += `&filename=${encodeURIComponent(agentBasename)}`;
+    if (agentScanPrefix) url += `&showcase_prefix=${encodeURIComponent(agentScanPrefix)}`;
 
     fetch(url)
         .then(res => res.json())
@@ -17989,6 +18057,7 @@ function loadNfoAgentDetails(id, provider, type, season) {
                 const fskSelect = document.getElementById("nfo-agent-show-fsk");
                 if (fskSelect) fskSelect.value = meta.fsk || "";
             }
+            applyPickerMatchContextSafe(ensureNfoAgentCollectionsPicker(), meta, { mediaType: type === "movie" ? "movie" : "tvshow", title: metadataTitle, plot: meta.plot || "", filename: agentBasename, fallbackPrefix: agentScanPrefix });
             setNfoAgentFieldSource("title", metadataTitle ? "metadata_provider" : "metadata_provider_missing");
             setNfoAgentFieldSource("year", meta.year ? "metadata_provider" : "metadata_provider_missing");
             setNfoAgentFieldSource("plot", meta.plot ? "metadata_provider" : "metadata_provider_missing");

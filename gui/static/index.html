@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=148">
+    <link rel="stylesheet" href="style.css?v=149">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -2258,6 +2258,7 @@ group_add:
             <textarea id="collections-new-description" class="mw-collections-form-textarea" rows="3" maxlength="2000" placeholder="Optionale Beschreibung der Sammlung…"></textarea>
             <p id="collections-new-description-hint" class="mw-collections-hint">Sammlungs-Beschreibungen werden lokal im Profil gespeichert und bei aktiver Emby-Anbindung beim Abgleich an Emby übertragen.</p>
         </div>
+        <div id="collections-new-rules-host" class="mw-collections-rules-host"></div>
         <div id="collections-new-form-error" class="mw-collections-form-error hidden" role="alert"></div>
         <div class="mw-collections-dialog-footer">
             <button type="button" id="btn-collections-new-cancel" class="btn btn-secondary">Abbrechen</button>
@@ -2299,7 +2300,20 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=148"></script>
+<dialog id="collections-keywords-dialog" class="mw-collections-dialog mw-collections-keywords-dialog" aria-labelledby="collections-keywords-title">
+    <div class="mw-collections-dialog-header">
+        <h2 id="collections-keywords-title" class="mw-collections-dialog-title">Schlagwörter &amp; Zuordnung</h2>
+        <button type="button" id="btn-collections-keywords-close" class="btn btn-secondary btn-sm mw-collections-close-btn" aria-label="Schlagwort-Fenster schließen">&times;</button>
+    </div>
+    <div id="collections-keywords-context" class="mw-collections-keywords-context hidden"></div>
+    <div id="collections-keywords-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
+    <div id="collections-keywords-body" class="mw-collections-manage-list mw-collections-keywords-body"></div>
+    <div class="mw-collections-dialog-footer">
+        <button type="button" id="btn-collections-keywords-done" class="btn btn-secondary">Schließen</button>
+    </div>
+</dialog>
+
+    <script type="module" src="app.js?v=149"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
