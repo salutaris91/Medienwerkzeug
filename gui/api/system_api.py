@@ -904,14 +904,21 @@ def api_conversion_recommendations():
 @system_api.route('/profiles', methods=['GET', 'POST'])
 def api_profiles():
     import os
-    import json
     from flask import request, jsonify
-    from gui.core.utils import load_settings
-    from gui.core.persistence import get_data_dir_path
+    from gui.core.utils import load_settings, resolve_confined_profile_path
+    import gui.core.persistence as persistence
+    from gui.core.persistence import get_data_dir_path, profiles_lock
+    from gui.api.project_api import invalidate_inbox_cache
 
     settings = load_settings()
     default_profiles_dir = os.path.join(get_data_dir_path(), 'profiles')
     profiles_dir = settings.get("profiles_path", default_profiles_dir)
+
+    if not isinstance(profiles_dir, str) or not profiles_dir.strip():
+        profiles_dir = default_profiles_dir
+    elif profiles_dir.rstrip("/\\") and os.path.islink(profiles_dir.rstrip("/\\")):
+        log_message(f"⚠️ Profilordner '{profiles_dir}' ist ein Symlink (nicht erlaubt), nutze Standardpfad '{default_profiles_dir}'.")
+        profiles_dir = default_profiles_dir
 
     # If the configured path doesn't exist, we fallback to default to avoid errors
     if not os.path.exists(profiles_dir):
@@ -922,41 +929,91 @@ def api_profiles():
             profiles_dir = default_profiles_dir
             os.makedirs(profiles_dir, exist_ok=True)
 
+    if profiles_dir.rstrip("/\\") and os.path.islink(profiles_dir.rstrip("/\\")):
+        log_message(f"⚠️ Standard-Profilordner '{profiles_dir}' ist ein Symlink (nicht erlaubt).")
+        if request.method == 'POST':
+            return jsonify({"status": "error", "message": "Ungültiges Profilverzeichnis (Symlink nicht erlaubt)."}), 400
+        return jsonify({"profiles": []})
 
     if request.method == 'GET':
         profiles = []
-        for f in os.listdir(profiles_dir):
-            if f.endswith('.json'):
+        sentinel = {"__mw_invalid_profile__": True}
+        with profiles_lock:
+            entries = sorted(os.listdir(profiles_dir))
+            for f in entries:
+                if not f.endswith('.json'):
+                    continue
                 try:
-                    with open(os.path.join(profiles_dir, f), 'r') as file:
-                        data = json.load(file)
-                        profiles.append({"filename": f, "data": data})
-                except Exception as e:
-                    log_message(f"⚠️ Profil-Datei konnte nicht geladen werden: {f} ({e})")
+                    candidate_real = resolve_confined_profile_path(profiles_dir, f)
+                except ValueError as e:
+                    log_message(f"⚠️ Überspringe ungültigen Profil-Eintrag: {f} ({e})")
+                    continue
+                if not os.path.isfile(candidate_real) or os.path.islink(candidate_real):
+                    continue
+                if os.path.islink(candidate_real + ".bak") or os.path.islink(candidate_real + ".tmp"):
+                    log_message(f"⚠️ Überspringe Profil-Eintrag mit Symlink-Begleitdatei: {f}")
+                    continue
+                data = persistence.read_json_file(candidate_real, profiles_lock, default_data=sentinel)
+                if not isinstance(data, dict) or "__mw_invalid_profile__" in data:
+                    log_message(f"⚠️ Profil-Datei konnte nicht geladen werden: {f}")
+                    continue
+                profiles.append({"filename": f, "data": data})
         return jsonify({"profiles": profiles})
 
     elif request.method == 'POST':
-        action = request.json.get("action")
-        filename = request.json.get("filename")
-        if not filename or not filename.endswith('.json'):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"status": "error", "message": "Ungültige JSON-Anfrage."}), 400
+
+        action = payload.get("action")
+        filename = payload.get("filename")
+        try:
+            candidate_real = resolve_confined_profile_path(profiles_dir, filename)
+        except ValueError:
             return jsonify({"status": "error", "message": "Ungültiger Dateiname."}), 400
 
-        filepath = os.path.join(profiles_dir, filename)
-
         if action == "delete":
-            if os.path.exists(filepath):
-                os.remove(filepath)
-            from gui.api.project_api import invalidate_inbox_cache
-            invalidate_inbox_cache()
+            deleted_any = False
+            delete_error = None
+            with profiles_lock:
+                raw_joined = os.path.join(profiles_dir, filename)
+                if os.path.islink(raw_joined) or os.path.islink(candidate_real):
+                    return jsonify({"status": "error", "message": "Ungültiger Profil-Pfad (Symlink nicht erlaubt)."}), 400
+                companions = (candidate_real + ".bak", candidate_real + ".tmp")
+                for companion in companions:
+                    if os.path.islink(companion):
+                        return jsonify({"status": "error", "message": "Ungültiger Profil-Pfad (Symlink nicht erlaubt)."}), 400
+                for target in (candidate_real, *companions):
+                    if os.path.isfile(target) and not os.path.islink(target):
+                        try:
+                            os.remove(target)
+                            deleted_any = True
+                        except OSError as e:
+                            log_message(f"❌ Fehler beim Löschen der Profildatei '{os.path.basename(target)}': {e}")
+                            delete_error = e
+                            break
+            if deleted_any or delete_error is None:
+                invalidate_inbox_cache()
+            if delete_error is not None:
+                return jsonify({"status": "error", "message": f"Profil konnte nicht vollständig gelöscht werden: {delete_error}"}), 500
             return jsonify({"status": "success"})
 
         elif action == "save":
-            data = request.json.get("data")
-            if not data:
-                return jsonify({"status": "error", "message": "Keine Daten übergeben."}), 400
-            with open(filepath, 'w') as file:
-                json.dump(data, file, indent=2)
-            from gui.api.project_api import invalidate_inbox_cache
+            data = payload.get("data")
+            if not isinstance(data, dict) or not data:
+                return jsonify({"status": "error", "message": "Keine gültigen Profildaten übergeben."}), 400
+            with profiles_lock:
+                raw_joined = os.path.join(profiles_dir, filename)
+                if (
+                    os.path.islink(raw_joined)
+                    or os.path.islink(candidate_real)
+                    or os.path.islink(candidate_real + ".bak")
+                    or os.path.islink(candidate_real + ".tmp")
+                ):
+                    return jsonify({"status": "error", "message": "Ungültiger Profil-Pfad (Symlink nicht erlaubt)."}), 400
+                ok = persistence.write_json_file(candidate_real, profiles_lock, data)
+            if not ok:
+                return jsonify({"status": "error", "message": "Profil konnte nicht gespeichert werden."}), 500
             invalidate_inbox_cache()
             return jsonify({"status": "success"})
 

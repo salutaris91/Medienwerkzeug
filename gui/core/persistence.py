@@ -12,6 +12,7 @@ settings_lock = threading.Lock()
 jobs_state_lock = threading.Lock()
 action_log_lock = threading.Lock()
 sync_ledger_lock = threading.Lock()
+profiles_lock = threading.RLock()
 
 # Support mocking settings in legacy unit tests
 _MOCK_SETTINGS = None

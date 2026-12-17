@@ -5,12 +5,12 @@ import {
     renderCollectionsPicker,
     normalizeCollectionsSelection,
     upsertCollectionInCache,
-} from './nfo_editor.js?v=147';
-import { formatBytes } from './format.js?v=147';
+} from './nfo_editor.js?v=148';
+import { formatBytes } from './format.js?v=148';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=147';
+} from './preview_render.js?v=148';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
