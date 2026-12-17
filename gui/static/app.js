@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=147';
-import { cleanSeriesName } from './js/utils.js?v=147';
-import { formatBytes } from './js/format.js?v=147';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=147';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=147';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=147';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=147';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=147';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=147';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=147';
+import { applyTheme } from './js/theme.js?v=148';
+import { cleanSeriesName } from './js/utils.js?v=148';
+import { formatBytes } from './js/format.js?v=148';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=148';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=148';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=148';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=148';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=148';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=148';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=148';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=147';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=147';
+} from './js/nfo_editor.js?v=148';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=148';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -3569,6 +3569,46 @@ let currentSearchSeriesController = null;
 let lastSearchSeriesQuery = "";
 let searchSeriesRequestSeq = 0;
 
+function openMovieOrDokuFromSeriesSearch(targetMediaType, showObj, wizardQuery, isDokuContext) {
+    const wizardMediaType = (targetMediaType === "doku" || isDokuContext) ? "doku" : "movie";
+    if (typeof openFilmWizard === "function" && document.getElementById("modal-film-wizard")) {
+        document.querySelectorAll(".context-panel").forEach(c => c.classList.add("hidden"));
+        if (currentProject && typeof handleWizardMediaTypeChange === "function") {
+            handleWizardMediaTypeChange(currentProject, wizardMediaType);
+        }
+        const defaultDestId = wizardMediaType === "doku"
+            ? getCatIdBySub("/Dokus/Einzelne Dokus", "3")
+            : getCatIdBySub("/Filme", "1");
+        for (const id of ["movie-nas-destination", "movie-pcloud-destination"]) {
+            const el = document.getElementById(id);
+            if (el) el.value = defaultDestId;
+        }
+        const movieQueryInput = document.getElementById("movie-search-query");
+        if (movieQueryInput) movieQueryInput.value = wizardQuery;
+        const projCtx = resolveWizardProjectContext(currentProject);
+        openFilmWizard({
+            mediaType: wizardMediaType, query: wizardQuery, projectName: currentProject,
+            isDir: projCtx.isDir, videoFilenames: projCtx.videoFilenames,
+            hasInefficientCodec: projCtx.hasInefficientCodec, codecChecked: projCtx.codecChecked,
+            localMetadata: projCtx.localMetadata, fileDurationSeconds: projCtx.fileDurationSeconds,
+            smartConversionDefault: isSmartConversionEnabled(),
+            resolveDefaultDestinationId: (mt) => (mt === "doku" ? getCatIdBySub("/Dokus/Einzelne Dokus", "3") : getCatIdBySub("/Filme", "1")),
+            onMediaTypeChange: handleWizardMediaTypeChange, onSwitchToSeries: switchWizardProjectToSeries,
+            onProcessSuccess: () => connectLogStream(), onPersistOptions: saveConversionSettings,
+            onClosed: () => { if (typeof window.goHome === "function") window.goHome(); }, onLog: appendConsoleLog
+        });
+        return true;
+    }
+
+    document.querySelectorAll(".context-panel").forEach(c => c.classList.add("hidden"));
+    document.getElementById("context-movie").classList.remove("hidden");
+    const movieHeader = document.getElementById("context-movie-header");
+    if (movieHeader) { movieHeader.textContent = "Doku verarbeiten"; movieHeader.innerText = "Doku verarbeiten"; }
+    document.getElementById("movie-search-query").value = wizardQuery;
+    selectMovie(showObj);
+    return false;
+}
+
 async function searchSeries() {
     const query = document.getElementById("series-search-query").value.trim();
     const resultsContainer = document.getElementById("series-search-results");
@@ -3594,10 +3634,10 @@ async function searchSeries() {
 
         const destId = getCatIdBySub("/Dokus/Doku-Serien", "4");
         const nasDestSelect = document.getElementById("series-nas-destination");
-        const isDokuDest = nasDestSelect && nasDestSelect.value === destId;
+        const isDokuDest = Boolean(nasDestSelect && nasDestSelect.value === destId);
         const isDokuQuery = query.toLowerCase().includes("doku") || query.toLowerCase().includes("dokumentation");
-        const isDokuMode = isDokuDest || isDokuQuery || currentProjectIsDoku;
-        const searchType = isDokuMode ? "doku" : "tv";
+        const isDokuContext = Boolean(isDokuDest || isDokuQuery || currentProjectIsDoku);
+        const searchType = "tv";
 
         const response = await fetch(`/api/search?type=${searchType}&q=${encodeURIComponent(query)}`, {
             signal: localController.signal
@@ -3630,16 +3670,8 @@ async function searchSeries() {
             };
 
             resultsContainer.innerHTML = "";
-            if (targetMediaType === "movie") {
-                document.querySelectorAll(".context-panel").forEach(c => c.classList.add("hidden"));
-                document.getElementById("context-movie").classList.remove("hidden");
-                const movieHeader = document.getElementById("context-movie-header");
-                if (movieHeader) {
-                    movieHeader.textContent = "Doku verarbeiten";
-                    movieHeader.innerText = "Doku verarbeiten";
-                }
-                document.getElementById("movie-search-query").value = query;
-                selectMovie(showObj);
+            if (targetMediaType === "movie" || targetMediaType === "doku") {
+                openMovieOrDokuFromSeriesSearch(targetMediaType, showObj, isUrlSearch ? query : showObj.name, isDokuContext);
             } else {
                 selectShow(showObj);
             }
@@ -3649,14 +3681,10 @@ async function searchSeries() {
         let html = "";
         data.forEach(item => {
             let badge = "";
-            if (isDokuMode) {
-                if (item.media_type === "movie") {
-                    badge = `<span class="badge badge-movie" style="background: var(--primary); padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-right: 8px;">Film</span>`;
-                } else if (item.media_type === "tv" && item.provider === "mediathek") {
-                    badge = `<span class="badge badge-mediathek" style="background: #e67e22; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-right: 8px;">Mediathek</span>`;
-                } else {
-                    badge = `<span class="badge badge-series" style="background: #2ecc71; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-right: 8px;">Serie</span>`;
-                }
+            if (item.media_type === "movie") {
+                badge = `<span class="badge badge-movie" style="background: var(--primary); padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-right: 8px;">Film</span>`;
+            } else if (item.media_type === "doku") {
+                badge = `<span class="badge badge-movie" style="background: var(--primary); padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-right: 8px;">Doku</span>`;
             }
 
             const escapedId = escapeHTML(item.id);
@@ -3690,21 +3718,19 @@ async function searchSeries() {
                     provider: item.getAttribute("data-provider")
                 };
 
-                if (targetMediaType === "movie") {
-                    document.querySelectorAll(".context-panel").forEach(c => c.classList.add("hidden"));
-                    document.getElementById("context-movie").classList.remove("hidden");
-                    const movieHeader = document.getElementById("context-movie-header");
-                    if (movieHeader) {
-                        movieHeader.textContent = "Doku verarbeiten";
-                        movieHeader.innerText = "Doku verarbeiten";
+                if (targetMediaType === "movie" || targetMediaType === "doku") {
+                    const openedWizard = openMovieOrDokuFromSeriesSearch(
+                        targetMediaType,
+                        showObj,
+                        isUrlSearch ? query : showObj.name,
+                        isDokuContext
+                    );
+                    if (!openedWizard) {
+                        setTimeout(() => {
+                            const panel = document.getElementById("selected-movie-panel");
+                            if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }, 200);
                     }
-                    document.getElementById("movie-search-query").value = showObj.name;
-                    selectMovie(showObj);
-
-                    setTimeout(() => {
-                        const panel = document.getElementById("selected-movie-panel");
-                        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }, 200);
                 } else {
                     selectShow(showObj);
 

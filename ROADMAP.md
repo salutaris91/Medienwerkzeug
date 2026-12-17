@@ -2730,7 +2730,7 @@ Mittel (KI-Provider-Adapter + `clearlogo.png`-Erzeugung + Schritt-3-UI-Anbindung
 
 ## 111. Serien-Suche bei Zielkategorie `Doku-Serien`: `type=tv` statt Einzeldoku-Suche (`type=doku`)
 
-- [ ] **Status:** Offen (Nebenbefund aus dem Live-Handtest `alpha-Centauri` am 2026-12-09)
+- [x] **Status:** erledigt (2026-12-17 — `searchSeries()` fragt durchgängig `type=tv` ab; Einzelfilm-/Einzeldoku-URL-Treffer öffnen via `openFilmWizard` statt `#context-movie`; `?v=148`)
 
 **Einordnung / Priorität:** Mittel — verhindert leere oder falsche Einzel-Film-Treffer im Serien-Assistenten, wenn vor der Suche bereits `Doku-Serien` als Ziel gewählt wurde oder ein Projekt als Doku vorerkannt ist.
 
@@ -2822,7 +2822,7 @@ Mittel bis gestuft (Stufe 0 Sendeplatz-Präfixe & KiKA-Titelbereinigung eigenst�
 
 ## 115. Sicherheits- & Persistenz-Härtung für bestehende Serien-Profile (`api_profiles`)
 
-- [ ] **Status:** Offen (Tech-Schuld-Befund aus `[advocatus]` W6 in der Kreativteam-Beratung zu `ROADMAP #112` am 2026-12-10)
+- [x] **Status:** erledigt (2026-12-17 — `profiles_lock` (`RLock`), `resolve_confined_profile_path` in `utils.py`, gehärtetes `api_profiles` in `system_api.py` mit HTTP-`400`-Traversal-/Symlink-/Payload-Abwehr & atomarer `.bak`-Wiederherstellung)
 
 **Einordnung / Priorität:** Mittel — gezielte Härtung eines älteren Bestands-Endpunkts ohne Funktionsänderung nach außen.
 

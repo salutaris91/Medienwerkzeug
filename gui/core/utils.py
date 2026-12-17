@@ -48,30 +48,87 @@ def parse_conf_file(filepath):
         print(f"Error parsing legacy conf file {filepath}: {e}")
     return data
 
+def resolve_confined_profile_path(profiles_dir: str, filename: str) -> str:
+    """
+    Validates a profile directory and JSON filename and returns the resolved real path
+    confined strictly inside `profiles_dir` without following symlinks.
+    """
+    if not isinstance(profiles_dir, str) or not profiles_dir.strip():
+        raise ValueError("Ungültiges Profilverzeichnis.")
+    trimmed_dir = profiles_dir.rstrip("/\\")
+    if trimmed_dir and os.path.islink(trimmed_dir):
+        raise ValueError("Ungültiges Profilverzeichnis (Symlink nicht erlaubt).")
+
+    if not isinstance(filename, str):
+        raise ValueError("Ungültiger Profil-Dateiname.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in filename):
+        raise ValueError("Ungültiger Profil-Dateiname (Steuerzeichen nicht erlaubt).")
+    if "/" in filename or "\\" in filename or (os.altsep and os.altsep in filename):
+        raise ValueError("Ungültiger Profil-Dateiname (Pfadtrenner nicht erlaubt).")
+    if os.path.basename(filename) != filename or not filename.endswith(".json"):
+        raise ValueError("Ungültiger Profil-Dateiname (nur .json-Dateinamen erlaubt).")
+
+    stem = filename[:-5]
+    if not stem or not stem.strip() or stem.strip() in {".", ".."}:
+        raise ValueError("Ungültiger Profil-Dateiname.")
+
+    raw_joined = os.path.join(profiles_dir, filename)
+    if os.path.islink(raw_joined):
+        raise ValueError("Ungültiger Profil-Pfad (Symlink nicht erlaubt).")
+
+    base_real = os.path.realpath(profiles_dir)
+    raw_candidate = os.path.join(base_real, filename)
+    if os.path.islink(raw_candidate):
+        raise ValueError("Ungültiger Profil-Pfad (Symlink nicht erlaubt).")
+
+    candidate_real = os.path.realpath(raw_candidate)
+    try:
+        common = os.path.commonpath([base_real, candidate_real])
+    except ValueError as exc:
+        raise ValueError("Profil-Pfad liegt außerhalb des erlaubten Verzeichnisses.") from exc
+
+    if common != base_real or os.path.dirname(candidate_real) != base_real:
+        raise ValueError("Profil-Pfad liegt außerhalb des erlaubten Verzeichnisses.")
+
+    return candidate_real
+
 def get_profiles_dir():
     settings = load_settings()
     default_dir = os.path.join(DATA_DIR, "profiles")
     path = settings.get("profiles_path", default_dir)
-    if not path or not path.strip():
+    if not isinstance(path, str) or not path.strip():
         path = default_dir
     os.makedirs(path, exist_ok=True)
     return path
 
 def load_show_profile(show_name):
     clean_name = clean_show_name(show_name)
-    local_path = os.path.join(get_profiles_dir(), f"{clean_name}.json")
-    
+    sentinel = {"__mw_invalid_profile__": True}
     profile = None
-    if os.path.exists(local_path):
-        try:
-            with open(local_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                profile = data
-            else:
-                print(f"Profil {local_path} hat unerwartetes Format (kein Objekt), wird ignoriert.")
-        except Exception as e:
-            print(f"Error loading show profile from {local_path}: {e}")
+
+    try:
+        local_path = resolve_confined_profile_path(get_profiles_dir(), f"{clean_name}.json")
+    except ValueError as e:
+        print(f"Ungültiger Profilpfad für '{show_name}': {e}")
+        local_path = None
+
+    if local_path:
+        bak_path = local_path + ".bak"
+        tmp_path = local_path + ".tmp"
+        with persistence.profiles_lock:
+            if os.path.islink(local_path) or os.path.islink(bak_path) or os.path.islink(tmp_path):
+                print(f"Ungültiger Profilpfad (Symlink nicht erlaubt) für '{show_name}'.")
+            elif not os.path.exists(local_path) and os.path.exists(bak_path):
+                bak_data = persistence.read_json_file(bak_path, persistence.profiles_lock, default_data=sentinel)
+                if isinstance(bak_data, dict) and "__mw_invalid_profile__" not in bak_data:
+                    persistence.write_json_file(local_path, persistence.profiles_lock, bak_data)
+                    profile = bak_data
+            elif os.path.exists(local_path) or os.path.exists(bak_path):
+                data = persistence.read_json_file(local_path, persistence.profiles_lock, default_data=sentinel)
+                if isinstance(data, dict) and "__mw_invalid_profile__" not in data:
+                    profile = data
+                else:
+                    print(f"Profil {local_path} hat unerwartetes Format oder ist ungültig, wird ignoriert.")
 
     # Fallback to legacy config
     if not profile:
@@ -132,15 +189,19 @@ def load_show_profile(show_name):
     return profile
 
 def save_show_profile(show_name, profile_data):
-    clean_name = clean_show_name(show_name)
-    local_path = os.path.join(get_profiles_dir(), f"{clean_name}.json")
-    try:
-        with open(local_path, "w", encoding="utf-8") as f:
-            json.dump(profile_data, f, indent=4, ensure_ascii=False)
-        return True
-    except Exception as e:
-        print(f"Error saving show profile to {local_path}: {e}")
+    if not isinstance(profile_data, dict):
         return False
+    clean_name = clean_show_name(show_name)
+    try:
+        local_path = resolve_confined_profile_path(get_profiles_dir(), f"{clean_name}.json")
+    except ValueError as e:
+        print(f"Error saving show profile for '{show_name}': {e}")
+        return False
+    with persistence.profiles_lock:
+        if os.path.islink(local_path) or os.path.islink(local_path + ".bak") or os.path.islink(local_path + ".tmp"):
+            print(f"Error saving show profile for '{show_name}': Symlink nicht erlaubt.")
+            return False
+        return persistence.write_json_file(local_path, persistence.profiles_lock, profile_data)
 
 def load_konv_history():
     if os.path.exists(HISTORY_FILE):
