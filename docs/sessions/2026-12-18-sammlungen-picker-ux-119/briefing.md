@@ -6,11 +6,7 @@ approved_on: 2026-12-18
 approval_quote: "ja Frewigabe, egren starten"
 roadmap_item: "119"
 session: "2026-12-18-sammlungen-picker-ux-119"
-open_decisions:
-  - id: "A1"
-    question: "Soll „Beispiel-Filme ▾“ in dieser Runde wie empfohlen immer bekannte Filme zur Erklärung des Schlagworts zeigen (Film-only, Serien-Beispiele später in ROADMAP #119), oder bereits jetzt im Serien-Kontext Serien-Beispiele laden?"
-    status: "approved"
-    resolution: "Film-only („Beispiel-Filme ▾“ mit beliebten Filmen über alle Einstiege; Serien-Beispiele später unter ROADMAP #119), freigegeben durch Alex am 2026-12-18 („ja Frewigabe, egren starten“)."
+decision_a1: "Film-only („Beispiel-Filme ▾“ mit beliebten Filmen über alle Einstiege; Serien-Beispiele später unter ROADMAP #119)"
 ---
 
 # Feature Briefing: Selbsterklärender Sammlungs-Picker, Alltagssprache-Regel-Editor, 1-Klick-Film-Beispiele & Katalog-Schärfung (`ROADMAP #119`, Option 3)
