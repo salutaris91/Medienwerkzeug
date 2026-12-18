@@ -114,7 +114,13 @@ export function parseGenresInput(rawValue) {
         for (const item of rawValue) {
             const cleaned = String(item ?? "").trim();
             if (!cleaned) continue;
-            const key = cleaned.toLowerCase();
+            const key = cleaned
+                .normalize("NFKC")
+                .toLowerCase()
+                .replace(/[\u2010-\u2015\u2212-]+/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+            if (!key) continue;
             if (!seen.has(key)) {
                 seen.add(key);
                 result.push(cleaned);
@@ -1092,6 +1098,8 @@ let sharedCollectionsLoaded = false;
 let sharedCollectionsInFlight = null;
 const mountedCollectionPickers = new Set();
 let activeManageDialogRefresh = null;
+const keywordPreviewCache = new Map();
+const keywordPreviewInFlight = new Map();
 
 function createColEl(doc, tag, opts = {}, children = []) {
     const el = doc.createElement(tag);
@@ -1110,6 +1118,18 @@ function createColEl(doc, tag, opts = {}, children = []) {
         if (child) el.appendChild(child);
     }
     return el;
+}
+
+function createColSvg(doc, attrs = {}, paths = []) {
+    const mkSvg = (t) => (typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", t) : doc.createElement(t));
+    const svg = mkSvg("svg");
+    for (const [k, v] of Object.entries(attrs)) safeSetAttribute(svg, k, String(v));
+    for (const pathAttrs of paths) {
+        const pathEl = mkSvg("path");
+        for (const [k, v] of Object.entries(pathAttrs)) safeSetAttribute(pathEl, k, String(v));
+        svg.appendChild(pathEl);
+    }
+    return svg;
 }
 
 function cleanCollectionName(rawName) {
@@ -1384,6 +1404,8 @@ export function resetCollectionsCache() {
     sharedCollectionsInFlight = null;
     mountedCollectionPickers.clear();
     activeManageDialogRefresh = null;
+    keywordPreviewCache.clear();
+    keywordPreviewInFlight.clear();
 }
 
 export async function ensureCollectionsLoaded(fetchFn, { force = false } = {}) {
@@ -1504,6 +1526,97 @@ function normalizeSuggestionsPayload(raw, prefix = "") {
     return { tier1_tag_matches: t1, tier2_text_matches: t2, tier3_core_tags: t3, tier4_other_tags: t4, total_keywords: Number.isFinite(tot) && tot >= 0 ? Math.round(tot) : (t3.length + t4.length) };
 }
 
+async function fetchKeywordPreview(fetchFn, rawTag) {
+    const tag = cleanCollectionName(rawTag);
+    const key = tag.toLowerCase();
+    if (!key) return { state: "empty", movies: [] };
+    if (keywordPreviewCache.has(key)) return keywordPreviewCache.get(key);
+    if (keywordPreviewInFlight.has(key)) return keywordPreviewInFlight.get(key);
+    const activeFetch = typeof fetchFn === "function"
+        ? fetchFn
+        : (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+    if (!activeFetch) return { state: "error", movies: [] };
+    const reqPromise = (async () => {
+        try {
+            const res = await activeFetch(`/api/collections/keywords/preview?tag=${encodeURIComponent(tag)}&limit=6`);
+            if (!res || !res.ok) return { state: "error", movies: [] };
+            const data = typeof res.json === "function" ? await res.json().catch(() => null) : null;
+            if (!data || typeof data !== "object") return { state: "error", movies: [] };
+            const rawMovies = Array.isArray(data.movies) ? data.movies : [];
+            const movies = rawMovies
+                .slice(0, 6)
+                .map((m) => ({
+                    title: cleanCollectionName(m?.title || ""),
+                    year: String(m?.year ?? "").trim(),
+                }))
+                .filter((m) => m.title);
+            const result = data.found && movies.length > 0
+                ? { state: "found", movies }
+                : { state: "empty", movies: [] };
+            keywordPreviewCache.set(key, result);
+            return result;
+        } catch (err) {
+            if (typeof console !== "undefined" && typeof console.warn === "function") {
+                console.warn("[Sammlungen] Beispiel-Filme konnten nicht geladen werden:", err);
+            }
+            return { state: "error", movies: [] };
+        } finally {
+            if (keywordPreviewInFlight.get(key) === reqPromise) keywordPreviewInFlight.delete(key);
+        }
+    })();
+    keywordPreviewInFlight.set(key, reqPromise);
+    return reqPromise;
+}
+
+function buildKeywordExamplesPanel(doc, panelId, entry, cls) {
+    const mk = (t, o, c) => createColEl(doc, t, o, c);
+    const state = entry?.state || "loading";
+    if (state === "found" && Array.isArray(entry?.movies) && entry.movies.length > 0) {
+        return mk("div", { id: panelId, cls }, [
+            mk("div", { cls: "mw-keywords-examples-title", text: "Beliebte Filme mit diesem Schlagwort:" }),
+            mk("ul", { cls: "mw-keywords-examples-list", attrs: { role: "list" } }, entry.movies.slice(0, 6).map((m) => mk("li", {
+                cls: "mw-keywords-examples-item",
+                text: m.year ? `${m.title} (${m.year})` : m.title,
+            }))),
+        ]);
+    }
+    const statusText = state === "loading"
+        ? "Filme werden geladen…"
+        : state === "empty"
+            ? "Keine Beispiel-Filme gefunden — das Schlagwort ist selten oder sehr speziell."
+            : "Beispiel-Filme derzeit nicht verfügbar.";
+    return mk("div", { id: panelId, cls }, [
+        mk("div", {
+            cls: "mw-keywords-examples-status mw-collections-hint",
+            text: statusText,
+            attrs: { role: "status", "aria-live": "polite" },
+        }),
+    ]);
+}
+
+function bindDialogInlineEscapeGuard(dialog, tryCloseInline) {
+    let suppressNextCancel = false;
+    dialog.addEventListener?.("keydown", (e) => {
+        if (!e || e.key !== "Escape") return;
+        if (tryCloseInline()) {
+            suppressNextCancel = true;
+            Promise.resolve().then(() => { suppressNextCancel = false; });
+            e.preventDefault?.();
+            e.stopPropagation?.();
+        }
+    });
+    dialog.addEventListener?.("cancel", (e) => {
+        if (suppressNextCancel) {
+            suppressNextCancel = false;
+            e?.preventDefault?.();
+            return;
+        }
+        if (tryCloseInline()) {
+            e?.preventDefault?.();
+        }
+    });
+}
+
 function createCollectionRulesEditor(doc, opts = {}) {
     const mk = (t, o, c) => createColEl(doc, t, o, c), R = "mw-rules-";
     const fFn = typeof opts.fetch === "function" ? opts.fetch : (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
@@ -1512,17 +1625,53 @@ function createCollectionRulesEditor(doc, opts = {}) {
     const ms = typeof opts.debounceMs === "number" ? Math.max(0, opts.debounceMs) : 250;
     const pre = String(opts.idPrefix || "mw-col-rules"), cid = String(opts.collectionId || "").trim(), nItems = Number(opts.itemsCount || 0);
     const getName = typeof opts.getCurrentName === "function" ? opts.getCurrentName : () => "";
+    const getDesc = typeof opts.getCurrentDescription === "function" ? opts.getCurrentDescription : () => "";
 
     let tags = normalizeStringArray(opts.initialMatchTags), terms = normalizeStringArray(opts.initialMatchTerms);
     let mtypes = normalizeRuleMediaTypes(opts.initialMediaTypes), exGenres = normalizeStringArray(opts.initialExcludeGenres);
-    let dirty = Boolean(opts.markDirty), sTags = [], sTerms = [], hints = {}, kRes = [], iTags = [], dead = false;
-    const timers = { n: null, k: null }, gens = { n: 0, k: 0 };
+    let dirty = Boolean(opts.markDirty), sTags = [], sTerms = [], sWordTerms = [], hints = {}, kRes = [], iTags = [], dead = false;
+    let cachedName = cleanCollectionName(getName());
+    let openPreviewTag = "", pendingPreviewFocusKey = "";
+    const previewStates = new Map();
+    let previewBtnByTag = new Map();
+    const timers = { n: null, k: null }, gens = { n: 0, k: 0, p: 0 };
 
     const details = mk("details", { cls: "mw-collections-rules-panel" });
     if (opts.openByDefault || tags.length || terms.length || mtypes.length || exGenres.length) { details.open = true; safeSetAttribute(details, "open", ""); }
     const tagsW = mk("div", { cls: `${R}pill-group` }), termsW = mk("div", { cls: `${R}pill-group` });
     const sugW = mk("div", { cls: `${R}suggestions hidden` }), sugP = mk("div", { cls: `${R}pill-group` });
-    const sIn = mk("input", { id: `${pre}-kw-search`, type: "text", cls: `mw-collections-form-input ${R}search-input`, placeholder: "Schlagwort oder Begleitwort suchen / eingeben…", attrs: { autocomplete: "off", "aria-label": "Schlagwort oder Begleitwort hinzufügen" } });
+    const helpText = mk("span", {
+        id: `${pre}-help-text`,
+        cls: `${R}help-text`,
+        text: "Tipp: Schlagwörter sind auf Englisch (z. B. „zombie“). Ab 2 Zeichen wird live gesucht; mit Komma fügst du mehrere Begriffe auf einmal hinzu.",
+    });
+    const tmdbLink = mk("a", {
+        id: `${pre}-tmdb-link`,
+        cls: `${R}ext-link`,
+        text: "Auf TMDb suchen ↗",
+        attrs: { target: "_blank", rel: "noopener noreferrer", href: "https://www.themoviedb.org/search" },
+    });
+    const googleLink = mk("a", {
+        id: `${pre}-google-link`,
+        cls: `${R}ext-link`,
+        text: "Auf Google suchen ↗",
+        attrs: { target: "_blank", rel: "noopener noreferrer", href: "https://www.google.com/search?q=tmdb+movie+keywords+english" },
+    });
+    const helpRow = mk("div", { cls: `${R}help-row` }, [helpText, mk("span", { cls: `${R}ext-links` }, [tmdbLink, googleLink])]);
+    const sIn = mk("input", {
+        id: `${pre}-kw-search`,
+        type: "text",
+        cls: `mw-collections-form-input ${R}search-input`,
+        placeholder: "Schlagwort oder Begleitwort suchen / eingeben…",
+        attrs: {
+            autocomplete: "off",
+            autocorrect: "off",
+            autocapitalize: "none",
+            spellcheck: "false",
+            "aria-label": "Schlagwort oder Begleitwort hinzufügen",
+            "aria-describedby": `${pre}-help-text`,
+        },
+    });
     const sResW = mk("div", { cls: `${R}pill-group ${R}search-results hidden` });
     const iStat = mk("div", { cls: `mw-collections-hint ${R}items-status hidden`, attrs: { role: "status", "aria-live": "polite" } });
     const iPills = mk("div", { cls: `${R}pill-group ${R}item-pills hidden` });
@@ -1540,13 +1689,36 @@ function createCollectionRulesEditor(doc, opts = {}) {
     const exIn = mk("input", { id: `${pre}-exclude-genres`, type: "text", cls: `mw-collections-form-input ${R}exclude-input`, value: exGenres.join(", "), placeholder: "z. B. Komödie, Animation", attrs: { autocomplete: "off" } });
     exIn.addEventListener("input", () => { exGenres = parseGenresInput(exIn.value); markDirty(); });
 
+    const syncResearchLinks = (nameOverride) => {
+        if (nameOverride !== undefined) {
+            cachedName = cleanCollectionName(nameOverride);
+        } else {
+            cachedName = cleanCollectionName(getName());
+        }
+        const query = cleanCollectionName(sIn.value) || cachedName;
+        const tmdbHref = query
+            ? `https://www.themoviedb.org/search?query=${encodeURIComponent(query)}`
+            : "https://www.themoviedb.org/search";
+        const googleHref = query
+            ? `https://www.google.com/search?q=${encodeURIComponent(`${query} tmdb keywords english`)}`
+            : "https://www.google.com/search?q=tmdb+movie+keywords+english";
+        safeSetAttribute(tmdbLink, "href", tmdbHref);
+        tmdbLink.href = tmdbHref;
+        safeSetAttribute(googleLink, "href", googleHref);
+        googleLink.href = googleHref;
+    };
+
     const getSnapshot = () => ({ match_tags: tags.slice(), match_terms: terms.slice(), media_types: mtypes.slice(), exclude_genres: parseGenresInput(exIn.value), dirty });
     const markDirty = () => { dirty = true; opts.onStateChange?.(getSnapshot()); };
     const hasV = (arr, v) => arr.some((x) => x.toLowerCase() === v.toLowerCase());
     const addV = (arr, raw) => {
         let ch = false;
         for (const p of String(raw || "").split(/[,;]/).map(cleanCollectionName).filter(Boolean)) if (!hasV(arr, p)) { arr.push(p); ch = true; }
-        if (ch) { markDirty(); renderAll(); }
+        if (ch) {
+            markDirty();
+            renderAll();
+            if (arr === tags) scheduleRuleSuggestions();
+        }
         return ch;
     };
     const mkBtn = (cls, text, attrs, fn) => { const b = mk("button", { type: "button", cls, text, attrs }); b.addEventListener("click", fn); return b; };
@@ -1560,7 +1732,9 @@ function createCollectionRulesEditor(doc, opts = {}) {
                 mk("span", { cls: `${R}pill-text`, text: h ? `${v} · ${h}` : v }),
                 mkBtn(`${R}pill-remove`, "×", { "aria-label": `${kind === "tag" ? "Schlagwort" : "Begleitwort"} „${v}“ entfernen` }, () => {
                     if (kind === "tag") tags = tags.filter((t) => t.toLowerCase() !== v.toLowerCase()); else terms = terms.filter((t) => t.toLowerCase() !== v.toLowerCase());
-                    markDirty(); renderAll();
+                    markDirty();
+                    renderAll();
+                    if (kind === "tag") scheduleRuleSuggestions();
                 }),
             ]));
         }
@@ -1568,56 +1742,176 @@ function createCollectionRulesEditor(doc, opts = {}) {
     const renderBtnList = (w, items, host = w) => { w.innerHTML = ""; setElementClass(host, "hidden", !items.length); items.forEach((b) => w.appendChild(b)); };
     const renderAll = () => {
         renderSel(tagsW, tags, "tag"); renderSel(termsW, terms, "term");
+        const mergedTerms = [];
+        const seenTerms = new Set();
+        for (const term of [...sTerms, ...sWordTerms]) {
+            const key = term.toLowerCase();
+            if (!seenTerms.has(key) && !hasV(terms, term)) {
+                seenTerms.add(key);
+                mergedTerms.push(term);
+            }
+        }
         renderBtnList(sugP, [
             ...sTags.filter((t) => !hasV(tags, t)).map((t) => mkBtn(`${R}suggest-pill is-tag`, hintOf(t) ? `+ ${t} (${hintOf(t)})` : `+ ${t}`, { "data-suggest-kind": "tag", "data-suggest-value": t }, () => addV(tags, t))),
-            ...sTerms.filter((t) => !hasV(terms, t)).map((t) => mkBtn(`${R}suggest-pill is-term`, `+ ${t}`, { "data-suggest-kind": "term", "data-suggest-value": t }, () => addV(terms, t))),
+            ...mergedTerms.map((t) => mkBtn(`${R}suggest-pill is-term`, `+ ${t}`, { "data-suggest-kind": "term", "data-suggest-value": t }, () => addV(terms, t))),
         ], sugW);
-        renderBtnList(sResW, kRes.filter((r) => !hasV(tags, r.tag)).map((r) => {
+        const visibleHits = kRes.filter((r) => !hasV(tags, r.tag));
+        if (openPreviewTag && !visibleHits.some((r) => r.tag.toLowerCase() === openPreviewTag)) {
+            openPreviewTag = "";
+        }
+        previewBtnByTag = new Map();
+        renderBtnList(sResW, visibleHits.map((r, idx) => {
             if (r.de_hint) hints[r.tag] = r.de_hint;
-            return mkBtn(`${R}suggest-pill is-tag is-search-hit`, r.de_hint ? `+ ${r.tag} (${r.de_hint})` : `+ ${r.tag}`, { "data-search-tag": r.tag }, () => { clearTimer("k"); addV(tags, r.tag); sIn.value = ""; kRes = []; renderAll(); });
+            const key = r.tag.toLowerCase();
+            const isOpen = openPreviewTag === key;
+            const panelId = `${pre}-search-examples-${idx}`;
+            const addBtn = mkBtn(
+                `${R}suggest-pill is-tag is-search-hit`,
+                r.de_hint ? `+ ${r.tag} (${r.de_hint})` : `+ ${r.tag}`,
+                { "data-search-tag": r.tag },
+                () => {
+                    clearTimer("k");
+                    gens.p += 1;
+                    openPreviewTag = "";
+                    sIn.value = "";
+                    kRes = [];
+                    syncResearchLinks();
+                    addV(tags, r.tag);
+                }
+            );
+            const pvBtn = mkBtn(
+                `${COL_BTN_XS}mw-keywords-examples-btn ${R}examples-btn${isOpen ? " is-open" : ""}`,
+                "Beispiel-Filme ▾",
+                {
+                    "data-preview-tag": r.tag,
+                    "aria-expanded": isOpen ? "true" : "false",
+                    "aria-controls": panelId,
+                },
+                async () => {
+                    if (openPreviewTag === key) {
+                        gens.p += 1;
+                        openPreviewTag = "";
+                        pendingPreviewFocusKey = key;
+                        renderAll();
+                        return;
+                    }
+                    const pvGen = ++gens.p;
+                    openPreviewTag = key;
+                    if (keywordPreviewCache.has(key)) {
+                        previewStates.set(key, keywordPreviewCache.get(key));
+                        renderAll();
+                        return;
+                    }
+                    previewStates.set(key, { state: "loading", movies: [] });
+                    renderAll();
+                    const result = await fetchKeywordPreview(fFn, r.tag);
+                    if (dead || pvGen !== gens.p || openPreviewTag !== key) return;
+                    previewStates.set(key, result);
+                    renderAll();
+                }
+            );
+            previewBtnByTag.set(key, pvBtn);
+            const rowChildren = [mk("div", { cls: `${R}search-hit-top` }, [addBtn, pvBtn])];
+            if (isOpen) {
+                const entry = previewStates.get(key) || keywordPreviewCache.get(key) || { state: "loading", movies: [] };
+                rowChildren.push(buildKeywordExamplesPanel(doc, panelId, entry, `${R}examples`));
+            }
+            return mk("div", { cls: `${R}search-hit-item` }, rowChildren);
         }));
+        if (pendingPreviewFocusKey) {
+            const targetBtn = previewBtnByTag.get(pendingPreviewFocusKey);
+            pendingPreviewFocusKey = "";
+            targetBtn?.focus?.();
+        }
         renderBtnList(iPills, iTags.filter((r) => !hasV(tags, r.tag)).map((r) => {
             if (r.de_hint) hints[r.tag] = r.de_hint;
             return mkBtn(`${R}suggest-pill is-tag is-item-hit`, `+ ${r.tag} · ${r.count}/${r.inspected} Titel`, { "data-item-tag": r.tag }, () => addV(tags, r.tag));
         }));
     };
     const clearTimer = (k) => { if (timers[k] !== null) { clrT(timers[k]); timers[k] = null; } gens[k] += 1; };
-    const cancelPending = () => { clearTimer("n"); clearTimer("k"); };
+    const cancelPending = () => { clearTimer("n"); clearTimer("k"); gens.p += 1; };
     const debounce = (k, raw, onClear, run) => {
         if (timers[k] !== null) { clrT(timers[k]); timers[k] = null; }
         const g = ++gens[k], q = cleanCollectionName(raw);
         if (dead || !fFn || q.length < 2) { onClear(); renderAll(); return; }
         timers[k] = setT(async () => { timers[k] = null; if (!dead && g === gens[k]) { await run(q, g); if (!dead && g === gens[k]) renderAll(); } }, ms);
     };
-    const scheduleNameSuggestions = (raw) => debounce("n", raw, () => { sTags = []; sTerms = []; }, async (q, g) => {
-        const out = await postColJson(fFn, "/api/collections/suggest-rules", cid ? { name: q, collection_id: cid, include_items: false } : { name: q, include_items: false });
-        if (dead || g !== gens.n) return;
-        sTags = out.ok && out.data ? normalizeStringArray(out.data.suggested_tags) : [];
-        sTerms = out.ok && out.data ? normalizeStringArray(out.data.suggested_terms) : [];
-        if (out.ok && out.data?.tag_hints && typeof out.data.tag_hints === "object") hints = { ...hints, ...out.data.tag_hints };
+    const scheduleRuleSuggestions = (nameOverride) => {
+        syncResearchLinks(nameOverride);
+        if (timers.n !== null) { clrT(timers.n); timers.n = null; }
+        const g = ++gens.n;
+        const cleanName = cleanCollectionName(nameOverride !== undefined ? nameOverride : getName());
+        const cleanDesc = String(getDesc() || "").trim();
+        const curTags = tags.slice();
+        if (dead || !fFn || !(cleanName.length >= 2 || cleanDesc.length >= 4 || curTags.length > 0)) {
+            sTags = [];
+            sTerms = [];
+            sWordTerms = [];
+            renderAll();
+            return;
+        }
+        timers.n = setT(async () => {
+            timers.n = null;
+            if (dead || g !== gens.n) return;
+            const payload = {
+                name: cleanName,
+                description: cleanDesc,
+                selected_tags: curTags,
+                include_items: false,
+            };
+            if (cid) payload.collection_id = cid;
+            const out = await postColJson(fFn, "/api/collections/suggest-rules", payload);
+            if (dead || g !== gens.n) return;
+            sTags = out.ok && out.data ? normalizeStringArray(out.data.suggested_tags) : [];
+            sTerms = out.ok && out.data ? normalizeStringArray(out.data.suggested_terms) : [];
+            sWordTerms = out.ok && out.data ? normalizeStringArray(out.data.suggested_word_terms) : [];
+            if (out.ok && out.data?.tag_hints && typeof out.data.tag_hints === "object") hints = { ...hints, ...out.data.tag_hints };
+            renderAll();
+        }, ms);
+    };
+    const scheduleNameSuggestions = (raw) => scheduleRuleSuggestions(raw);
+    const commit = (arr) => {
+        const val = sIn.value;
+        if (addV(arr, val)) {
+            clearTimer("k");
+            gens.p += 1;
+            openPreviewTag = "";
+            sIn.value = "";
+            kRes = [];
+            syncResearchLinks();
+            renderAll();
+        }
+    };
+    sIn.addEventListener("input", () => {
+        syncResearchLinks();
+        debounce("k", sIn.value, () => { kRes = []; openPreviewTag = ""; gens.p += 1; }, async (q, g) => {
+            const out = await fetchCollectionJson(fFn, `/api/collections/keywords/search?q=${encodeURIComponent(q)}&limit=15`);
+            if (dead || g !== gens.k) return;
+            const rr = out.ok && out.data ? (Array.isArray(out.data.results) ? out.data.results : (out.data.keywords || []).map((t) => ({ tag: t, de_hint: "" }))) : [];
+            kRes = rr.map((r) => ({ tag: cleanCollectionName(r?.tag || r), de_hint: cleanCollectionName(r?.de_hint || "") })).filter((r) => r.tag);
+        });
     });
-    const commit = (arr) => { if (addV(arr, sIn.value)) { clearTimer("k"); sIn.value = ""; kRes = []; renderAll(); } };
-    sIn.addEventListener("input", () => debounce("k", sIn.value, () => { kRes = []; }, async (q, g) => {
-        const out = await fetchCollectionJson(fFn, `/api/collections/keywords/search?q=${encodeURIComponent(q)}&limit=15`);
-        if (dead || g !== gens.k) return;
-        const rr = out.ok && out.data ? (Array.isArray(out.data.results) ? out.data.results : (out.data.keywords || []).map((t) => ({ tag: t, de_hint: "" }))) : [];
-        kRes = rr.map((r) => ({ tag: cleanCollectionName(r?.tag || r), de_hint: cleanCollectionName(r?.de_hint || "") })).filter((r) => r.tag);
-    }));
-    sIn.addEventListener("keydown", (e) => { if (e && (e.key === "Enter" || e.key === ",")) { e.preventDefault?.(); e.stopPropagation?.(); commit(tags); } });
+    sIn.addEventListener("keydown", (e) => {
+        if (!e || e.isComposing) return;
+        if (e.key === "Enter" || e.key === ",") { e.preventDefault?.(); e.stopPropagation?.(); commit(tags); }
+    });
 
-    sugW.appendChild(mk("div", { cls: `${R}sub-label`, text: "Vorschläge zum Namen (anklicken zum Übernehmen):" })); sugW.appendChild(sugP);
+    sugW.appendChild(mk("div", { cls: `${R}sub-label`, text: "Passende Vorschläge (anklicken zum Übernehmen):" })); sugW.appendChild(sugP);
     const kids = [
-        mk("div", { cls: `${R}section` }, [mk("div", { cls: `${R}sub-label`, text: "Schlagwörter (Stufe 1 — TMDb / TVDB):" }), tagsW]),
-        mk("div", { cls: `${R}section` }, [mk("div", { cls: `${R}sub-label`, text: "Deutsche Begleitworte (Stufe 2 — Titel & Handlung):" }), termsW]),
-        sugW, mk("div", { cls: `${R}search-row` }, [sIn, mkBtn(`${COL_BTN_XS}${R}add-tag-btn`, "+ Schlagwort", {}, () => commit(tags)), mkBtn(`${COL_BTN_XS}${R}add-term-btn`, "+ Begleitwort", {}, () => commit(terms))]), sResW,
+        mk("div", { cls: `${R}section` }, [mk("div", { cls: `${R}sub-label`, text: "Internationale Schlagwörter (Englisch):" }), tagsW]),
+        mk("div", { cls: `${R}section` }, [mk("div", { cls: `${R}sub-label`, text: "Deutsche Wörter aus Titel & Beschreibung:" }), termsW]),
+        sugW,
+        helpRow,
+        mk("div", { cls: `${R}search-row` }, [sIn, mkBtn(`${COL_BTN_XS}${R}add-tag-btn`, "+ Schlagwort", {}, () => commit(tags)), mkBtn(`${COL_BTN_XS}${R}add-term-btn`, "+ Begleitwort", {}, () => commit(terms))]),
+        sResW,
     ];
     if (cid && nItems > 0) {
         const ib = mkBtn(`${COL_BTN_XS}${R}from-items-btn`, "Aus enthaltenen Titeln vorschlagen", {}, async () => {
             if (!fFn || ib.disabled) return;
             ib.disabled = true; iStat.textContent = "Analysiere enthaltene Titel…"; setElementClass(iStat, "hidden", false);
             const out = await postColJson(fFn, "/api/collections/suggest-rules", { name: cleanCollectionName(getName()), collection_id: cid, include_items: true });
-            ib.disabled = false;
             if (dead) return;
+            ib.disabled = false;
             if (!out.ok || !out.data) { iStat.textContent = out.error || "Titel-Analyse fehlgeschlagen."; return; }
             iTags = (Array.isArray(out.data.item_tags) ? out.data.item_tags : []).map((it) => ({ tag: cleanCollectionName(it?.tag), count: Number(it?.count || 0), inspected: Number(it?.inspected || out.data.inspected_items || 0), de_hint: cleanCollectionName(it?.de_hint) })).filter((it) => it.tag);
             const w0 = (out.data.warnings || []).filter(Boolean)[0] || "", msg = !iTags.length ? (w0 || "Keine gemeinsamen TMDb-Schlagwörter gefunden.") : w0;
@@ -1626,14 +1920,24 @@ function createCollectionRulesEditor(doc, opts = {}) {
         kids.push(mk("div", { cls: `${R}items-row` }, [ib, iStat, iPills]));
     }
     kids.push(mediaRow, mk("div", { cls: `${R}exclude-row` }, [mk("label", { cls: `${R}sub-label`, text: "Ausschluss-Genres (optional):", attrs: { for: exIn.id } }), exIn]));
-    details.appendChild(mk("summary", { cls: "mw-collections-rules-summary", text: "Automatische Vorschlags-Tags & Begleitworte" }));
+    details.appendChild(mk("summary", { cls: "mw-collections-rules-summary", text: "Automatisch vorgeschlagene Schlagwörter & Wörter" }));
     details.appendChild(mk("div", { cls: "mw-collections-rules-body" }, kids));
+    syncResearchLinks();
     renderAll();
 
     return {
-        element: details, scheduleNameSuggestions, cancelPending, hasChanges: () => dirty, getSnapshot,
+        element: details, scheduleNameSuggestions, scheduleRuleSuggestions, syncResearchLinks, cancelPending, hasChanges: () => dirty, getSnapshot,
+        closeOpenInline() {
+            if (!openPreviewTag) return false;
+            const closingKey = openPreviewTag;
+            gens.p += 1;
+            openPreviewTag = "";
+            pendingPreviewFocusKey = closingKey;
+            renderAll();
+            return true;
+        },
         getRuleFields: () => ({ match_tags: tags.slice(), match_terms: terms.slice(), media_types: mtypes.slice(), exclude_genres: parseGenresInput(exIn.value) }),
-        destroy() { dead = true; cancelPending(); },
+        destroy() { dead = true; openPreviewTag = ""; pendingPreviewFocusKey = ""; cancelPending(); },
     };
 }
 
@@ -1765,6 +2069,7 @@ export function openCollectionsNewDialog(options = {}) {
             markDirty: hasPrefilledRules,
             openByDefault: hasPrefilledRules,
             getCurrentName: () => (nameInput ? nameInput.value : ""),
+            getCurrentDescription: () => (descInput ? descInput.value : ""),
         })
         : null;
     if (rulesHost && rulesEditor) {
@@ -1810,11 +2115,12 @@ export function openCollectionsNewDialog(options = {}) {
     if (!dialog._mwNewListenersBound) {
         dialog._mwNewListenersBound = true;
         const handleClose = () => {
-            dialog._mwNewState?.rulesEditor?.cancelPending?.();
+            dialog._mwNewState?.rulesEditor?.destroy?.();
             closeNativeDialogSafe(dialog);
         };
+        bindDialogInlineEscapeGuard(dialog, () => Boolean(dialog._mwNewState?.rulesEditor?.closeOpenInline?.()));
         dialog.addEventListener?.("close", () => {
-            dialog._mwNewState?.rulesEditor?.cancelPending?.();
+            dialog._mwNewState?.rulesEditor?.destroy?.();
         });
         closeBtn?.addEventListener?.("click", handleClose);
         cancelBtn?.addEventListener?.("click", handleClose);
@@ -1824,7 +2130,10 @@ export function openCollectionsNewDialog(options = {}) {
             setFormError("");
             dialog._mwNewState?.rulesEditor?.scheduleNameSuggestions?.(nameInput.value);
         });
-        descInput?.addEventListener?.("input", () => setFormError(""));
+        descInput?.addEventListener?.("input", () => {
+            setFormError("");
+            dialog._mwNewState?.rulesEditor?.scheduleRuleSuggestions?.();
+        });
         form?.addEventListener?.("submit", async (e) => {
             e?.preventDefault?.();
             const st = dialog._mwNewState || {};
@@ -1865,7 +2174,7 @@ export function openCollectionsNewDialog(options = {}) {
                     return;
                 }
                 const saved = upsertCollectionInCache(data.collection);
-                st.rulesEditor?.cancelPending?.();
+                st.rulesEditor?.destroy?.();
                 closeNativeDialogSafe(dialog);
                 if (typeof st.onCreated === "function" && saved) st.onCreated(saved);
             } catch (err) {
@@ -1878,13 +2187,17 @@ export function openCollectionsNewDialog(options = {}) {
     }
 
     const initialName = cleanCollectionName(options.initialName || "");
+    const initialDesc = String(options.initialDescription || "");
     if (nameInput) nameInput.value = initialName;
-    if (descInput) descInput.value = String(options.initialDescription || "");
+    if (descInput) descInput.value = initialDesc;
     setFieldError("");
     setFormError("");
     showNativeDialogSafe(dialog);
-    if (initialName && rulesEditor) {
-        rulesEditor.scheduleNameSuggestions(initialName);
+    if (rulesEditor) {
+        rulesEditor.syncResearchLinks?.(initialName);
+        if (initialName.length >= 2 || initialDesc.trim().length >= 4 || initTags.length > 0) {
+            rulesEditor.scheduleRuleSuggestions(initialName);
+        }
     }
     nameInput?.focus?.();
     return dialog;
@@ -2266,6 +2579,7 @@ export async function openCollectionsManageDialog(options = {}) {
                     initialExcludeGenres: rulesDraft ? rulesDraft.exclude_genres : (col.exclude_genres || []),
                     markDirty: Boolean(rulesDraft && rulesDraft.dirty),
                     getCurrentName: () => String(eNameInput.value ?? ""),
+                    getCurrentDescription: () => String(eDescInput.value ?? ""),
                     onStateChange: () => saveDraft(),
                 });
                 st.activeRulesEditor = editRulesEditor;
@@ -2295,8 +2609,11 @@ export async function openCollectionsManageDialog(options = {}) {
                     saveDraft();
                     editRulesEditor.scheduleNameSuggestions(eNameInput.value);
                 });
-                eDescInput.addEventListener("input", saveDraft);
-                editRulesEditor.scheduleNameSuggestions(eNameInput.value);
+                eDescInput.addEventListener("input", () => {
+                    saveDraft();
+                    editRulesEditor.scheduleRuleSuggestions();
+                });
+                editRulesEditor.scheduleRuleSuggestions(eNameInput.value);
 
                 const eCancelBtn = createColEl(doc, "button", { type: "button", cls: "btn btn-secondary btn-xs", text: "Abbrechen" });
                 eCancelBtn.addEventListener("click", () => {
@@ -2458,6 +2775,7 @@ export async function openCollectionsManageDialog(options = {}) {
             if (dialog._mwManageState) dialog._mwManageState.activeRulesEditor = null;
             closeNativeDialogSafe(dialog);
         };
+        bindDialogInlineEscapeGuard(dialog, () => Boolean(dialog._mwManageState?.activeRulesEditor?.closeOpenInline?.()));
         dialog.addEventListener?.("close", () => {
             dialog._mwManageState?.activeRulesEditor?.destroy?.();
             if (dialog._mwManageState) dialog._mwManageState.activeRulesEditor = null;
@@ -2571,9 +2889,25 @@ export function openCollectionsKeywordsDialog(options = {}) {
     const isPickerCur = () => pickerEpoch === null || typeof picker?.isContextCurrent !== "function" || picker.isContextCurrent(pickerEpoch);
     const isCur = () => dlg._mwKwGen === gen && Boolean(dlg.open) && isPickerCur();
     const raw = options.matchContext || picker?.getMatchContext?.() || {};
+    const sugInit = normalizeSuggestionsPayload(raw.suggestions, raw.showcase_prefix);
+    const initFocusKey = cleanCollectionName(options.focusTag || "").toLowerCase();
+    const hasInitFocus = Boolean(
+        initFocusKey && [...sugInit.tier3_core_tags, ...sugInit.tier4_other_tags].some((e) => e.tag.toLowerCase() === initFocusKey)
+    );
     const st = {
         ctx: { title: String(raw.title || "").trim(), plot: String(raw.plot || "").trim(), title_en: String(raw.title_en || "").trim(), plot_en: String(raw.plot_en || "").trim(), media_type: String(raw.media_type || "").trim(), keywords: normalizeStringArray(raw.keywords), genres: parseGenresInput(raw.genres || []), filename: String(raw.filename || "").trim(), showcase_prefix: cleanCollectionName(raw.showcase_prefix) },
-        sug: normalizeSuggestionsPayload(raw.suggestions, raw.showcase_prefix), expTag: "", busyTag: "", loadingCols: false,
+        sug: sugInit,
+        expTag: hasInitFocus ? initFocusKey : "",
+        focusTag: hasInitFocus ? initFocusKey : "",
+        expExampleTag: "",
+        exampleGen: 0,
+        lastOpenedInline: hasInitFocus ? "map" : "",
+        pendingFocus: hasInitFocus ? { kind: "map", tag: initFocusKey } : null,
+        examples: new Map(),
+        selectedMapColByTag: new Map(),
+        activeMapSelect: null,
+        busyTag: "",
+        loadingCols: false,
     };
     const setSt = (m, k = "") => setBannerStatus(statusEl, m, k);
     const isSel = (it) => (picker?.getSelected?.() || []).some((s) => s.name.toLowerCase() === cleanCollectionName(it?.name).toLowerCase() || (cleanTmdbCollectionId(it?.tmdb_collection_id) && s.tmdb_collection_id === cleanTmdbCollectionId(it?.tmdb_collection_id)));
@@ -2609,12 +2943,46 @@ export function openCollectionsKeywordsDialog(options = {}) {
             mk("div", { cls: `${K}row-info` }, [mk("span", { cls: `${K}row-name`, text: it.name }), rsn ? mk("span", { cls: `${K}row-reason`, text: rsn }) : null]), btn,
         ]);
     };
+    let focusTargetEl = null;
+    let tagRowCounter = 0;
     const tagRow = (e) => {
-        const key = e.tag.toLowerCase(), exp = st.expTag === key, busy = st.busyTag === key;
+        const key = e.tag.toLowerCase(), exp = st.expTag === key, exOpen = st.expExampleTag === key, busy = st.busyTag === key;
+        const exPanelId = `collections-keywords-examples-${++tagRowCounter}`;
+        const exBtn = mk("button", {
+            type: "button",
+            cls: `${COL_BTN_XS}${K}examples-btn${exOpen ? " is-open" : ""}`,
+            text: "Beispiel-Filme ▾",
+            attrs: { "data-examples-tag": e.tag, "aria-expanded": exOpen ? "true" : "false", "aria-controls": exPanelId },
+        });
+        exBtn.addEventListener("click", async () => {
+            if (st.expExampleTag === key) {
+                st.exampleGen += 1;
+                st.expExampleTag = "";
+                st.lastOpenedInline = st.expTag ? "map" : "";
+                st.pendingFocus = { kind: "exampleBtn", tag: key };
+                renderBody();
+                return;
+            }
+            const exGen = ++st.exampleGen;
+            st.expExampleTag = key;
+            st.lastOpenedInline = "example";
+            if (keywordPreviewCache.has(key)) {
+                st.examples.set(key, keywordPreviewCache.get(key));
+                renderBody();
+                return;
+            }
+            st.examples.set(key, { state: "loading", movies: [] });
+            renderBody();
+            const result = await fetchKeywordPreview(fFn, e.tag);
+            if (!isCur() || exGen !== st.exampleGen || st.expExampleTag !== key) return;
+            st.examples.set(key, result);
+            renderBody();
+        });
         const mapBtn = mk("button", { type: "button", cls: `${COL_BTN_XS}${K}map-btn`, text: "Sammlung zuordnen…", attrs: { "data-tag": e.tag, "aria-expanded": exp ? "true" : "false" } });
         mapBtn.disabled = busy;
         mapBtn.addEventListener("click", async () => {
             st.expTag = st.expTag === key ? "" : key;
+            st.lastOpenedInline = st.expTag ? "map" : (st.expExampleTag ? "example" : "");
             if (st.expTag && !sharedCollectionsLoaded) {
                 st.loadingCols = true; renderBody();
                 const lr = await ensureCollectionsLoaded(fFn);
@@ -2622,6 +2990,7 @@ export function openCollectionsKeywordsDialog(options = {}) {
                 if (!isCur()) return;
                 if (!lr.ok && lr.error) setSt(lr.error, "error");
             }
+            if (st.expTag) st.pendingFocus = { kind: "map", tag: key };
             renderBody();
         });
         const newBtn = mk("button", { type: "button", cls: `${COL_BTN_XS}${K}new-col-btn`, text: "+ Neue Sammlung…", attrs: { "data-tag": e.tag } });
@@ -2637,20 +3006,44 @@ export function openCollectionsKeywordsDialog(options = {}) {
         }));
         const kids = [mk("div", { cls: `${K}row-top` }, [
             mk("div", { cls: `${K}row-info` }, [mk("span", { cls: `${K}tag-name`, text: e.tag }), e.de_hint ? mk("span", { cls: `${K}tag-hint`, text: `· ${e.de_hint}` }) : null]),
-            mk("div", { cls: `${K}row-actions` }, [mapBtn, newBtn]),
+            mk("div", { cls: `${K}row-actions` }, [exBtn, mapBtn, newBtn]),
         ])];
+        if (exOpen) {
+            const exEntry = st.examples.get(key) || keywordPreviewCache.get(key) || { state: "loading", movies: [] };
+            kids.push(buildKeywordExamplesPanel(doc, exPanelId, exEntry, `${K}examples`));
+        }
+        let selEl = null;
         if (exp) {
             const cols = st.loadingCols ? null : getCachedCollections();
             if (st.loadingCols) kids.push(mk("div", { cls: `${K}map-panel mw-collections-hint`, text: "Sammlungen werden geladen…" }));
             else if (!cols.length) kids.push(mk("div", { cls: `${K}map-panel mw-collections-hint`, text: "Noch keine Sammlungen vorhanden — nutze „+ Neue Sammlung…“." }));
             else {
-                const sel = mk("select", { cls: `mw-collections-form-input ${K}map-select`, attrs: { "aria-label": `Sammlung für Schlagwort ${e.tag} wählen` } }, cols.map((c) => mk("option", { value: c.id, text: c.name })));
-                sel.value = cols[0].id;
+                const prevColId = st.selectedMapColByTag.get(key);
+                const initialColId = prevColId && cols.some((c) => c.id === prevColId) ? prevColId : cols[0].id;
+                selEl = mk(
+                    "select",
+                    { cls: `mw-collections-form-input ${K}map-select`, attrs: { "aria-label": `Sammlung für Schlagwort ${e.tag} wählen` } },
+                    cols.map((c) => {
+                        const opt = mk("option", { value: c.id, text: c.name });
+                        if (c.id === initialColId) opt.selected = true;
+                        return opt;
+                    })
+                );
+                selEl.value = initialColId;
+                st.selectedMapColByTag.set(key, initialColId);
+                st.activeMapSelect = { tag: key, el: selEl };
+                const syncSelectedCol = () => {
+                    const selectedId = String(selEl.value || "").trim();
+                    if (selectedId) st.selectedMapColByTag.set(key, selectedId);
+                };
+                selEl.addEventListener("change", syncSelectedCol);
+                selEl.addEventListener("input", syncSelectedCol);
                 const okBtn = mk("button", { type: "button", cls: `btn btn-primary btn-xs ${K}map-confirm-btn`, text: "Zuordnen" });
                 okBtn.disabled = busy;
                 okBtn.addEventListener("click", async () => {
-                    const tid = String(sel.value || "").trim(), af = fFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+                    const tid = String(selEl.value || "").trim(), af = fFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
                     if (!tid) return;
+                    st.selectedMapColByTag.set(key, tid);
                     st.busyTag = key; okBtn.disabled = true;
                     const out = await postColJson(af, `/api/collections/${encodeURIComponent(tid)}`, { add_match_tag: e.tag }, "PUT");
                     st.busyTag = "";
@@ -2658,31 +3051,92 @@ export function openCollectionsKeywordsDialog(options = {}) {
                     if (!out.ok || !out.data?.collection) { setSt(out.error || `Zuordnung von „${e.tag}“ fehlgeschlagen.`, "error"); renderBody(); return; }
                     const saved = upsertCollectionInCache(out.data.collection);
                     st.expTag = "";
+                    st.selectedMapColByTag.delete(key);
                     if (saved) picker?.addCollection?.({ name: saved.name, tmdb_collection_id: saved.tmdb_collection_id || null }, { silent: false, reason: "add" });
                     setSt(`Schlagwort „${e.tag}“ der Sammlung „${saved?.name || ""}“ zugeordnet.`, "success");
                     await refreshMatch();
                 });
-                kids.push(mk("div", { cls: `${K}map-panel` }, [sel, okBtn]));
+                kids.push(mk("div", { cls: `${K}map-panel` }, [selEl, okBtn]));
             }
         }
-        return mk("div", { cls: `${K}row ${K}tag-row`, attrs: { "data-tag": e.tag } }, kids);
+        if (st.pendingFocus && st.pendingFocus.tag === key) {
+            if (st.pendingFocus.kind === "map") focusTargetEl = selEl || mapBtn;
+            else if (st.pendingFocus.kind === "mapBtn") focusTargetEl = mapBtn;
+            else if (st.pendingFocus.kind === "exampleBtn") focusTargetEl = exBtn;
+        }
+        return mk("div", { cls: `${K}row ${K}tag-row${st.focusTag === key ? " is-focused-tag" : ""}`, attrs: { "data-tag": e.tag } }, kids);
     };
     const renderBody = () => {
         if (!bodyEl) return;
+        if (st.activeMapSelect?.el && st.activeMapSelect.tag) {
+            const liveColId = String(st.activeMapSelect.el.value || "").trim();
+            if (liveColId) st.selectedMapColByTag.set(st.activeMapSelect.tag, liveColId);
+        }
+        st.activeMapSelect = null;
+        focusTargetEl = null;
+        tagRowCounter = 0;
         bodyEl.innerHTML = "";
         bodyEl.appendChild(mkTier(1, "1. Passende Sammlungen über Schlagwörter / Reihe", st.sug.tier1_tag_matches, "Keine direkten Schlagwort- oder Reihen-Treffer.", matchRow));
         bodyEl.appendChild(mkTier(2, "2. Passende Sammlungen über Inhaltsbeschreibung & Titel", st.sug.tier2_text_matches, "Keine Treffer über Titel oder Beschreibung.", matchRow));
         bodyEl.appendChild(mkTier(3, "3. Kern-Schlagwörter aus der Beschreibung (noch ohne Sammlung)", st.sug.tier3_core_tags, "Keine unzugeordneten Kern-Schlagwörter.", tagRow));
         bodyEl.appendChild(mkTier(4, "4. Weitere Schlagwörter dieses Titels", st.sug.tier4_other_tags, "Keine weiteren Schlagwörter vorhanden.", tagRow));
+        if (focusTargetEl) {
+            const target = focusTargetEl;
+            st.pendingFocus = null;
+            target.focus?.();
+        }
+    };
+    dlg._mwKwCloseInline = () => {
+        if (st.lastOpenedInline === "example" && st.expExampleTag) {
+            const closingKey = st.expExampleTag;
+            st.exampleGen += 1;
+            st.expExampleTag = "";
+            st.lastOpenedInline = st.expTag ? "map" : "";
+            st.pendingFocus = { kind: "exampleBtn", tag: closingKey };
+            renderBody();
+            return true;
+        }
+        if (st.expTag) {
+            const closingKey = st.expTag;
+            st.expTag = "";
+            st.lastOpenedInline = st.expExampleTag ? "example" : "";
+            st.pendingFocus = { kind: "mapBtn", tag: closingKey };
+            renderBody();
+            return true;
+        }
+        if (st.expExampleTag) {
+            const closingKey = st.expExampleTag;
+            st.exampleGen += 1;
+            st.expExampleTag = "";
+            st.lastOpenedInline = "";
+            st.pendingFocus = { kind: "exampleBtn", tag: closingKey };
+            renderBody();
+            return true;
+        }
+        return false;
     };
     if (!dlg._mwKwListenersBound) {
         dlg._mwKwListenersBound = true;
         const close = () => { dlg._mwKwGen = (dlg._mwKwGen || 0) + 1; closeNativeDialogSafe(dlg); };
+        bindDialogInlineEscapeGuard(dlg, () => Boolean(dlg._mwKwCloseInline?.()));
         dlg.addEventListener?.("close", () => { if (!dlg.open) dlg._mwKwGen = (dlg._mwKwGen || 0) + 1; });
         closeBtn?.addEventListener?.("click", close); doneBtn?.addEventListener?.("click", close);
     }
     if (ctxEl) { const l = st.ctx.title || st.ctx.filename || ""; ctxEl.textContent = l ? `Titel: ${l}` : ""; setElementClass(ctxEl, "hidden", !l); }
-    setSt(""); showNativeDialogSafe(dlg); renderBody();
+    setSt(""); showNativeDialogSafe(dlg);
+    if (st.expTag !== "" && !sharedCollectionsLoaded && fFn) {
+        st.loadingCols = true;
+        renderBody();
+        ensureCollectionsLoaded(fFn).then((lr) => {
+            st.loadingCols = false;
+            if (!isCur()) return;
+            if (!lr.ok && lr.error) setSt(lr.error, "error");
+            if (st.expTag) st.pendingFocus = { kind: "map", tag: st.expTag };
+            renderBody();
+        });
+    } else {
+        renderBody();
+    }
     return dlg;
 }
 
@@ -2703,6 +3157,7 @@ export function renderCollectionsPicker(container, options = {}) {
 
     let selected = normalizeCollectionsSelection(options.initialCollections || []);
     let dropdownOpen = false;
+    let suppressFocusOpen = false;
     let activeOptionIndex = -1;
     let renderedOptions = [];
     let isLoadingList = false;
@@ -2718,6 +3173,17 @@ export function renderCollectionsPicker(container, options = {}) {
         text: String(options.labelText || "Sammlungen"),
         attrs: { for: `${idPrefix}-collections-input` },
     });
+    const keywordsBtn = createColEl(doc, "button", {
+        id: `${idPrefix}-collections-keywords-btn`,
+        type: "button",
+        cls: "mw-collections-keywords-btn hidden",
+        attrs: { title: "Schlagwort-Regeln ansehen und Sammlungen zuordnen" },
+    });
+    keywordsBtn.title = "Schlagwort-Regeln ansehen und Sammlungen zuordnen";
+    keywordsBtn.addEventListener("click", () => {
+        closeDropdown();
+        openCollectionsKeywordsDialog({ document: doc, fetch: fetchFn, picker: controller, matchContext: getMatchContext() });
+    });
     let manageBtn = null;
     if (showManageButton) {
         manageBtn = createColEl(doc, "button", {
@@ -2725,18 +3191,26 @@ export function renderCollectionsPicker(container, options = {}) {
             type: "button",
             cls: "mw-collections-manage-btn",
             text: "Sammlungen verwalten…",
+            attrs: { title: "Namen ändern, zusammenlegen oder löschen" },
         });
+        manageBtn.title = "Namen ändern, zusammenlegen oder löschen";
         manageBtn.addEventListener("click", () => {
             closeDropdown();
             if (onManageClick) onManageClick();
             else openCollectionsManageDialog({ document: doc, fetch: fetchFn });
         });
     }
+    const headerActions = createColEl(doc, "div", { cls: "mw-collections-header-actions" }, [keywordsBtn, manageBtn]);
 
     const suggestionsRow = createColEl(doc, "div", {
         id: `${idPrefix}-collections-suggestions`,
         cls: "mw-collections-suggestions hidden",
         attrs: { "aria-label": "Sammlungsvorschläge" },
+    });
+    const impulsesRow = createColEl(doc, "div", {
+        id: `${idPrefix}-collections-impulses`,
+        cls: "mw-collections-impulses hidden",
+        attrs: { "aria-label": "Erkannte Themen-Schlagwörter" },
     });
     const suggestErrorEl = createColEl(doc, "div", {
         id: `${idPrefix}-collections-suggest-error`,
@@ -2749,30 +3223,56 @@ export function renderCollectionsPicker(container, options = {}) {
         cls: "mw-collections-chips",
         attrs: { role: "list", "aria-label": "Ausgewählte Sammlungen" },
     });
+    const helpEl = createColEl(doc, "p", {
+        id: `${idPrefix}-collections-help`,
+        cls: "mw-collections-hint mw-collections-picker-help",
+        text: "Vorhandene Sammlung wählen, nach Namen suchen oder neue anlegen.",
+    });
     const input = createColEl(doc, "input", {
         id: `${idPrefix}-collections-input`,
         type: "text",
         cls: "mw-collections-input",
-        placeholder: String(options.placeholder || "Sammlung suchen oder neu anlegen…"),
+        placeholder: String(options.placeholder || "Vorhandene Sammlung wählen oder neue eintippen…"),
         attrs: {
             role: "combobox",
             autocomplete: "off",
             "aria-autocomplete": "list",
             "aria-expanded": "false",
             "aria-controls": `${idPrefix}-collections-listbox`,
+            "aria-describedby": `${idPrefix}-collections-help`,
         },
     });
+    const toggleChevron = createColSvg(doc, {
+        class: "mw-collections-combobox-chevron",
+        viewBox: "0 0 16 16",
+        width: "16",
+        height: "16",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "1.75",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+    }, [{ d: "M4 6l4 4 4-4" }]);
+    const toggleBtn = createColEl(doc, "button", {
+        id: `${idPrefix}-collections-toggle-btn`,
+        type: "button",
+        cls: "mw-collections-combobox-toggle",
+        attrs: { tabindex: "-1", "aria-label": "Sammlungen anzeigen" },
+    }, [toggleChevron]);
     const listbox = createColEl(doc, "div", {
         id: `${idPrefix}-collections-listbox`,
         cls: "mw-collections-listbox hidden",
         attrs: { role: "listbox", "aria-label": "Verfügbare Sammlungen" },
     });
     const root = createColEl(doc, "div", { cls: "mw-collections-picker", attrs: { "data-collections-picker": idPrefix } }, [
-        createColEl(doc, "div", { cls: "mw-collections-header" }, [label, manageBtn]),
+        createColEl(doc, "div", { cls: "mw-collections-header" }, [label, headerActions]),
         suggestionsRow,
+        impulsesRow,
         suggestErrorEl,
         chipsList,
-        createColEl(doc, "div", { cls: "mw-collections-combobox-wrap" }, [input, listbox]),
+        helpEl,
+        createColEl(doc, "div", { cls: "mw-collections-combobox-wrap" }, [input, toggleBtn, listbox]),
     ]);
     container.appendChild(root);
 
@@ -2784,9 +3284,17 @@ export function renderCollectionsPicker(container, options = {}) {
         return selected.some((s) => s.name.toLowerCase() === key || (tid && s.tmdb_collection_id && String(s.tmdb_collection_id) === tid));
     }
     function renderSuggestions() {
-        suggestionsRow.innerHTML = ""; setSuggestError("");
+        suggestionsRow.innerHTML = "";
+        impulsesRow.innerHTML = "";
+        setSuggestError("");
         const sug = matchContext?.suggestions;
-        if (!sug) { setElementClass(suggestionsRow, "hidden", true); return; }
+        if (!sug) {
+            setElementClass(suggestionsRow, "hidden", true);
+            setElementClass(impulsesRow, "hidden", true);
+            keywordsBtn.textContent = "";
+            setElementClass(keywordsBtn, "hidden", true);
+            return;
+        }
         const combined = [], seen = new Set();
         for (const [tier, list] of [[1, sug.tier1_tag_matches], [2, sug.tier2_text_matches]]) {
             for (const item of list) {
@@ -2796,28 +3304,73 @@ export function renderCollectionsPicker(container, options = {}) {
         }
         const vis = combined.slice(0, 3), nM = sug.tier1_tag_matches.length + sug.tier2_text_matches.length;
         const nK = Math.max(Number(sug.total_keywords || 0), sug.tier3_core_tags.length + sug.tier4_other_tags.length);
-        if (!vis.length && !nK && !nM) { setElementClass(suggestionsRow, "hidden", true); return; }
-        setElementClass(suggestionsRow, "hidden", false);
-        for (const { tier, item } of vis) {
-            const rsn = formatMatchReason(item);
-            const btn = createColEl(doc, "button", { type: "button", cls: `mw-collection-suggest-chip mw-collection-suggest-chip--tier${tier}`, attrs: { "data-collection-id": item.collection_id || "", "data-collection-name": item.name, "data-match-tier": String(tier), "data-matched-via": item.matched_via || "" } }, [
-                createColEl(doc, "span", { cls: "mw-collection-suggest-name", text: `+ ${item.name}` }),
-                rsn ? createColEl(doc, "span", { cls: "mw-collection-suggest-reason", text: rsn }) : null,
-            ]);
-            btn.addEventListener("click", async () => {
-                if (btn.disabled) return;
-                const clickEpoch = contextEpoch;
-                btn.disabled = true; setSuggestError("");
-                const res = await assignSuggestedCollection(item, fetchFn, controller, { isCurrent: () => isContextCurrent(clickEpoch) });
-                if (!isContextCurrent(clickEpoch)) return;
-                if (!res.ok) { btn.disabled = false; setSuggestError(res.error); }
-            });
-            suggestionsRow.appendChild(btn);
-        }
         if (nK > 0 || nM > 0) {
-            const kwBtn = createColEl(doc, "button", { id: `${idPrefix}-collections-keywords-btn`, type: "button", cls: "mw-collections-keywords-btn", text: `Schlagwörter & Zuordnung (${nK > 0 ? nK : nM})…` });
-            kwBtn.addEventListener("click", () => { closeDropdown(); openCollectionsKeywordsDialog({ document: doc, fetch: fetchFn, picker: controller, matchContext: getMatchContext() }); });
-            suggestionsRow.appendChild(kwBtn);
+            keywordsBtn.textContent = `Schlagwörter & Zuordnung (${nK > 0 ? nK : nM})…`;
+            setElementClass(keywordsBtn, "hidden", false);
+        } else {
+            keywordsBtn.textContent = "";
+            setElementClass(keywordsBtn, "hidden", true);
+        }
+        if (vis.length > 0) {
+            setElementClass(suggestionsRow, "hidden", false);
+            for (const { tier, item } of vis) {
+                const rsn = formatMatchReason(item);
+                const btn = createColEl(doc, "button", { type: "button", cls: `mw-collection-suggest-chip mw-collection-suggest-chip--tier${tier}`, attrs: { "data-collection-id": item.collection_id || "", "data-collection-name": item.name, "data-match-tier": String(tier), "data-matched-via": item.matched_via || "" } }, [
+                    createColEl(doc, "span", { cls: "mw-collection-suggest-name", text: `+ ${item.name}` }),
+                    rsn ? createColEl(doc, "span", { cls: "mw-collection-suggest-reason", text: rsn }) : null,
+                ]);
+                btn.addEventListener("click", async () => {
+                    if (btn.disabled) return;
+                    const clickEpoch = contextEpoch;
+                    btn.disabled = true; setSuggestError("");
+                    const res = await assignSuggestedCollection(item, fetchFn, controller, { isCurrent: () => isContextCurrent(clickEpoch) });
+                    if (!isContextCurrent(clickEpoch)) return;
+                    if (!res.ok) { btn.disabled = false; setSuggestError(res.error); }
+                });
+                suggestionsRow.appendChild(btn);
+            }
+            setElementClass(impulsesRow, "hidden", true);
+        } else {
+            setElementClass(suggestionsRow, "hidden", true);
+            const impulses = sug.tier3_core_tags.slice(0, 3);
+            if (impulses.length > 0) {
+                setElementClass(impulsesRow, "hidden", false);
+                for (const entry of impulses) {
+                    const topic = entry.de_hint || entry.tag;
+                    const boltSvg = createColSvg(doc, {
+                        class: "mw-collection-impulse-icon",
+                        viewBox: "0 0 16 16",
+                        width: "14",
+                        height: "14",
+                        fill: "currentColor",
+                        "aria-hidden": "true",
+                    }, [{ d: "M9.5 1.5L3.5 9h4l-1 5.5L12.5 7h-4l1-5.5z" }]);
+                    const impBtn = createColEl(doc, "button", {
+                        type: "button",
+                        cls: "mw-collection-impulse-chip",
+                        attrs: {
+                            "data-tag": entry.tag,
+                            "aria-label": `Schlagwort-Vorschlag: ${topic} — öffnet Zuordnungsfenster`,
+                        },
+                    }, [
+                        boltSvg,
+                        createColEl(doc, "span", { cls: "mw-collection-impulse-text", text: `Thema: ${topic}` }),
+                    ]);
+                    impBtn.addEventListener("click", () => {
+                        closeDropdown();
+                        openCollectionsKeywordsDialog({
+                            document: doc,
+                            fetch: fetchFn,
+                            picker: controller,
+                            matchContext: getMatchContext(),
+                            focusTag: entry.tag,
+                        });
+                    });
+                    impulsesRow.appendChild(impBtn);
+                }
+            } else {
+                setElementClass(impulsesRow, "hidden", true);
+            }
         }
     }
     function setMatchContext(ctx, opts = {}) {
@@ -2924,6 +3477,7 @@ export function renderCollectionsPicker(container, options = {}) {
     function openDropdown({ triggerLazyLoad = true } = {}) {
         dropdownOpen = true;
         setElementClass(listbox, "hidden", false);
+        setElementClass(toggleBtn, "is-open", true);
         safeSetAttribute(input, "aria-expanded", "true");
         renderListbox();
         if (triggerLazyLoad && !sharedCollectionsLoaded) {
@@ -2942,6 +3496,7 @@ export function renderCollectionsPicker(container, options = {}) {
         dropdownOpen = false;
         activeOptionIndex = -1;
         setElementClass(listbox, "hidden", true);
+        setElementClass(toggleBtn, "is-open", false);
         safeSetAttribute(input, "aria-expanded", "false");
         if (typeof input.removeAttribute === "function") input.removeAttribute("aria-activedescendant");
     }
@@ -3085,7 +3640,23 @@ export function renderCollectionsPicker(container, options = {}) {
         if (dropdownOpen) renderListbox();
     }
 
-    input.addEventListener("focus", () => openDropdown({ triggerLazyLoad: true }));
+    toggleBtn.addEventListener("mousedown", (e) => e?.preventDefault?.());
+    toggleBtn.addEventListener("click", (e) => {
+        e?.stopPropagation?.();
+        if (dropdownOpen) {
+            closeDropdown();
+            suppressFocusOpen = true;
+            try { input.focus?.(); } finally { suppressFocusOpen = false; }
+        } else {
+            suppressFocusOpen = true;
+            try { input.focus?.(); } finally { suppressFocusOpen = false; }
+            openDropdown({ triggerLazyLoad: true });
+        }
+    });
+    input.addEventListener("focus", () => {
+        if (suppressFocusOpen) return;
+        openDropdown({ triggerLazyLoad: true });
+    });
     input.addEventListener("click", () => openDropdown({ triggerLazyLoad: true }));
     input.addEventListener("input", () => { activeOptionIndex = 0; openDropdown({ triggerLazyLoad: true }); });
     input.addEventListener("keydown", (e) => {
@@ -3133,7 +3704,7 @@ export function renderCollectionsPicker(container, options = {}) {
 
     const controller = {
         container,
-        elements: { root, label, manageBtn, suggestionsRow, chipsList, input, listbox },
+        elements: { root, label, headerActions, keywordsBtn, manageBtn, suggestionsRow, impulsesRow, helpEl, chipsList, input, toggleBtn, listbox },
         getSelected,
         setSelected,
         addCollection,

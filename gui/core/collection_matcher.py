@@ -11,7 +11,25 @@ from gui.core.helpers import is_path_allowed, log_message
 
 MAX_ITEM_INSPECT_NFOS, MAX_NFO_INSPECT_BYTES = 15, 2 * 1024 * 1024
 _HYPHEN_RE, _WS_RE = re.compile(r"[\u2010-\u2015\u2212]"), re.compile(r"\s+")
-_SECRET_RE = re.compile(r"(?i)((?:api_key|x-emby-token|token)\s*[:=]\s*)[^&\s\"'<>]+")
+_GENRE_HYPHEN_RE = re.compile(r"[\u2010-\u2015\u2212-]+")
+_SECRET_RE = re.compile(
+    r"(?i)(?:((?:api_key|x-emby-token|token)\s*[:=]\s*)[^&\s\"'<>]+|(bearer\s+)[^\s,;\"'&]+)"
+)
+_MULTI_OR_SEP_RE = re.compile(r"[\s&/+,;:]")
+_WORD_TERM_RE = re.compile(r"[^\W\d_]{4,}", re.U)
+_WORD_STOPWORDS = frozenset({
+    "und", "oder", "aber", "denn", "weil", "dass", "doch", "auch", "noch", "schon",
+    "völlig", "sehr", "ganz", "mehr", "alle", "alles", "allem", "allen", "aller",
+    "wie", "für", "mit", "von", "aus", "nach", "über", "unter", "ohne", "durch",
+    "beim", "zum", "zur", "einer", "eine", "eines", "einem", "einen", "der", "die",
+    "das", "den", "dem", "des", "diese", "dieser", "dieses", "diesem", "diesen",
+    "welche", "welcher", "welches", "wenn", "dann", "sind", "wird", "werden", "waren",
+    "haben", "hatte", "seine", "seiner", "seines", "seinem", "seinen", "ihre", "ihrer",
+    "ihres", "ihrem", "ihren", "filme", "filmen", "film", "serien", "serie", "dokus",
+    "doku", "sammlung", "sammlungen", "titel", "the", "and", "for", "with", "from",
+    "into", "like", "about", "that", "this", "these", "those", "have", "been", "were",
+    "movies", "movie", "series", "show", "shows", "collection", "collections",
+})
 _TYPE_PREFIX_RE = re.compile(r"^\s*(dokus?|dokumentationen?|filme?|spielfilme?|serien?|tv-serien?)\s*(?:[-–—:/]\s*)+(.+?)\s*$", re.I)
 _SHOWCASE_RE = re.compile(r"^(?P<prefix>.+?)(?:\s+[-–—]\s+|:\s+)(?P<rest>.+)$")
 _YEAR_RE = re.compile(r"^\(?(?:19|20)\d{2}\)?$")
@@ -20,7 +38,7 @@ _EP_RE = re.compile(r"(?i)(?:\bs\d{1,2}e\d{1,2}\b|\b(?:staffel|season|folge|epis
 KNOWN_SHOWCASE_PREFIXES = ("Sonntagsmärchen", "Sechs auf einen Streich", "Märchenperlen", "Terra X", "Checker Tobi", "Löwenzahn")
 TAG_TYPO_ALIASES = {"metereologist": "meteorologist", "meterologist": "meteorologist", "christams": "christmas", "fairytail": "fairy tale", "fairytale": "fairy tale", "post apocalyptic": "post-apocalyptic", "time-travel": "time travel", "ww2": "world war ii"}
 
-# 36 curated DE<->EN themes: key;names;tags;terms[;prefixes[;media_types]]
+# 37 curated DE<->EN themes: key;names;tags;terms[;prefixes[;media_types]]
 _THEME_SPEC = """
 christmas;weihnachten|xmas|advent;christmas|santa claus|christmas eve|holiday;weihnacht*|heiligabend|nikolaus|advent*
 new_year;silvester|neujahr|jahreswechsel;new year's eve|new year|fireworks;silvester|neujahr*|jahreswechsel
@@ -30,8 +48,9 @@ fairy_tale;märchen|sonntagsmärchen|sechs auf einen streich|märchenperlen;fair
 discovery;terra x|checker tobi|löwenzahn|wissen;science|discovery|exploration;forschung*|expedition*|wissenschaft*;Terra X|Checker Tobi|Löwenzahn;doku
 africa;afrika|africa|safari|serengeti;africa|safari|savanna|serengeti|wildlife;afrika*|safari|savanne|serengeti
 space;weltall|weltraum|raumfahrt|kosmos;space|outer space|astronaut|spaceship|alien;weltall|weltraum*|raumschiff*|astronaut*
-disaster;katastrophe|katastrophenfilme;disaster|natural disaster|earthquake|tsunami|volcano;katastroph*|erdbeben|tsunami|vulkan*
-dystopia;dystopie|apokalypse|endzeit;dystopia|post-apocalyptic|apocalypse;dystop*|apokalyps*|endzeit*
+disaster;katastrophe|katastrophenfilme;disaster|disaster movie|natural disaster|earthquake|tsunami|volcano;katastroph*|erdbeben|tsunami|vulkan*
+dystopia;dystopie;dystopia|surveillance state|totalitarianism|police state;dystop*|überwachungsstaat*
+apocalypse;apokalypse|endzeit|weltuntergang;apocalypse|post-apocalyptic|post-apocalyptic future|end of the world|doomsday;apokalyps*|endzeit*|weltuntergang*
 ww2_history;zweiter weltkrieg|weltkrieg|historie|geschichte;world war ii|nazi|d-day|normandy|historical;weltkrieg*|normandie|historisch*|d-day
 true_story;wahre begebenheit|wahre begebenheiten|biografie|biopic;based on true story|true story|biography|biopic;wahre begebenheit*|wahren begebenheit*|biograf*
 time_travel;zeitreise|zeitreisen|zeitschleife;time travel|time loop|time machine;zeitreis*|zeitschleife*|zeitmaschine*
@@ -68,7 +87,10 @@ THEME_CATALOG: tuple[dict, ...] = tuple(
 )
 TAG_DE_HINTS: dict[str, str] = dict(s.split("=", 1) for s in (
     "christmas=Weihnachten|new year's eve=Silvester|halloween=Halloween|fairy tale=Märchen|africa=Afrika|"
-    "safari=Safari|wildlife=Tierwelt|space=Weltall|disaster=Katastrophe|dystopia=Dystopie|world war ii=Zweiter Weltkrieg|"
+    "safari=Safari|wildlife=Tierwelt|space=Weltall|disaster=Katastrophe|disaster movie=Katastrophenfilm|"
+    "dystopia=Dystopie|surveillance state=Überwachungsstaat|apocalypse=Apokalypse|post-apocalyptic=Postapokalypse|"
+    "post-apocalyptic future=Postapokalyptische Zukunft|end of the world=Weltuntergang|pandemic=Pandemie|"
+    "campy=Überzeichnet / Camp|world war ii=Zweiter Weltkrieg|"
     "d-day=D-Day|based on true story=Wahre Begebenheit|time travel=Zeitreise|train=Zug|railway=Eisenbahn|"
     "locomotive=Lokomotive|runaway train=Entfesselter Zug|mafia=Mafia|heist=Raubzug|pickpocket=Taschendieb|"
     "nature=Natur|deep sea=Tiefsee|survival=Überleben|superhero=Superheld|artificial intelligence (a.i.)=Künstliche Intelligenz|"
@@ -76,10 +98,19 @@ TAG_DE_HINTS: dict[str, str] = dict(s.split("=", 1) for s in (
     "high-stakes mission=Riskante Mission|new york city=New York|independent film=Independent-Film|duringcreditsstinger=Szene im Abspann"
 ).split("|"))
 
-sanitize_secret_text = lambda text: _SECRET_RE.sub(r"\1***", str(text)) if text else ""
+def sanitize_secret_text(text: str) -> str:
+    return _SECRET_RE.sub(lambda m: f"{m.group(1) or m.group(2)}***", str(text)) if text else ""
 normalize_display_tag = lambda raw: _WS_RE.sub(" ", _HYPHEN_RE.sub("-", unicodedata.normalize("NFKC", raw))).strip() if isinstance(raw, str) else ""
 canonicalize_tag = lambda raw: TAG_TYPO_ALIASES.get(f, f) if (f := normalize_display_tag(raw).casefold()) else ""
 get_de_hint_for_tag = lambda raw_tag: TAG_DE_HINTS.get(canonicalize_tag(raw_tag), "")
+
+
+def _fold_genre_key(raw: str) -> str:
+    """Fold Unicode/ASCII hyphens and whitespace to a casefolded comparison key for genres."""
+    if raw is None:
+        return ""
+    norm = unicodedata.normalize("NFKC", str(raw))
+    return _WS_RE.sub(" ", _GENRE_HYPHEN_RE.sub(" ", norm)).strip().casefold()
 
 
 def strip_collection_prefix(raw_name: str) -> tuple[str, list[str]]:
@@ -160,8 +191,9 @@ def _match_themes(raw_name: str) -> tuple[str, list[str], list[dict]]:
 
 def _passes_guardrails(profile: dict, mtype: str, genres_f: set[str]) -> bool:
     allowed = {str(m).strip().lower() for m in (profile.get("media_types") or []) if str(m).strip()}
-    excl = {normalize_display_tag(g).casefold() for g in (profile.get("exclude_genres") or []) if normalize_display_tag(g)}
-    return (not allowed or not mtype or mtype in allowed) and not (excl & genres_f)
+    excl = {k for g in (profile.get("exclude_genres") or []) if (k := _fold_genre_key(g))}
+    folded_genres = {k for g in (genres_f or ()) if (k := _fold_genre_key(g))}
+    return (not allowed or not mtype or mtype in allowed) and not (excl & folded_genres)
 
 
 def evaluate_collection_matches(
@@ -171,7 +203,7 @@ def evaluate_collection_matches(
     """Deterministic 4-tier uncensored collection matching engine (E1-AK3)."""
     mt = str(media_type or "").strip().lower()
     norm_mt = "tvshow" if mt in ("tv", "tvshow", "series") else (mt if mt in ("movie", "doku") else "")
-    genres_f = {normalize_display_tag(str(g)).casefold() for g in (genres or []) if normalize_display_tag(str(g))}
+    genres_f = {k for g in (genres or []) if (k := _fold_genre_key(g))}
     norm_kws = list({c: (d, c) for raw in (keywords or []) if (d := normalize_display_tag(str(raw or ""))) and (c := canonicalize_tag(d))}.values())
     profiles = list(collections) if collections is not None else list_collections()
     sc, sc_f = (s := normalize_display_tag(str(showcase_prefix or ""))), s.casefold()
@@ -213,9 +245,36 @@ def evaluate_collection_matches(
     return {"tier1_tag_matches": t1, "tier2_text_matches": t2, "tier3_core_tags": t3, "tier4_other_tags": t4, "total_keywords": len(norm_kws)}
 
 
-def suggest_rules_for_collection(name: str = "", *, collection_id: str | None = None, include_items: bool = False, max_items: int = MAX_ITEM_INSPECT_NFOS) -> dict:
-    """Return cold-start tag/term suggestions and optional lock-free NFO item-tag extraction (E1-AK4)."""
+def _extract_word_terms(*texts: str, limit: int = 8) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in texts:
+        if not raw:
+            continue
+        norm = unicodedata.normalize("NFKC", str(raw))
+        for word in _WORD_TERM_RE.findall(norm):
+            folded = word.casefold()
+            if folded in _WORD_STOPWORDS or folded in seen:
+                continue
+            seen.add(folded)
+            out.append(word)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def suggest_rules_for_collection(
+    name: str = "",
+    *,
+    description: str = "",
+    selected_tags=None,
+    collection_id: str | None = None,
+    include_items: bool = False,
+    max_items: int = MAX_ITEM_INSPECT_NFOS,
+) -> dict:
+    """Return cold-start tag/term suggestions and optional lock-free NFO item-tag extraction (E1-AK4 / #119 E1-AK2)."""
     copied_items, eff_name = [], str(name or "").strip()
+    eff_desc = str(description or "").strip()
     if collection_id:
         cid = validate_collection_id(collection_id)
         with _collections_lock:
@@ -223,9 +282,35 @@ def suggest_rules_for_collection(name: str = "", *, collection_id: str | None = 
             eff_name = eff_name or str(prof.get("name") or "").strip()
             copied_items = [dict(it) for it in (prof.get("items") or []) if isinstance(it, dict)]
 
-    cname, mtypes, themes = _match_themes(eff_name)
-    s_tags = list(dict.fromkeys(normalize_display_tag(tg) for th in themes for tg in th["tags"] if canonicalize_tag(tg)))
-    s_terms = list(dict.fromkeys(([cname] if len(cname) >= 4 else []) + [normalize_display_tag(tm) for th in themes for tm in th["terms"]]))
+    # cleaned_name & suggested_media_types strictly derive from eff_name only (never from description)
+    cname, mtypes, name_themes = _match_themes(eff_name)
+    name_theme_keys = {th["key"] for th in name_themes}
+    sel_canons = {c for t in (selected_tags or []) if (c := canonicalize_tag(str(t or "")))}
+
+    themes = [
+        th for th in THEME_CATALOG
+        if (
+            th["key"] in name_theme_keys
+            or (sel_canons and any(canonicalize_tag(t) in sel_canons for t in th["tags"]))
+            or (eff_desc and any(_find_literal(probe, eff_desc) for probe in (*th["names"], *th["terms"])))
+        )
+    ]
+
+    seen_tag_canons: set[str] = set()
+    s_tags: list[str] = []
+    for th in themes:
+        for tg in th["tags"]:
+            canon = canonicalize_tag(tg)
+            if canon and canon not in sel_canons and canon not in seen_tag_canons:
+                seen_tag_canons.add(canon)
+                s_tags.append(normalize_display_tag(tg))
+
+    include_cname_term = bool(cname) and len(cname) >= 4 and not _MULTI_OR_SEP_RE.search(cname)
+    s_terms = list(dict.fromkeys(
+        ([cname] if include_cname_term else [])
+        + [normalize_display_tag(tm) for th in themes for tm in th["terms"]]
+    ))
+    word_terms = _extract_word_terms(eff_name, eff_desc, limit=8)
 
     item_tags, inspected, warnings = [], 0, []
     if include_items and copied_items:
@@ -258,7 +343,8 @@ def suggest_rules_for_collection(name: str = "", *, collection_id: str | None = 
         item_tags = [{"tag": disp_map[c], "count": cnt, "inspected": inspected, "de_hint": get_de_hint_for_tag(c)} for c, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
     return {"cleaned_name": cname, "matched_themes": [th["key"] for th in themes], "suggested_tags": s_tags, "suggested_terms": s_terms,
-            "suggested_media_types": mtypes, "tag_hints": {t: h for t in s_tags if (h := get_de_hint_for_tag(t))},
+            "suggested_word_terms": word_terms, "suggested_media_types": mtypes,
+            "tag_hints": {t: h for t in s_tags if (h := get_de_hint_for_tag(t))},
             "item_tags": item_tags, "inspected_items": inspected, "warnings": [sanitize_secret_text(w) for w in warnings]}
 
 

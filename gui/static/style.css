@@ -5940,3 +5940,41 @@ dialog.mw-collections-keywords-dialog { width: min(740px, 94vw); }
 .mw-rules-mt-label { display: inline-flex; align-items: center; gap: 5px; font-size: 0.8rem; color: var(--text-main); cursor: pointer; }
 .mw-collection-suggest-chip:focus-visible, .mw-collections-keywords-btn:focus-visible, .mw-rules-suggest-pill:focus-visible, .mw-rules-pill-remove:focus-visible, dialog.mw-collections-dialog select:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
 @media (forced-colors: active) { .mw-collection-suggest-chip, .mw-collections-keywords-btn, .mw-rules-pill, .mw-rules-suggest-pill, dialog.mw-collections-keywords-dialog { border: 1px solid ButtonText; forced-color-adjust: auto; } }
+
+/* ==========================================================================
+   ROADMAP #119 E2: Selbsterklärender Picker, Impuls-Chips & Beispiel-Filme
+   ========================================================================== */
+.mw-collections-header-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.mw-collections-keywords-btn { margin-left: 0; background: var(--collection-btn-secondary-bg); color: var(--text-main); }
+.mw-collections-keywords-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-main); border-color: var(--artwork-focus-ring, var(--primary)); }
+.mw-collections-keywords-btn.hidden, .mw-collections-impulses.hidden { display: none; }
+.mw-collections-picker-help { margin: 0; font-size: 0.78rem; line-height: 1.35; color: var(--text-muted); }
+.mw-collections-input { padding-right: 34px; }
+.mw-collections-combobox-toggle { position: absolute; top: 1px; right: 1px; bottom: 1px; width: 32px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: transparent; color: var(--text-muted); cursor: pointer; transition: color 0.15s ease; }
+.mw-collections-combobox-toggle:hover:not(:disabled) { color: var(--text-main); }
+.mw-collections-combobox-chevron { display: block; transition: transform 0.15s ease; }
+.mw-collections-combobox-toggle.is-open .mw-collections-combobox-chevron { transform: rotate(180deg); }
+.mw-collections-impulses { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mw-collection-impulse-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px dashed var(--collection-suggest-border); background: var(--collection-suggest-bg); color: var(--text-main); font-size: 0.79rem; font-weight: 500; line-height: 1.3; cursor: pointer; transition: background-color 0.15s ease, border-color 0.15s ease; }
+.mw-collection-impulse-chip:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-main); border-style: solid; border-color: var(--artwork-focus-ring, var(--primary)); }
+.mw-collection-impulse-icon, .mw-collection-impulse-text { color: var(--text-main); }
+.mw-collection-impulse-chip:hover:not(:disabled) .mw-collection-impulse-icon, .mw-collection-impulse-chip:hover:not(:disabled) .mw-collection-impulse-text { color: var(--text-main); }
+.mw-collection-impulse-icon { flex-shrink: 0; }
+.mw-keywords-row.is-focused-tag { border-color: var(--artwork-focus-ring, var(--primary)); }
+.mw-keywords-examples-btn { background: var(--collection-btn-secondary-bg); color: var(--text-main); border: 1px solid var(--border-light); cursor: pointer; }
+.mw-keywords-examples-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-main); border-color: var(--artwork-focus-ring, var(--primary)); }
+.mw-keywords-examples { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); color: var(--text-muted); font-size: 0.79rem; line-height: 1.4; max-height: 160px; overflow-y: auto; }
+.mw-rules-examples { padding: 7px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); color: var(--text-muted); font-size: 0.78rem; line-height: 1.4; }
+.mw-keywords-examples-title { margin: 0 0 4px; font-size: 0.78rem; font-weight: 600; color: var(--text-main); }
+.mw-keywords-examples-list { margin: 0; padding-left: 16px; color: var(--text-muted); display: flex; flex-direction: column; gap: 2px; }
+.mw-keywords-examples-item, .mw-keywords-examples-status { color: var(--text-muted); }
+.mw-rules-help-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; font-size: 0.78rem; line-height: 1.4; color: var(--text-muted); }
+.mw-rules-help-text { color: var(--text-muted); }
+.mw-rules-ext-links { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mw-rules-ext-link { color: var(--text-muted); text-decoration: none; font-weight: 500; white-space: nowrap; }
+.mw-rules-ext-link:hover, .mw-rules-ext-link:focus-visible { color: var(--text-main); text-decoration: underline; }
+.mw-rules-search-results { flex-direction: column; align-items: stretch; }
+.mw-rules-search-hit-item { display: flex; flex-direction: column; gap: 4px; }
+.mw-rules-search-hit-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mw-collection-impulse-chip:focus-visible, .mw-keywords-examples-btn:focus-visible, .mw-rules-ext-link:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
+@media (forced-colors: active) { .mw-collection-impulse-chip, .mw-keywords-examples-btn, .mw-keywords-examples, .mw-rules-examples { border: 1px solid ButtonText; forced-color-adjust: auto; } }

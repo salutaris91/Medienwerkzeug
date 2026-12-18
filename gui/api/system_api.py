@@ -13,13 +13,14 @@ system_api = Blueprint('system_api', __name__)
 NAS_CONNECT_COOLDOWN_SECONDS = 5
 EMBY_RATE_LIMIT_MAX = 5
 EMBY_RATE_LIMIT_WINDOW_SECONDS = 60.0
-SUGGEST_ITEMS_RATE_LIMIT_MAX, KEYWORD_SEARCH_RATE_LIMIT_MAX = 10, 30
+SUGGEST_ITEMS_RATE_LIMIT_MAX, KEYWORD_SEARCH_RATE_LIMIT_MAX, KEYWORD_PREVIEW_RATE_LIMIT_MAX = 10, 30, 15
 failed_attempts = {}
 failed_attempts_lock = threading.Lock()
 _emby_rate_limit_hits = {}
 _emby_rate_limit_lock = threading.Lock()
 _suggest_items_rate_limit_hits, _suggest_items_rate_limit_lock = {}, threading.Lock()
 _keyword_search_rate_limit_hits, _keyword_search_rate_limit_lock = {}, threading.Lock()
+_keyword_preview_rate_limit_hits, _keyword_preview_rate_limit_lock = {}, threading.Lock()
 
 
 def _check_sliding_window_limit(bucket: dict, lock: threading.Lock, max_calls: int, window_s: float = 60.0) -> bool:
@@ -1252,17 +1253,37 @@ def handle_api_collections_match():
 @system_api.route('/collections/suggest-rules', methods=['POST'])
 def handle_api_collections_suggest_rules():
     from gui.core.collection_matcher import sanitize_secret_text, suggest_rules_for_collection
-    from gui.core.collections import CollectionNotFoundError, CollectionValidationError
+    from gui.core.collections import CollectionNotFoundError, CollectionValidationError, _DESC_CONTROL_RE, _NAME_CONTROL_RE
     p = request.get_json(silent=True)
     if not isinstance(p, dict) or not isinstance(inc := p.get("include_items", False), bool):
         return _col_err("Ungültiger JSON-Body oder 'include_items' (Boolean erwartet).", 400)
-    if inc and not _check_sliding_window_limit(_suggest_items_rate_limit_hits, _suggest_items_rate_limit_lock, SUGGEST_ITEMS_RATE_LIMIT_MAX):
-        return _col_err("Zu viele Titel-Analysen (max. 10 pro Minute).", 429)
     rn, cid = p.get("name", ""), p.get("collection_id")
     if (rn is not None and not isinstance(rn, str)) or (cid is not None and not isinstance(cid, str)):
         return _col_err("Ungültige Feldtypen für 'name' oder 'collection_id'.", 400)
+    rdesc = p.get("description", "")
+    if rdesc is None:
+        rdesc = ""
+    if not isinstance(rdesc, str) or len(rdesc) > 2000 or _DESC_CONTROL_RE.search(rdesc):
+        return _col_err("Ungültige 'description' (Text ohne Steuerzeichen, max. 2000 Zeichen erwartet).", 400)
+    rsel = p.get("selected_tags")
+    if rsel is None:
+        rsel = []
+    if (
+        not isinstance(rsel, list)
+        or len(rsel) > 60
+        or any(not isinstance(t, str) or _NAME_CONTROL_RE.search(t) or len(t.strip()) > 80 for t in rsel)
+    ):
+        return _col_err("Ungültige 'selected_tags' (Liste aus max. 60 Texten à max. 80 Zeichen ohne Steuerzeichen erwartet).", 400)
+    if inc and not _check_sliding_window_limit(_suggest_items_rate_limit_hits, _suggest_items_rate_limit_lock, SUGGEST_ITEMS_RATE_LIMIT_MAX):
+        return _col_err("Zu viele Titel-Analysen (max. 10 pro Minute).", 429)
     try:
-        return jsonify({"status": "success", **suggest_rules_for_collection(name=rn or "", collection_id=(cid.strip() or None if cid else None), include_items=inc)}), 200
+        return jsonify({"status": "success", **suggest_rules_for_collection(
+            name=rn or "",
+            description=rdesc,
+            selected_tags=rsel,
+            collection_id=(cid.strip() or None if cid else None),
+            include_items=inc,
+        )}), 200
     except (CollectionValidationError, CollectionNotFoundError) as exc:
         return _col_err(str(exc), 400 if isinstance(exc, CollectionValidationError) else 404)
     except Exception as exc:
@@ -1293,8 +1314,37 @@ def handle_api_collections_keywords_search():
         return _col_err(safe, 500)
 
 
+@system_api.route('/collections/keywords/preview', methods=['GET'])
+def handle_api_collections_keywords_preview():
+    from gui.core.collection_matcher import sanitize_secret_text
+    from gui.core.collections import _NAME_CONTROL_RE
+    rq = request.args.get("tag", "")
+    if _NAME_CONTROL_RE.search(rq) or len(cq := rq.strip()) > 80:
+        return _col_err("Ungültiges Schlagwort (keine Steuerzeichen, max. 80 Zeichen).", 400)
+    if not cq:
+        return jsonify({"status": "success", "tag": "", "keyword_id": None, "found": False, "reason": "empty", "movies": []}), 200
+    raw_limit = request.args.get("limit", "")
+    try:
+        limit = 6 if raw_limit == "" else max(1, min(int(raw_limit), 8))
+    except (ValueError, TypeError):
+        limit = 6
+    if not _check_sliding_window_limit(_keyword_preview_rate_limit_hits, _keyword_preview_rate_limit_lock, KEYWORD_PREVIEW_RATE_LIMIT_MAX):
+        return _col_err("Zu viele Beispiel-Film-Abfragen (max. 15 pro Minute).", 429)
+    try:
+        payload = mw_metadata.fetch_tmdb_keyword_preview_movies(cq, limit=limit)
+        return jsonify({"status": "success", **payload}), 200
+    except Exception as exc:
+        safe = sanitize_secret_text(str(exc))
+        log_message(f"⚠️ [Sammlungen] Keyword-Preview fehlgeschlagen: {safe}")
+        return jsonify({"status": "error", "error": "Beispiel-Filme derzeit nicht verfügbar."}), 503
+
+
 @system_api.route('/collections/<path:collection_id>', methods=['GET', 'PUT', 'POST', 'DELETE'])
 def handle_api_collection_item(collection_id):
+    if collection_id == "keywords/preview":
+        resp, code = _col_err("Methode nicht erlaubt (nur GET).", 405)
+        resp.headers["Allow"] = "GET, HEAD, OPTIONS"
+        return resp, code
     from gui.core.collections import (
         CollectionConflictError,
         CollectionNotFoundError,
