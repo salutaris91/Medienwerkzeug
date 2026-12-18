@@ -2902,7 +2902,7 @@ export function openCollectionsKeywordsDialog(options = {}) {
         expExampleTag: "",
         exampleGen: 0,
         lastOpenedInline: hasInitFocus ? "map" : "",
-        pendingFocus: hasInitFocus ? { kind: "map", tag: initFocusKey } : null,
+        pendingFocus: hasInitFocus ? { kind: "map", tag: initFocusKey, centerRow: true } : null,
         examples: new Map(),
         selectedMapColByTag: new Map(),
         activeMapSelect: null,
@@ -2944,6 +2944,7 @@ export function openCollectionsKeywordsDialog(options = {}) {
         ]);
     };
     let focusTargetEl = null;
+    let focusRowEl = null;
     let tagRowCounter = 0;
     const tagRow = (e) => {
         const key = e.tag.toLowerCase(), exp = st.expTag === key, exOpen = st.expExampleTag === key, busy = st.busyTag === key;
@@ -3059,12 +3060,14 @@ export function openCollectionsKeywordsDialog(options = {}) {
                 kids.push(mk("div", { cls: `${K}map-panel` }, [selEl, okBtn]));
             }
         }
+        const rowEl = mk("div", { cls: `${K}row ${K}tag-row${st.focusTag === key ? " is-focused-tag" : ""}`, attrs: { "data-tag": e.tag } }, kids);
         if (st.pendingFocus && st.pendingFocus.tag === key) {
             if (st.pendingFocus.kind === "map") focusTargetEl = selEl || mapBtn;
             else if (st.pendingFocus.kind === "mapBtn") focusTargetEl = mapBtn;
             else if (st.pendingFocus.kind === "exampleBtn") focusTargetEl = exBtn;
+            if (st.pendingFocus.centerRow) focusRowEl = rowEl;
         }
-        return mk("div", { cls: `${K}row ${K}tag-row${st.focusTag === key ? " is-focused-tag" : ""}`, attrs: { "data-tag": e.tag } }, kids);
+        return rowEl;
     };
     const renderBody = () => {
         if (!bodyEl) return;
@@ -3074,16 +3077,37 @@ export function openCollectionsKeywordsDialog(options = {}) {
         }
         st.activeMapSelect = null;
         focusTargetEl = null;
+        focusRowEl = null;
         tagRowCounter = 0;
         bodyEl.innerHTML = "";
         bodyEl.appendChild(mkTier(1, "1. Passende Sammlungen über Schlagwörter / Reihe", st.sug.tier1_tag_matches, "Keine direkten Schlagwort- oder Reihen-Treffer.", matchRow));
         bodyEl.appendChild(mkTier(2, "2. Passende Sammlungen über Inhaltsbeschreibung & Titel", st.sug.tier2_text_matches, "Keine Treffer über Titel oder Beschreibung.", matchRow));
         bodyEl.appendChild(mkTier(3, "3. Kern-Schlagwörter aus der Beschreibung (noch ohne Sammlung)", st.sug.tier3_core_tags, "Keine unzugeordneten Kern-Schlagwörter.", tagRow));
         bodyEl.appendChild(mkTier(4, "4. Weitere Schlagwörter dieses Titels", st.sug.tier4_other_tags, "Keine weiteren Schlagwörter vorhanden.", tagRow));
-        if (focusTargetEl) {
+        if (focusRowEl || focusTargetEl) {
+            const rowToCenter = focusRowEl;
             const target = focusTargetEl;
             st.pendingFocus = null;
-            target.focus?.();
+            if (rowToCenter) {
+                rowToCenter.scrollIntoView?.({ block: "center", inline: "nearest" });
+            }
+            if (target) {
+                if (rowToCenter) {
+                    try {
+                        target.focus?.({ preventScroll: true });
+                    } catch {
+                        target.focus?.();
+                    }
+                } else {
+                    target.focus?.();
+                }
+            }
+            if (rowToCenter && typeof globalThis.requestAnimationFrame === "function") {
+                globalThis.requestAnimationFrame(() => {
+                    if (!isCur() || rowToCenter.isConnected === false) return;
+                    rowToCenter.scrollIntoView?.({ block: "center", inline: "nearest" });
+                });
+            }
         }
     };
     dlg._mwKwCloseInline = () => {
@@ -3124,6 +3148,7 @@ export function openCollectionsKeywordsDialog(options = {}) {
     }
     if (ctxEl) { const l = st.ctx.title || st.ctx.filename || ""; ctxEl.textContent = l ? `Titel: ${l}` : ""; setElementClass(ctxEl, "hidden", !l); }
     setSt(""); showNativeDialogSafe(dlg);
+    if (!hasInitFocus && bodyEl) bodyEl.scrollTop = 0;
     if (st.expTag !== "" && !sharedCollectionsLoaded && fFn) {
         st.loadingCols = true;
         renderBody();
@@ -3131,7 +3156,7 @@ export function openCollectionsKeywordsDialog(options = {}) {
             st.loadingCols = false;
             if (!isCur()) return;
             if (!lr.ok && lr.error) setSt(lr.error, "error");
-            if (st.expTag) st.pendingFocus = { kind: "map", tag: st.expTag };
+            if (st.expTag) st.pendingFocus = { kind: "map", tag: st.expTag, centerRow: st.focusTag === st.expTag };
             renderBody();
         });
     } else {

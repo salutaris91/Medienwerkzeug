@@ -53,6 +53,7 @@ function createDom({ ids = [], fireFocusEvent = true } = {}) {
     let id = '';
     const el = {
       tagName: tag.toUpperCase(), type: '', value: '', checked: false, disabled: false, open: false,
+      scrollTop: 0, scrollIntoViewCalls: [], lastFocusOptions: undefined,
       style: {}, dataset: {}, children: [], ownerDocument: null, parentNode: null, _t: [],
       get id() { return id; },
       set id(v) { id = String(v || ''); if (id) byId.set(id, el); },
@@ -92,7 +93,8 @@ function createDom({ ids = [], fireFocusEvent = true } = {}) {
         return e;
       },
       click() { if (!el.disabled) return el.dispatchEvent('click'); },
-      focus() { activeEl = el; if (fireFocusEvent) el.dispatchEvent('focus'); },
+      scrollIntoView(opts) { el.scrollIntoViewCalls.push(opts); },
+      focus(opts) { el.lastFocusOptions = opts; activeEl = el; if (fireFocusEvent) el.dispatchEvent('focus'); },
       blur() { if (activeEl === el) activeEl = null; el.dispatchEvent('blur'); },
       showModal() { el.open = true; },
       close() { el.open = false; el.dispatchEvent('close'); },
@@ -587,18 +589,24 @@ test('E2-AK4: parseGenresInput deduplicates hyphen, Unicode-dash & whitespace va
   assert.equal(formatGenresValue('Science Fiction, Action, Thriller, Science-Fiction'), 'Science Fiction, Action, Thriller');
 });
 
-test('E2-AK5 & E2-AK6: 5-theme WCAG AA contrast (incl. :hover), forced-colors parser safety, ?v=150 & ROADMAP #119', () => {
+test('E2-AK5 & E2-AK6: 5-theme WCAG AA contrast (incl. :hover), forced-colors parser safety, ?v>=151 & ROADMAP #119', () => {
   const html = readRepo('gui/static/index.html');
   const app = readRepo('gui/static/app.js');
   const wiz = readRepo('gui/static/js/film_wizard.js');
   const css = readRepo('gui/static/style.css');
   const rm = readRepo('ROADMAP.md');
 
-  // E2-AK6: synchronous ?v=150
-  assert.ok(/href="style\.css\?v=150"/.test(html) && /src="app\.js\?v=150"/.test(html) && /href="utilities\.css\?v=1"/.test(html));
+  // E2-AK6: synchronous ?v>=151 across all 17 places
+  const cssVer = html.match(/href="style\.css\?v=(\d+)"/)?.[1];
+  const appVer = html.match(/src="app\.js\?v=(\d+)"/)?.[1];
   const av = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const wv = [...wiz.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.ok(av.length === 12 && av.every((v) => v === '150') && wv.length === 3 && wv.every((v) => v === '150'));
+  assert.ok(
+    /href="utilities\.css\?v=1"/.test(html) &&
+    cssVer && appVer && Number(appVer) >= 151 &&
+    av.length === 12 && wv.length === 3 &&
+    [cssVer, appVer, ...av, ...wv].every((v) => v === appVer)
+  );
 
   // E2-AK6: ROADMAP #119 section with [x] implemented & [ ] deferred items
   const i119 = rm.indexOf('## 119.');
@@ -689,5 +697,113 @@ test('E2-AK5 & E2-AK6: 5-theme WCAG AA contrast (incl. :hover), forced-colors pa
       const m = resV(propOf(fsel, 'outline', th), vars).match(/(#[0-9a-f]{6}|rgba?\([^)]+\))\s*$/i);
       assert.ok(m && cr(col(m[1], vars), cardBg) >= 3.0 && cr(col(m[1], vars), surfBg) >= 3.0, `${th} ${fsel}`);
     }
+  }
+});
+
+test('#119 regression: impulse chip centers full tag row (cold + warm cache + rAF guards), focus uses preventScroll, normal open resets scrollTop', async () => {
+  resetCollectionsCache();
+  const doc = createDom({ ids: ['host'] });
+  let resolveCols = null;
+  const mf = async (u) => {
+    if (u === '/api/collections') return new Promise((r) => { resolveCols = r; });
+    return ok({});
+  };
+  const p = renderCollectionsPicker($(doc, 'host'), { idPrefix: 'scr', fetch: mf });
+  p.setMatchContext({ title: 'Stop! That! Train!', media_type: 'movie', suggestions: EMPTY_T12_SUG });
+  const impulses = qa($(doc, 'scr-collections-impulses'), '.mw-collection-impulse-chip');
+  const kwBtn = $(doc, 'scr-collections-keywords-btn');
+
+  const hadOwnRaf = Object.prototype.hasOwnProperty.call(globalThis, 'requestAnimationFrame');
+  const prevRaf = globalThis.requestAnimationFrame;
+  let rafQueue = [];
+  let rafId = 0;
+  globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return ++rafId; };
+  const runRaf = () => { const fns = rafQueue; rafQueue = []; fns.forEach((fn) => fn()); };
+
+  try {
+    // 1. Cold-cache click on impulse chip: centers row during loading render and again after GET /api/collections
+    impulses[1].click();
+    const dlg = $(doc, 'collections-keywords-dialog');
+    const bodyEl = $(doc, 'collections-keywords-body');
+    const loadingRow = q(dlg, '.is-focused-tag');
+    assert.ok(loadingRow && loadingRow.classList.contains('mw-keywords-tag-row'));
+    assert.equal(loadingRow.getAttribute('data-tag'), 'train');
+    assert.deepEqual(loadingRow.scrollIntoViewCalls, [{ block: 'center', inline: 'nearest' }]);
+    assert.deepEqual(q(loadingRow, '.mw-keywords-map-btn').lastFocusOptions, { preventScroll: true });
+    assert.equal(rafQueue.length, 1);
+
+    resolveCols(ok({ collections: [{ id: 'c1', name: 'On Board', items: [] }] }));
+    await flush();
+    const loadedRow = q(dlg, '.is-focused-tag');
+    assert.ok(loadedRow && loadedRow.classList.contains('mw-keywords-tag-row'));
+    const loadedSel = q(loadedRow, '.mw-keywords-map-select');
+    assert.ok(loadedSel && q(loadedRow, '.mw-keywords-map-panel'));
+    assert.deepEqual(loadedRow.scrollIntoViewCalls, [{ block: 'center', inline: 'nearest' }]);
+    assert.deepEqual(loadedSel.lastFocusOptions, { preventScroll: true });
+    assert.equal(doc.activeElement, loadedSel);
+    runRaf();
+    assert.deepEqual(loadedRow.scrollIntoViewCalls, [
+      { block: 'center', inline: 'nearest' },
+      { block: 'center', inline: 'nearest' },
+    ]);
+    dlg.close();
+
+    // 2. Warm-cache click with stale bodyEl.scrollTop = 420 -> synchronous center + active rAF re-center + preventScroll
+    rafQueue = [];
+    bodyEl.scrollTop = 420;
+    impulses[0].click();
+    const warmRow = q(dlg, '.is-focused-tag');
+    assert.ok(warmRow && warmRow.classList.contains('mw-keywords-tag-row'));
+    const warmSel = q(warmRow, '.mw-keywords-map-select');
+    assert.equal(warmRow.getAttribute('data-tag'), 'disaster movie');
+    assert.deepEqual(warmRow.scrollIntoViewCalls, [{ block: 'center', inline: 'nearest' }]);
+    assert.deepEqual(warmSel.lastFocusOptions, { preventScroll: true });
+    assert.equal(doc.activeElement, warmSel);
+    assert.equal(rafQueue.length, 1);
+    runRaf();
+    assert.deepEqual(warmRow.scrollIntoViewCalls, [
+      { block: 'center', inline: 'nearest' },
+      { block: 'center', inline: 'nearest' },
+    ]);
+    dlg.close();
+
+    // 2a. rAF follow-up is skipped after dlg.close()
+    rafQueue = [];
+    impulses[0].click();
+    const closedRow = q(dlg, '.is-focused-tag');
+    assert.equal(closedRow.scrollIntoViewCalls.length, 1);
+    assert.equal(rafQueue.length, 1);
+    dlg.close();
+    runRaf();
+    assert.equal(closedRow.scrollIntoViewCalls.length, 1);
+
+    // 2b. rAF follow-up is skipped when rowToCenter.isConnected === false
+    rafQueue = [];
+    impulses[0].click();
+    const detachedRow = q(dlg, '.is-focused-tag');
+    assert.equal(detachedRow.scrollIntoViewCalls.length, 1);
+    assert.equal(rafQueue.length, 1);
+    detachedRow.isConnected = false;
+    runRaf();
+    assert.equal(detachedRow.scrollIntoViewCalls.length, 1);
+    dlg.close();
+
+    // 3. Normal open without focusTag resets stale scrollTop and does not call scrollIntoView on any tag row
+    rafQueue = [];
+    bodyEl.scrollTop = 420;
+    kwBtn.click();
+    assert.equal(bodyEl.scrollTop, 0);
+    assert.equal(rafQueue.length, 0);
+    const allRows = qa(dlg, '.mw-keywords-tag-row');
+    assert.ok(allRows.length > 0 && allRows.every((r) => r.scrollIntoViewCalls.length === 0));
+    // Normal inline focus (Escape on Beispiel-Filme) stays without preventScroll
+    q(dlg, '[data-examples-tag="pandemic"]').click();
+    dlg.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.equal(q(dlg, '[data-examples-tag="pandemic"]').lastFocusOptions, undefined);
+    dlg.close();
+  } finally {
+    if (hadOwnRaf) globalThis.requestAnimationFrame = prevRaf;
+    else delete globalThis.requestAnimationFrame;
+    p.destroy();
   }
 });
