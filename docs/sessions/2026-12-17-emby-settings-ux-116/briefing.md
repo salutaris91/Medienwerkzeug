@@ -1,9 +1,9 @@
 ---
 kind: plan
-status: draft
+status: approved
 approved_by: alex
-approved_on: YYYY-MM-DD
-approval_quote: "<Alex' Freigabe wörtlich>"
+approved_on: 2026-12-18
+approval_quote: "ja Go"
 roadmap_item: "116"
 session: "2026-12-17-emby-settings-ux-116"
 ---
