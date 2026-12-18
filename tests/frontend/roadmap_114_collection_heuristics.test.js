@@ -219,9 +219,9 @@ test('E2-AK5 & E2-AK6: XSS, 5-theme WCAG AA contrast, no oklch/color-mix, forced
   p.destroy();
 
   const html = readRepo('gui/static/index.html'), app = readRepo('gui/static/app.js'), wiz = readRepo('gui/static/js/film_wizard.js'), css = readRepo('gui/static/style.css'), rm = readRepo('ROADMAP.md');
-  assert.ok(/href="style\.css\?v=149"/.test(html) && /src="app\.js\?v=149"/.test(html) && /href="utilities\.css\?v=1"/.test(html));
+  const cssVer = html.match(/href="style\.css\?v=(\d+)"/)?.[1], appVer = html.match(/src="app\.js\?v=(\d+)"/)?.[1];
   const av = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]), wv = [...wiz.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.ok(av.length === 12 && av.every((v) => v === '149') && wv.length === 3 && wv.every((v) => v === '149'));
+  assert.ok(cssVer && appVer && cssVer === appVer && Number(appVer) >= 149 && /href="utilities\.css\?v=1"/.test(html) && av.length === 12 && av.every((v) => v === appVer) && wv.length === 3 && wv.every((v) => v === appVer));
 
   const i112 = css.indexOf('ROADMAP #112 E2:'), i114 = css.indexOf('ROADMAP #114 E2:');
   assert.ok(i112 > 0 && i114 > i112 && !/\bin\s+oklch\b|color-mix\s*\(/i.test(css.slice(i112)) && /@media\s*\(forced-colors:\s*active\)/.test(css.slice(i114)));

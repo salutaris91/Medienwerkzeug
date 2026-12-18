@@ -2910,3 +2910,16 @@ Aktuell müssen direkt in Emby angelegte Sammlungen (`BoxSet`) manuell über `#c
 
 ### Aufwand (grob)
 Klein bis mittel (Hintergrund-Sync-Helfer mit TTL & Lösch-Tombstone-Schutz in `gui/core/emby_connector.py` + dezenter Statushinweis & Einstellungsschalter + Tests).
+
+---
+
+## 119. Selbsterklärender Sammlungs-Picker, 1-Klick-Film-Beispiele & erweiterte Schlagwort-Vorschlagsquellen
+
+- [x] **Status (Picker-UX, Beispiel-Filme & lokale Nachbar-/Beschreibungs-Stufe — umgesetzt 2026-12-18):**
+  - **Backend (E1):** Katalog-Trennung `dystopia` (`Dystopie`) vs. `apocalypse` (`Apokalypse`/`Endzeit`) sowie Ergänzung `disaster movie` (`Katastrophenfilm`) in `gui/core/collection_matcher.py` ohne JSON-Migration; beidseitige Bindestrich-/Leerzeichen-Faltung für Genres (`_fold_genre_key`); additive Regel-Vorschläge aus Beschreibung & bereits gewählten Schlagwörtern (`description`, `selected_tags`, `suggested_word_terms`) in `POST /api/collections/suggest-rules` (rein lokal, `0` TMDb-Calls); gehärteter On-Demand-Endpunkt `GET /api/collections/keywords/preview` (`discover/movie`, `language=de-DE`, exakter `casefold`-Match, `15/min`-Rate-Limit, Prozess-TTL-Cache `128`/`3600 s`, v3/v4-Secret-Maskierung).
+  - **Frontend (E2):** Einzeilige Picker-Kopfzeile (`.mw-collections-header-actions`), persistente Feldhilfe (`aria-describedby`), Fokus-sicherer `▾`-Combobox-Toggle und bis zu `3` `Thema:`-Impuls-Chips (`.mw-collection-impulse-chip`, `0` `POST`s, `focusTag`-Fokus); On-Demand-Aufklappung `Beispiel-Filme ▾` im 4-Stufen-Dialog und in den Regel-Editor-Suchtreffern mit 4 Zuständen, Cache & `Escape`/`cancel`-Schutz; Alltagssprache-Labels, Englisch-/Komma-Tipp sowie geprüfte TMDb-/Google-Suchlinks; Bindestrich-tolerante Genre-Deduplizierung in `parseGenresInput`; 5-Theme-WCAG-AA-Kontrast (`>= 4,5:1` inkl. `:hover`), synchrones Cache-Busting (`?v=150`).
+- [ ] **Status (Spätere Ausbaustufen — offen):**
+  1. **Automatische Referenzfilm-Auflösung aus Beschreibungstexten:** Im Freitext genannte Beispieltitel (z. B. *„wie Crank oder Bullet Train“*) optional gegen TMDb auflösen und deren gemeinsame Kern-Schlagwörter als Vorschlag anbieten.
+  2. **Kontextabhängige Serien-Beispiele (`discover/tv`, Richtungsentscheidung `A1`):** Neben dem aktuellen Film-only-Querschnitt (`discover/movie`) im Serien-Kontext optional populäre Serien-Beispiele zu einem TMDb-Schlagwort laden.
+  3. **Unscharfe Duplikat-Namenswarnung beim Neuanlegen:** Ruhiger Hinweis im Neu-Dialog bei sehr ähnlichen bestehenden Sammlungsnamen (z. B. *„Zug“* vs. *„Züge“*), ohne freie Sonderzeichen-Namen einzuschränken.
+  4. **Berücksichtigung des `Dystopie`/`Apokalypse`-Splits bei späteren Emby-Import-Heuristiken:** Bei künftiger automatischer Regel-Vorbelegung importierter Emby-Sammlungen die getrennten Themen `dystopia` und `apocalypse` gezielt respektieren.
