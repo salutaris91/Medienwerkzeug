@@ -1,15 +1,16 @@
 ---
 kind: plan
-status: draft
-approved_by: ""
-approved_on: ""
-approval_quote: ""
+status: approved
+approved_by: alex
+approved_on: 2026-12-18
+approval_quote: "ja Frewigabe, egren starten"
 roadmap_item: "119"
 session: "2026-12-18-sammlungen-picker-ux-119"
 open_decisions:
   - id: "A1"
     question: "Soll „Beispiel-Filme ▾“ in dieser Runde wie empfohlen immer bekannte Filme zur Erklärung des Schlagworts zeigen (Film-only, Serien-Beispiele später in ROADMAP #119), oder bereits jetzt im Serien-Kontext Serien-Beispiele laden?"
-    status: "pending_alex"
+    status: "approved"
+    resolution: "Film-only („Beispiel-Filme ▾“ mit beliebten Filmen über alle Einstiege; Serien-Beispiele später unter ROADMAP #119), freigegeben durch Alex am 2026-12-18 („ja Frewigabe, egren starten“)."
 ---
 
 # Feature Briefing: Selbsterklärender Sammlungs-Picker, Alltagssprache-Regel-Editor, 1-Klick-Film-Beispiele & Katalog-Schärfung (`ROADMAP #119`, Option 3)
@@ -24,8 +25,8 @@ Beim produktiven Live-Einsatz der Heuristik-Stufe (`ROADMAP #114`, `app.js?v=149
 4. **Kaltstart-Vermischung `Dystopie` vs. `Apokalypse` + fehlendes `disaster movie` (*Minority Report*, *Stop! That! Train!*):** In `gui/core/collection_matcher.py` (`Z. 34`) teilen sich `dystopie` und `apokalypse|endzeit` eine Themen-Zeile, sodass *Minority Report* (`dystopia`) fälschlich `+ Apokalypse · Tag: dystopia` vorschlägt, obwohl Alex beide Sammlungen getrennt führt; außerdem fehlt im Thema `disaster` (`Z. 33`) das Zwei-Wort-Tag `disaster movie` (`Katastrophenfilm`).
 5. **Doppeltes Genre beim Kombinieren zweier Quellen (*Minority Report*):** `Kombinieren (Beide Quellen)` erzeugt `Science Fiction, Action, Thriller, Science-Fiction`, weil `parseGenresInput` (`gui/static/js/nfo_editor.js:110–128`) Bindestriche und Leerzeichen im Deduplizierungs-Schlüssel nicht faltet.
 
-> **⚠️ Offene Richtungsentscheidung `A1` für Alex (wird bei der Plan-Freigabe vor Gate-A2-Start durch Alex entschieden — niemals stellvertretend festlegen):**
-> Laut `synthese.md` (`Z. 100–106`) ist bei der Plan-Freigabe durch Alex zu bestätigen, ob **`Beispiel-Filme ▾`** wie vom Kreativteam empfohlen **immer beliebte Filme zur Erklärung des Schlagworts** lädt (**Variante A1-Film**, Entwurfs-Default unten; Serien-Beispiele später in `ROADMAP #119`), oder ob im Serien-Kontext bereits jetzt `discover/tv` geladen werden soll (**Variante A1-Kontext** — falls Alex diese wählt, wird vor Gate-A2-Start `media_type=movie|tv` im Preview-Endpunkt & Cache-Key ergänzt).
+> **✅ Richtungsentscheidung `A1` freigegeben durch Alex (2026-12-18, Zitat: *„ja Frewigabe, egren starten“*):**
+> **`Beispiel-Filme ▾`** lädt in dieser Runde wie empfohlen über alle Einstiege hinweg beliebte **Filme** (`discover/movie`, `language=de-DE`) zur Erklärung der globalen TMDb-Schlagwort-Bedeutung (**Variante A1-Film**); kontextabhängige Serien-Beispiele (`discover/tv`) werden als spätere Ausbaustufe unter `ROADMAP #119` dokumentiert.
 
 ## 2. Zielnutzer
 
