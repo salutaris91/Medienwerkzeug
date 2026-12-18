@@ -8,10 +8,12 @@ import json
 import re
 import socket
 import ssl
+import threading
 from urllib.parse import urlencode, urlsplit
 
 DEFAULT_CONNECT_TIMEOUT = 4.0
 DEFAULT_READ_TIMEOUT = 12.0
+DEFAULT_DNS_TIMEOUT = 2.5
 DEFAULT_MAX_RESPONSE_BYTES = 20 * 1024 * 1024  # 20 MiB
 
 # Private LAN + Tailscale CGNAT whitelist (FP2-F2: 169.254.0.0/16 explicitly excluded)
@@ -218,16 +220,40 @@ def validate_emby_url(raw_url: str) -> dict:
     }
 
 
-def resolve_and_validate_ips(host: str, port: int, *, is_ip_literal: bool = False) -> list[str]:
-    """Resolve ``host`` once via ``getaddrinfo`` and keep only private/Tailscale IPs."""
+def resolve_and_validate_ips(
+    host: str,
+    port: int,
+    *,
+    is_ip_literal: bool = False,
+    dns_timeout: float = DEFAULT_DNS_TIMEOUT,
+) -> list[str]:
+    """Resolve ``host`` once via ``getaddrinfo`` (bounded by ``dns_timeout``) and keep only private/Tailscale IPs."""
     if is_ip_literal:
         if not is_allowed_emby_ip(host):
             raise EmbyValidationError("Ziel-IP liegt außerhalb des privaten LAN-/Tailscale-Bereichs.")
         return [str(ipaddress.ip_address(host))]
-    try:
-        infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-    except OSError as exc:
-        raise EmbyConnectionError(f"Host '{host}' konnte nicht aufgelöst werden: {exc}") from exc
+
+    timeout_s = max(0.0, float(dns_timeout))
+    lookup_result: dict[str, object] = {}
+
+    def _dns_worker() -> None:
+        try:
+            lookup_result["infos"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except BaseException as exc:
+            lookup_result["exc"] = exc
+
+    worker = threading.Thread(target=_dns_worker, name="emby-dns-lookup", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        raise EmbyConnectionError(f"Zeitüberschreitung bei der Namensauflösung für '{host}' ({timeout_s:g}s).")
+
+    if "exc" in lookup_result:
+        exc = lookup_result["exc"]
+        if isinstance(exc, OSError):
+            raise EmbyConnectionError(f"Host '{host}' konnte nicht aufgelöst werden: {exc}") from exc
+        raise exc
+    infos = lookup_result.get("infos") or []
 
     allowed: list[str] = []
     seen: set[str] = set()

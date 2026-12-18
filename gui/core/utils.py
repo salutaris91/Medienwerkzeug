@@ -297,6 +297,110 @@ def get_runtime_capabilities():
         }
     }
 
+_FORBIDDEN_ROOTS = (
+    "/config",
+    "/etc",
+    "/private/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/boot",
+    "/root",
+)
+
+_FORBIDDEN_DATA_SUBDIRS = (
+    "collections",
+    "profiles",
+    "backups",
+    "logs",
+    "quarantine",
+    "rclone",
+)
+
+
+def _is_same_or_subpath(candidate: str, base: str) -> bool:
+    if not candidate or not base or base == "/":
+        return False
+    try:
+        return os.path.commonpath([candidate, base]) == base
+    except ValueError:
+        return False
+
+
+def _is_forbidden_allowed_root(raw_or_resolved_path: str) -> bool:
+    """Return True if ``raw_or_resolved_path`` targets ``/``, system trees, ``APP_ROOT``, or internal persistence paths."""
+    if not isinstance(raw_or_resolved_path, str):
+        return False
+    stripped = raw_or_resolved_path.strip()
+    if not stripped:
+        return False
+    if "\x00" in stripped:
+        return True
+
+    try:
+        expanded = os.path.expanduser(stripped)
+        norm_raw = os.path.normpath(expanded)
+        resolved = os.path.realpath(expanded)
+    except (OSError, ValueError):
+        return True
+
+    candidates: list[str] = []
+    for cand in (norm_raw, resolved):
+        if cand and os.path.isabs(cand) and cand not in candidates:
+            candidates.append(cand)
+    if not candidates:
+        return False
+
+    forbidden_trees: list[str] = []
+    for root in _FORBIDDEN_ROOTS:
+        if root not in forbidden_trees:
+            forbidden_trees.append(root)
+        try:
+            real_root = os.path.realpath(root)
+        except (OSError, ValueError):
+            real_root = ""
+        if real_root and real_root != "/" and real_root not in forbidden_trees:
+            forbidden_trees.append(real_root)
+
+    raw_app_root = getattr(persistence, "APP_ROOT", "")
+    if raw_app_root:
+        for app_cand in (os.path.normpath(raw_app_root), os.path.realpath(raw_app_root)):
+            if app_cand and app_cand != "/" and os.path.isabs(app_cand) and app_cand not in forbidden_trees:
+                forbidden_trees.append(app_cand)
+
+    data_roots: list[str] = []
+    raw_data_dir = persistence.get_data_dir_path()
+    if raw_data_dir:
+        expanded_data = os.path.expanduser(raw_data_dir)
+        for data_cand in (os.path.normpath(expanded_data), os.path.realpath(expanded_data)):
+            if data_cand and data_cand != "/" and os.path.isabs(data_cand) and data_cand not in data_roots:
+                data_roots.append(data_cand)
+
+    for cand in candidates:
+        if cand == "/":
+            return True
+        for tree in forbidden_trees:
+            if _is_same_or_subpath(cand, tree):
+                return True
+        for data_root in data_roots:
+            if cand == data_root:
+                return True
+            for subdir in _FORBIDDEN_DATA_SUBDIRS:
+                sub_path = os.path.join(data_root, subdir)
+                if _is_same_or_subpath(cand, sub_path):
+                    return True
+                try:
+                    real_sub = os.path.realpath(sub_path)
+                except (OSError, ValueError):
+                    real_sub = ""
+                if real_sub and real_sub != "/" and _is_same_or_subpath(cand, real_sub):
+                    return True
+    return False
+
+
 def get_allowed_roots(check_exists=True):
     settings = load_settings()
     roots = []
@@ -306,7 +410,10 @@ def get_allowed_roots(check_exists=True):
             p = p.strip()
             if p:
                 try:
-                    roots.append(os.path.realpath(os.path.expanduser(p)))
+                    if not _is_forbidden_allowed_root(p):
+                        resolved = os.path.realpath(os.path.expanduser(p))
+                        if not _is_forbidden_allowed_root(resolved):
+                            roots.append(resolved)
                 except Exception:
                     pass
 
