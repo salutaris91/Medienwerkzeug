@@ -92,6 +92,8 @@ import urllib.parse
 import re
 import os
 import time
+import threading
+from collections import OrderedDict
 import xml.sax.saxutils
 
 def escape_xml(s):
@@ -228,7 +230,8 @@ def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=N
             raise
         except (TimeoutError, ConnectionError, urllib.error.URLError, http.client.IncompleteRead, OSError) as exc:
             last_error = exc
-            log_message(f"⚠️ [Metadaten] Versuch {attempt}/{attempts} fehlgeschlagen ({context}): {exc}")
+            from gui.core.collection_matcher import sanitize_secret_text
+            log_message(f"⚠️ [Metadaten] Versuch {attempt}/{attempts} fehlgeschlagen ({context}): {sanitize_secret_text(str(exc))}")
             if attempt < attempts:
                 if backoff_base == 1.0 and jitter == 0.0:
                     time.sleep(attempt)
@@ -2075,6 +2078,140 @@ def search_tmdb_keywords(query, limit=15):
             except Exception as exc:
                 log_message(f"⚠️ [Sammlungen] TMDb-Keyword-Suche fehlgeschlagen ('{pr}'): {sanitize_secret_text(str(exc))}")
     return out[:cap]
+
+
+KEYWORD_PREVIEW_CACHE_MAX = 128
+KEYWORD_PREVIEW_CACHE_TTL_S = 3600.0
+_keyword_preview_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+_keyword_preview_cache_lock = threading.Lock()
+
+
+def _clear_keyword_preview_cache() -> None:
+    """Clear the process-local TTL cache for TMDb keyword preview movies."""
+    with _keyword_preview_cache_lock:
+        _keyword_preview_cache.clear()
+
+
+def _keyword_preview_cache_get(canon: str):
+    now = time.monotonic()
+    with _keyword_preview_cache_lock:
+        entry = _keyword_preview_cache.get(canon)
+        if entry is None:
+            return None
+        ts, payload = entry
+        if now - ts > KEYWORD_PREVIEW_CACHE_TTL_S:
+            _keyword_preview_cache.pop(canon, None)
+            return None
+        _keyword_preview_cache.move_to_end(canon)
+        return payload
+
+
+def _keyword_preview_cache_put(canon: str, payload: dict) -> None:
+    now = time.monotonic()
+    with _keyword_preview_cache_lock:
+        _keyword_preview_cache[canon] = (now, payload)
+        _keyword_preview_cache.move_to_end(canon)
+        while len(_keyword_preview_cache) > KEYWORD_PREVIEW_CACHE_MAX:
+            _keyword_preview_cache.popitem(last=False)
+
+
+def _slice_keyword_preview_payload(payload: dict, cap: int, display_tag: str) -> dict:
+    movies = [dict(m) for m in (payload.get("movies") or [])[:cap]]
+    return {
+        "tag": display_tag or payload.get("tag", ""),
+        "keyword_id": payload.get("keyword_id"),
+        "found": bool(movies) if payload.get("keyword_id") is not None else False,
+        "reason": payload.get("reason", "no_movies"),
+        "movies": movies,
+    }
+
+
+def fetch_tmdb_keyword_preview_movies(tag: str, limit: int = 6) -> dict:
+    """Resolve an exact TMDb keyword by casefold match and fetch up to 8 popular DE movies (ROADMAP #119 E1-AK3)."""
+    from gui.core.collection_matcher import canonicalize_tag, normalize_display_tag
+    from gui.core.collections import _NAME_CONTROL_RE
+
+    cleaned_tag = normalize_display_tag(tag)
+    canon = canonicalize_tag(cleaned_tag)
+    try:
+        cap = 6 if (limit is None or limit == "") else max(1, min(int(limit), 8))
+    except (ValueError, TypeError):
+        cap = 6
+    if not canon:
+        return {"tag": "", "keyword_id": None, "found": False, "reason": "empty", "movies": []}
+
+    cached = _keyword_preview_cache_get(canon)
+    if cached is not None:
+        return _slice_keyword_preview_payload(cached, cap, cleaned_tag)
+
+    if not TMDB_API_KEY:
+        raise MetadataKeyMissing("TMDb API-Key nicht konfiguriert.")
+
+    search_url = f"https://api.themoviedb.org/3/search/keyword?api_key={TMDB_API_KEY}&query={urllib.parse.quote(cleaned_tag)}"
+    search_data = fetch_json_with_retry(lambda: make_tmdb_request(search_url), context="TMDb Keyword-Lookup")
+    search_results = search_data.get("results") if isinstance(search_data, dict) else None
+    if not isinstance(search_results, list):
+        raise MetadataProviderUnavailable("Ungültige TMDb-Antwort beim Keyword-Lookup (results-Liste erwartet).")
+
+    exact_ids = []
+    for cand in search_results:
+        if not isinstance(cand, dict):
+            continue
+        raw_id = cand.get("id")
+        if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
+            continue
+        cand_name = cand.get("name")
+        if isinstance(cand_name, str) and canonicalize_tag(cand_name) == canon:
+            exact_ids.append(raw_id)
+
+    if not exact_ids:
+        payload = {"tag": cleaned_tag, "keyword_id": None, "found": False, "reason": "no_exact_match", "movies": []}
+        _keyword_preview_cache_put(canon, payload)
+        return _slice_keyword_preview_payload(payload, cap, cleaned_tag)
+
+    exact_id = min(exact_ids)
+    discover_url = (
+        f"https://api.themoviedb.org/3/discover/movie?api_key={TMDB_API_KEY}"
+        f"&with_keywords={exact_id}&sort_by=popularity.desc&include_adult=false&language=de-DE"
+    )
+    discover_data = fetch_json_with_retry(lambda: make_tmdb_request(discover_url), context="TMDb Keyword-Beispiel-Filme")
+    discover_results = discover_data.get("results") if isinstance(discover_data, dict) else None
+    if not isinstance(discover_results, list):
+        raise MetadataProviderUnavailable("Ungültige TMDb-Antwort beim Beispiel-Film-Abruf (results-Liste erwartet).")
+
+    movies = []
+    seen_movie_ids = set()
+    for item in discover_results:
+        if len(movies) >= 8:
+            break
+        if not isinstance(item, dict):
+            continue
+        mid = item.get("id")
+        if isinstance(mid, bool) or not isinstance(mid, int) or mid <= 0 or mid in seen_movie_ids:
+            continue
+        raw_title = item.get("title")
+        raw_orig = item.get("original_title")
+        title = (
+            raw_title.strip()
+            if isinstance(raw_title, str) and raw_title.strip()
+            else (raw_orig.strip() if isinstance(raw_orig, str) else "")
+        )
+        if not title or _NAME_CONTROL_RE.search(title):
+            continue
+        rd = str(item.get("release_date") or "").strip()
+        year = rd[:4] if re.match(r"^\d{4}", rd) else ""
+        seen_movie_ids.add(mid)
+        movies.append({"id": mid, "title": title, "year": year})
+
+    payload = {
+        "tag": cleaned_tag,
+        "keyword_id": exact_id,
+        "found": bool(movies),
+        "reason": "ok" if movies else "no_movies",
+        "movies": movies,
+    }
+    _keyword_preview_cache_put(canon, payload)
+    return _slice_keyword_preview_payload(payload, cap, cleaned_tag)
 
 
 @_ensure_kw
