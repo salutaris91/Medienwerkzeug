@@ -36,9 +36,9 @@ _YEAR_RE = re.compile(r"^\(?(?:19|20)\d{2}\)?$")
 _EP_RE = re.compile(r"(?i)(?:\bs\d{1,2}e\d{1,2}\b|\b(?:staffel|season|folge|episode)\s*\d+\b)")
 
 KNOWN_SHOWCASE_PREFIXES = ("Sonntagsmärchen", "Sechs auf einen Streich", "Märchenperlen", "Terra X", "Checker Tobi", "Löwenzahn")
-TAG_TYPO_ALIASES = {"metereologist": "meteorologist", "meterologist": "meteorologist", "christams": "christmas", "fairytail": "fairy tale", "fairytale": "fairy tale", "post apocalyptic": "post-apocalyptic", "time-travel": "time travel", "ww2": "world war ii"}
+TAG_TYPO_ALIASES = {"metereologist": "meteorologist", "meterologist": "meteorologist", "christams": "christmas", "fairytail": "fairy tale", "fairytale": "fairy tale", "post apocalyptic": "post-apocalyptic", "time-travel": "time travel", "ww2": "world war ii", "martial-arts": "martial arts", "kung-fu": "kung fu", "mma": "mixed martial arts"}
 
-# 37 curated DE<->EN themes: key;names;tags;terms[;prefixes[;media_types]]
+# 38 curated DE<->EN themes: key;names;tags;terms[;prefixes[;media_types]]
 _THEME_SPEC = """
 christmas;weihnachten|xmas|advent;christmas|santa claus|christmas eve|holiday;weihnacht*|heiligabend|nikolaus|advent*
 new_year;silvester|neujahr|jahreswechsel;new year's eve|new year|fireworks;silvester|neujahr*|jahreswechsel
@@ -65,6 +65,7 @@ superhero;superhelden|superheld|comic;superhero|based on comic|comic book|mutant
 ai_cyber;künstliche intelligenz|cyberpunk|roboter;artificial intelligence (a.i.)|artificial intelligence|cyberpunk|robot;künstliche intelligenz|cyberpunk|roboter*
 spy;spionage|agenten|geheimdienst;spy|espionage|secret agent|cold war;spion*|geheimagent*|geheimdienst*
 courtroom;gericht|justiz|anwalt;courtroom|trial|lawyer|judge;gericht*|anwalt*|justiz*
+martial_arts;kampfkunst|kampfsport|martial arts|martial-arts|kung fu|kung-fu|karate|samurai|ninja;martial arts|kung fu|karate|samurai|ninja|swordplay|mixed martial arts|kickboxing|muay thai|shaolin|wuxia|hand to hand combat|fighting tournament|boxing|boxer;kampfkunst*|kampfsport*|martial arts|martial-arts|kung fu|kung-fu|karate*|samurai*|ninja*|shaolin*|schwertkampf*|kickbox*|boxer*|boxkampf*
 sports;sport|sportfilme|fußball|boxen;sports|football|boxing|olympics;sport*|boxer*|fußball*|olympia*
 music;musik|musikfilme|konzert|musical;music|musician|singer|concert;musik*|konzert*|sänger*
 western;western|cowboy|wilder westen;western|cowboy|outlaw|sheriff;western|cowboy*|sheriff*
@@ -95,6 +96,9 @@ TAG_DE_HINTS: dict[str, str] = dict(s.split("=", 1) for s in (
     "locomotive=Lokomotive|runaway train=Entfesselter Zug|mafia=Mafia|heist=Raubzug|pickpocket=Taschendieb|"
     "nature=Natur|deep sea=Tiefsee|survival=Überleben|superhero=Superheld|artificial intelligence (a.i.)=Künstliche Intelligenz|"
     "spy=Spionage|meteorologist=Meteorologe|weather=Wetter|weather forecast=Wettervorhersage|"
+    "martial arts=Kampfkunst|kung fu=Kung-Fu|karate=Karate|samurai=Samurai|ninja=Ninja|swordplay=Schwertkampf|"
+    "mixed martial arts=MMA / Kampfsport|kickboxing=Kickboxen|muay thai=Muay Thai|shaolin=Shaolin|wuxia=Wuxia|"
+    "hand to hand combat=Nahkampf|fighting tournament=Kampfturnier|boxing=Boxen|boxer=Boxer|"
     "high-stakes mission=Riskante Mission|new york city=New York|independent film=Independent-Film|duringcreditsstinger=Szene im Abspann"
 ).split("|"))
 
