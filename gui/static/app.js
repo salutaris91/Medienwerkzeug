@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=151';
-import { cleanSeriesName } from './js/utils.js?v=151';
-import { formatBytes } from './js/format.js?v=151';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=151';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=151';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=151';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=151';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=151';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=151';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=151';
+import { applyTheme } from './js/theme.js?v=152';
+import { cleanSeriesName } from './js/utils.js?v=152';
+import { formatBytes } from './js/format.js?v=152';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=152';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=152';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=152';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=152';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=152';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=152';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=152';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=151';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=151';
+} from './js/nfo_editor.js?v=152';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=152';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -8319,6 +8319,10 @@ function renderStorageTargets() {
         typeLabel.style.fontSize = "11px";
         typeLabel.style.color = "var(--text-muted)";
         typeLabel.textContent = "Typ des Speichers:";
+        const openLocalEnabled = isOpenLocalFolderEnabled();
+        const isCloudTarget = target.type === "pcloud" || target.type === "cloud" || target.id === "pcloud";
+        let guidedInputRef = null;
+
         if (target.id === "nas" || target.id === "pcloud") {
             const typeText = document.createElement("div");
             typeText.style.padding = "10px 14px";
@@ -8331,7 +8335,7 @@ function renderStorageTargets() {
             if (target.type === "nas") {
                 typeText.textContent = "NAS (Netzwerkordner)";
             } else {
-                typeText.textContent = "Cloud-Speicher";
+                typeText.textContent = "Cloud via rclone (Direkt-Upload oder lokaler Sync-Ordner)";
             }
             typeWrap.appendChild(typeLabel);
             typeWrap.appendChild(typeText);
@@ -8345,8 +8349,8 @@ function renderStorageTargets() {
             typeSelect.style.color = "var(--text-main)";
             typeSelect.innerHTML = `
                 <option value="nas" ${target.type === "nas" ? "selected" : ""}>NAS (Netzwerkordner)</option>
-                <option value="pcloud" ${target.type === "pcloud" ? "selected" : ""}>Cloud-Speicher (z.B. pCloud, GDrive via rclone)</option>
-                <option value="cloud" ${target.type === "cloud" && target.id !== "pcloud" ? "selected" : ""}>Sonstige Cloud (rclone)</option>
+                <option value="pcloud" ${target.type === "pcloud" ? "selected" : ""}>Cloud via rclone (z. B. pCloud, GDrive)</option>
+                <option value="cloud" ${target.type === "cloud" && target.id !== "pcloud" ? "selected" : ""}>Cloud via rclone (Direkt-Upload oder lokaler Sync-Ordner)</option>
             `;
             typeSelect.addEventListener("change", (e) => {
                 target.type = e.target.value;
@@ -8390,7 +8394,13 @@ function renderStorageTargets() {
         pathLabel.style.color = "var(--text-muted)";
         pathLabel.style.display = "block";
         pathLabel.style.marginBottom = "4px";
-        pathLabel.textContent = "Lokal-Pfad (Wurzelverzeichnis auf dem Mac):";
+        if (target.type === "nas") {
+            pathLabel.textContent = openLocalEnabled ? "Lokaler Ordner (z. B. auf dem Mac):" : "Ordner in der App (NAS-Pfad):";
+        } else {
+            pathLabel.textContent = openLocalEnabled
+                ? "Lokaler Sync-Ordner (optional, z. B. auf dem Mac):"
+                : "Lokaler Sync-Ordner (optional — bei Direkt-Upload via rclone leer lassen):";
+        }
 
         const pathRow = document.createElement("div");
         pathRow.style.display = "flex";
@@ -8406,7 +8416,11 @@ function renderStorageTargets() {
         pathInput.style.border = "1px solid var(--border-glass)";
         pathInput.style.background = "var(--bg-surface)";
         pathInput.style.color = "var(--text-main)";
-        pathInput.placeholder = "z.B. /Volumes/Kino";
+        if (target.type === "nas") {
+            pathInput.placeholder = openLocalEnabled ? "z. B. /Volumes/Kino" : "z. B. /media";
+        } else {
+            pathInput.placeholder = openLocalEnabled ? "optional, z. B. /Volumes/pCloud" : "optional, falls lokal eingebunden";
+        }
         pathInput.value = target.root_path || "";
 
         const parseNasInputJs = (inputVal) => {
@@ -8433,6 +8447,9 @@ function renderStorageTargets() {
         pathInput.addEventListener("input", (e) => {
             const val = e.target.value;
             target.root_path = val;
+            if (guidedInputRef && guidedInputRef.value !== val) {
+                guidedInputRef.value = val;
+            }
             const parsed = parseNasInputJs(val);
             if (parsed.share && !target.nas_share) {
                 target.nas_share = parsed.share;
@@ -8441,18 +8458,30 @@ function renderStorageTargets() {
         });
 
         const browseBtn = document.createElement("button");
+        browseBtn.type = "button";
         browseBtn.className = "btn btn-secondary btn-sm";
-        const caps = window.AppCapabilities;
-        const openLocalEnabled = caps && caps.capabilities && caps.capabilities.open_local_folder;
+        browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
         if (!openLocalEnabled) {
-            browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info" style="height: 14px; width: 14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>';
-            browseBtn.title = "Lokales Browsen unter Docker deaktiviert";
-            browseBtn.onclick = (e) => {
-                e.preventDefault();
-                alert("Lokales Browsen unter Docker deaktiviert.\n\nBitte gib den Pfad manuell an.");
-            };
+            if (target.type === "nas" && !isCloudTarget) {
+                browseBtn.title = "NAS-Ordner in der App auswählen";
+                browseBtn.onclick = (e) => {
+                    e.preventDefault();
+                    if (typeof window.openFolderPicker !== "function") return;
+                    const startPath = pathInput.value.trim() || target.root_path || getPrimaryNasRoot() || "/media";
+                    window.openFolderPicker(startPath, "", target, "NAS-Ordner in der App auswählen", (selectedPath) => {
+                        pathInput.value = selectedPath;
+                        target.root_path = selectedPath;
+                        if (guidedInputRef) guidedInputRef.value = selectedPath;
+                        pathInput.dispatchEvent(new Event("input"));
+                    }, { multiRoot: true });
+                };
+            } else {
+                browseBtn.disabled = true;
+                browseBtn.setAttribute("disabled", "true");
+                browseBtn.title = "Bei Cloud-Zielen via rclone wird kein lokaler Container-Ordner benötigt.";
+            }
         } else {
-            browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
+            browseBtn.title = "Ordner auswählen";
             browseBtn.onclick = async (e) => {
                 e.preventDefault();
                 try {
@@ -8461,6 +8490,7 @@ function renderStorageTargets() {
                     if (data.path) {
                         pathInput.value = data.path;
                         target.root_path = data.path;
+                        if (guidedInputRef) guidedInputRef.value = data.path;
                         pathInput.dispatchEvent(new Event('input'));
                     }
                 } catch (err) {
@@ -8473,7 +8503,7 @@ function renderStorageTargets() {
         pathRow.appendChild(browseBtn);
 
         // rclone remote field
-        const rcloneField = createField("rclone Remote Name (Optional für Cloud-Fallbacks):", target.rclone_remote, "z.B. pcloud: oder gdrive:", (val) => {
+        const rcloneField = createField("Cloud-Zugang (rclone, optional):", target.rclone_remote, "z. B. pcloud: oder gdrive:", (val) => {
             target.rclone_remote = val;
         });
         rcloneField.wrap.style.marginBottom = "12px";
@@ -8568,9 +8598,9 @@ function renderStorageTargets() {
                 guidedLabel.style.marginBottom = "4px";
                 guidedLabel.style.display = "block";
 
-                const isDocker = window.AppCapabilities && window.AppCapabilities.runtime === "docker";
-                if (isDocker) {
-                    guidedLabel.textContent = "Container-Pfad im Docker-Setup (z.B. /media):";
+                const isDockerMode = !openLocalEnabled;
+                if (isDockerMode) {
+                    guidedLabel.textContent = "Ordner in der App (NAS-Pfad, z. B. /media):";
                 } else {
                     guidedLabel.textContent = "Netzwerkadresse (smb://...) oder lokaler Mac-Pfad (/Volumes/...):";
                 }
@@ -8588,29 +8618,28 @@ function renderStorageTargets() {
                 guidedInput.style.border = "1px solid var(--border-glass)";
                 guidedInput.style.background = "var(--bg-surface)";
                 guidedInput.style.color = "var(--text-main)";
-                if (isDocker) {
-                    guidedInput.placeholder = "z.B. /media  oder  /data/movies";
+                if (isDockerMode) {
+                    guidedInput.placeholder = "z. B. /media  oder  /downloads";
                 } else {
-                    guidedInput.placeholder = "z.B. smb://192.168.2.208/media  oder  /Volumes/media";
+                    guidedInput.placeholder = "z. B. smb://192.168.2.208/media  oder  /Volumes/media";
                 }
 
-                if (isDocker) {
+                if (isDockerMode) {
                     guidedInput.value = target.root_path || "";
                 } else if (target.nas_ip && target.nas_share) {
                     guidedInput.value = `smb://${target.nas_ip}/${target.nas_share}`;
                 } else if (target.root_path) {
                     guidedInput.value = target.root_path;
                 }
+                guidedInputRef = guidedInput;
                 guidedRow.appendChild(guidedInput);
 
-                const caps = window.AppCapabilities;
-                const openLocalEnabled = caps && caps.capabilities && caps.capabilities.open_local_folder;
+                const guidedBrowseBtn = document.createElement("button");
+                guidedBrowseBtn.type = "button";
+                guidedBrowseBtn.className = "btn btn-secondary btn-sm";
+                guidedBrowseBtn.style.whiteSpace = "nowrap";
+                guidedBrowseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="margin-right: 4px; height: 12px; width: 12px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Ordner wählen';
                 if (openLocalEnabled) {
-                    const guidedBrowseBtn = document.createElement("button");
-                    guidedBrowseBtn.type = "button";
-                    guidedBrowseBtn.className = "btn btn-secondary btn-sm";
-                    guidedBrowseBtn.style.whiteSpace = "nowrap";
-                    guidedBrowseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="margin-right: 4px; height: 12px; width: 12px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Ordner wählen';
                     guidedBrowseBtn.onclick = async (e) => {
                         e.preventDefault();
                         try {
@@ -8624,8 +8653,19 @@ function renderStorageTargets() {
                             console.error("Browse error:", err);
                         }
                     };
-                    guidedRow.appendChild(guidedBrowseBtn);
+                } else {
+                    guidedBrowseBtn.title = "NAS-Ordner in der App auswählen";
+                    guidedBrowseBtn.onclick = (e) => {
+                        e.preventDefault();
+                        if (typeof window.openFolderPicker !== "function") return;
+                        const startPath = guidedInput.value.trim() || target.root_path || getPrimaryNasRoot() || "/media";
+                        window.openFolderPicker(startPath, "", target, "NAS-Ordner in der App auswählen", (selectedPath) => {
+                            guidedInput.value = selectedPath;
+                            guidedInput.dispatchEvent(new Event("input"));
+                        }, { multiRoot: true });
+                    };
                 }
+                guidedRow.appendChild(guidedBrowseBtn);
 
                 const guidedHelp = document.createElement("span");
                 guidedHelp.style.fontSize = "10px";
@@ -8636,7 +8676,7 @@ function renderStorageTargets() {
                 if (openLocalEnabled) {
                     guidedHelp.textContent = "Trage die SMB-Adresse deines NAS oder den Mac-Pfad ein, oder klicke auf 'Ordner wählen'. Die App leitet alle technischen Einstellungen automatisch für dich ab.";
                 } else {
-                    guidedHelp.textContent = "Trage die SMB-Adresse deines NAS oder den Container-Pfad manuell ein. (Hinweis: Lokales Browsen im Docker-Modus deaktiviert; binde deinen NAS-Pfad im Docker-Compose als Volume ein, z.B. /media).";
+                    guidedHelp.textContent = "Wähle einen freigegebenen Ordner über ‚Ordner wählen‘ oder tippe einen neu eingebundenen Container-Pfad (z. B. /media) einmalig ein und speichere.";
                 }
 
                 guidedSection.appendChild(guidedLabel);
@@ -8728,6 +8768,11 @@ function renderStorageTargets() {
                 // Handler für die guided Eingabe
                 guidedInput.addEventListener("input", (e) => {
                     const val = e.target.value.trim();
+                    if (!val) {
+                        target.root_path = "";
+                        pathInput.value = "";
+                        return;
+                    }
                     const parsed = parseNasInputJs(val);
 
                     if (parsed.host) {
@@ -9289,12 +9334,20 @@ function setEmbyPathsPanelOpen(open) {
     document.getElementById("btn-settings-emby-paths-toggle")?.setAttribute?.("aria-expanded", open ? "true" : "false");
 }
 
+function isHttpsEmbyUrl(rawUrl) {
+    return /^https:\/\//i.test(String(rawUrl || "").trim());
+}
+
 function updateEmbySettingsVisibility() {
     const $id = (id) => document.getElementById(id);
-    $id("settings-emby-block")?.classList?.toggle?.("hidden", $id("settings-media-server")?.value !== "emby");
+    const block = $id("settings-emby-block");
+    block?.classList?.toggle?.("hidden", $id("settings-media-server")?.value !== "emby");
     const on = Boolean($id("settings-emby-enabled")?.checked);
     const fields = $id("settings-emby-fields");
     fields?.classList?.toggle?.("is-disabled", !on);
+    const tlsOption = block?.querySelector?.(".mw-emby-tls-option") || $id("settings-emby-allow-self-signed")?.closest?.(".mw-emby-tls-option");
+    const isHttps = isHttpsEmbyUrl($id("settings-emby-url")?.value);
+    tlsOption?.classList?.toggle?.("hidden", !isHttps);
     const keyIn = $id("settings-emby-api-key"), delBtn = $id("settings-emby-api-key-delete"), confirmEl = $id("settings-emby-api-key-confirm"), testBtn = $id("btn-settings-emby-test");
     const hasActiveKey = Boolean(keyIn?.dataset?.hasKey === "true" && keyIn.dataset.deleted !== "true" && keyIn.dataset.pendingDelete !== "true");
     if (!on && confirmEl) {
@@ -9323,8 +9376,13 @@ async function runEmbyConnectionTest() {
     if (!resultBox || !$id("settings-emby-enabled")?.checked) return;
     const rawKey = String(keyIn?.value || "").trim();
     const isEditedKey = Boolean(keyIn && rawKey && !rawKey.includes("****") && keyIn.dataset?.deleted !== "true" && rawKey !== String(keyIn.dataset?.original || ""));
-    const body = { emby_url: String($id("settings-emby-url")?.value || "").trim(), emby_allow_self_signed: Boolean($id("settings-emby-allow-self-signed")?.checked) };
+    const embyUrl = String($id("settings-emby-url")?.value || "").trim();
+    const body = { emby_url: embyUrl, emby_allow_self_signed: isHttpsEmbyUrl(embyUrl) ? Boolean($id("settings-emby-allow-self-signed")?.checked) : false };
     if (isEditedKey) body.emby_api_key = rawKey;
+    const nasRootInMemory = String($id("settings-nas-root")?.value || currentSettings?.nas_root || "").trim();
+    if (nasRootInMemory) body.nas_root = nasRootInMemory;
+    if (Array.isArray(currentSettings?.storage_targets) && currentSettings.storage_targets.length) body.storage_targets = currentSettings.storage_targets;
+    if (Array.isArray(currentSettings?.sync_categories) && currentSettings.sync_categories.length) body.sync_categories = currentSettings.sync_categories;
     const renderMsg = (text, kind) => {
         resultBox.innerHTML = "";
         resultBox.classList.remove("hidden", "is-success", "is-error", "is-warning");
@@ -9333,6 +9391,27 @@ async function runEmbyConnectionTest() {
         line.className = "mw-emby-test-summary";
         line.textContent = isEditedKey ? String(text || "").split(rawKey).join("***") : String(text || "");
         resultBox.appendChild(line);
+    };
+    const mkBtn = (cls, text, disNow, onClick) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = `btn btn-secondary btn-xs ${cls}`; b.textContent = text;
+        b.disabled = disNow; if (disNow) b.setAttribute("disabled", "true");
+        b.addEventListener("click", () => { if (!b.disabled && $id("settings-emby-enabled")?.checked) onClick(); });
+        return b;
+    };
+    const appendMappingDetails = (pm) => {
+        const examples = (Array.isArray(pm.examples) ? pm.examples : []).filter((ex) => ex && typeof ex === "object").slice(0, 3);
+        if (examples.length) {
+            const ul = document.createElement("ul"); ul.className = "mw-emby-mapping-examples";
+            for (const ex of examples) { const li = document.createElement("li"); li.textContent = `${String(ex.local_path || "")} ↔ ${String(ex.emby_path || "")}`; ul.appendChild(li); }
+            resultBox.appendChild(ul);
+        }
+        const unmatched = (Array.isArray(pm.unmatched_categories) ? pm.unmatched_categories : []).filter((c) => String(c || "").trim());
+        if (unmatched.length) {
+            const w = document.createElement("div"); w.className = "mw-emby-mapping-unmatched";
+            w.textContent = `Hinweis: Ohne automatische Zuordnung: ${unmatched.join(", ")}.`;
+            resultBox.appendChild(w);
+        }
     };
     if (testBtn) { testBtn.dataset.busy = "true"; testBtn.disabled = true; testBtn.setAttribute?.("disabled", "true"); }
     renderMsg("Verbindung zu Emby wird geprüft…", "");
@@ -9346,11 +9425,52 @@ async function runEmbyConnectionTest() {
         }
         renderMsg(`Verbunden: ${data.server_name || "Emby"}${data.version ? ` · Version ${data.version}` : ""}`, "is-success");
         const locs = (Array.isArray(data.locations) ? data.locations : []).filter((l) => String(l || "").trim());
-        if (locs.length) {
+        const pm = data.path_mapping && typeof data.path_mapping === "object" ? data.path_mapping : null;
+        const disNow = !$id("settings-emby-enabled")?.checked;
+        let showLocationsList = locs.length > 0;
+        const addNote = (txt) => { const n = document.createElement("div"); n.className = "mw-emby-mapping-note"; n.textContent = txt; resultBox.appendChild(n); return n; };
+
+        if (pm && pm.status === "detected" && pm.local_prefix && pm.remote_prefix) {
+            showLocationsList = false;
+            const localIn = $id("settings-emby-local-prefix"), remoteIn = $id("settings-emby-remote-prefix");
+            const bothEmpty = !String(localIn?.value || "").trim() && !String(remoteIn?.value || "").trim();
+            const row = document.createElement("div"); row.className = "mw-emby-mapping-actions";
+            if (bothEmpty) {
+                if (localIn) localIn.value = String(pm.local_prefix);
+                if (remoteIn) remoteIn.value = String(pm.remote_prefix);
+                setEmbyPathsPanelOpen(false);
+                addNote(`Bibliotheks-Ordner automatisch erkannt: ${pm.local_prefix} ↔ ${pm.remote_prefix}`);
+                appendMappingDetails(pm);
+            } else {
+                const note = addNote(`Bibliotheks-Ordner erkannt: ${pm.local_prefix} ↔ ${pm.remote_prefix} (bestehende Eingabe wurde nicht überschrieben).`);
+                appendMappingDetails(pm);
+                row.appendChild(mkBtn("mw-emby-mapping-apply-btn", "Erkannte Stamm-Ordner übernehmen", disNow, () => {
+                    if (localIn) localIn.value = String(pm.local_prefix);
+                    if (remoteIn) remoteIn.value = String(pm.remote_prefix);
+                    note.textContent = `Bibliotheks-Ordner automatisch erkannt: ${pm.local_prefix} ↔ ${pm.remote_prefix}`;
+                    setEmbyPathsPanelOpen(true);
+                }));
+            }
+            row.appendChild(mkBtn("mw-emby-details-btn", "Details anpassen", disNow, () => setEmbyPathsPanelOpen(true)));
+            resultBox.appendChild(row);
+        } else if (pm && pm.status === "identical") {
+            showLocationsList = false;
+            addNote("Bibliotheks-Ordner stimmen 1:1 überein — keine Pfad-Übersetzung nötig.");
+            appendMappingDetails(pm);
+            const row = document.createElement("div"); row.className = "mw-emby-mapping-actions";
+            row.appendChild(mkBtn("mw-emby-details-btn", "Details anpassen", disNow, () => setEmbyPathsPanelOpen(true)));
+            resultBox.appendChild(row);
+        } else if (pm && (pm.status === "ambiguous" || pm.status === "no_match") && locs.length > 0) {
+            addNote(pm.status === "ambiguous"
+                ? "Emby nutzt mehrere unterschiedliche Stamm-Ordner — bitte wähle die passenden Pfad-Präfixe manuell aus."
+                : "Stamm-Ordner konnten nicht automatisch zugeordnet werden — bitte wähle einen Emby-Pfad aus oder trage die Präfixe manuell ein.");
+            setEmbyPathsPanelOpen(true);
+        }
+
+        if (showLocationsList) {
             const title = document.createElement("div"), ul = document.createElement("ul");
             title.className = "mw-emby-locations-title"; title.textContent = "Erkannte Emby-Bibliothekspfade:";
             ul.className = "mw-emby-locations-list";
-            const disNow = !$id("settings-emby-enabled")?.checked;
             for (const loc of locs) {
                 const li = document.createElement("li"), code = document.createElement("code"), btn = document.createElement("button");
                 li.className = "mw-emby-location-item"; code.textContent = String(loc);
@@ -9379,6 +9499,8 @@ async function runEmbyConnectionTest() {
 document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("settings-media-server")?.addEventListener("change", updateEmbySettingsVisibility);
     document.getElementById("settings-emby-enabled")?.addEventListener("change", updateEmbySettingsVisibility);
+    document.getElementById("settings-emby-url")?.addEventListener("input", updateEmbySettingsVisibility);
+    document.getElementById("settings-emby-url")?.addEventListener("change", updateEmbySettingsVisibility);
     document.getElementById("btn-settings-emby-paths-toggle")?.addEventListener("click", () => {
         if (!document.getElementById("settings-emby-enabled")?.checked) return;
         setEmbyPathsPanelOpen(Boolean(document.getElementById("settings-emby-paths-panel")?.classList?.contains("hidden")));
@@ -9410,6 +9532,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const changed = validation.changedFields;
             const checkDepUpdatesEl = document.getElementById("settings-check-dependency-updates");
+            const embyUrlVal = (document.getElementById("settings-emby-url")?.value || "").trim();
+            const embyTlsEl = document.getElementById("settings-emby-allow-self-signed");
+            const embyAllowSelfSigned = isHttpsEmbyUrl(embyUrlVal) ? Boolean(embyTlsEl?.checked) : false;
+            if (!isHttpsEmbyUrl(embyUrlVal) && embyTlsEl) {
+                embyTlsEl.checked = false;
+            }
             const payload = {
                 inbox_dir: document.getElementById("settings-inbox-dir")?.value || "",
                 outbox_dir: document.getElementById("settings-outbox-dir")?.value || "",
@@ -9438,8 +9566,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 app_theme: document.getElementById("settings-app-theme")?.value || "deep-space",
                 media_server: document.getElementById("settings-media-server")?.value || "",
                 emby_enabled: document.getElementById("settings-emby-enabled")?.checked || false,
-                emby_url: (document.getElementById("settings-emby-url")?.value || "").trim(),
-                emby_allow_self_signed: document.getElementById("settings-emby-allow-self-signed")?.checked || false,
+                emby_url: embyUrlVal,
+                emby_allow_self_signed: embyAllowSelfSigned,
                 emby_local_path_prefix: (document.getElementById("settings-emby-local-prefix")?.value || "").trim(),
                 emby_remote_path_prefix: (document.getElementById("settings-emby-remote-prefix")?.value || "").trim(),
 
@@ -9654,6 +9782,26 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    const btnDockerImportPick = document.getElementById("btn-docker-import-pick");
+    if (btnDockerImportPick) {
+        btnDockerImportPick.addEventListener("click", (e) => {
+            e.preventDefault();
+            if (typeof window.openFolderPicker !== "function") return;
+            const startPath = getPrimaryNasRoot() || "/media";
+            window.openFolderPicker(startPath, "", null, "Import-Ordner auswählen", (selectedPath) => {
+                const picked = String(selectedPath || "").trim();
+                if (!picked) return;
+                if (!Array.isArray(currentSettings.import_sources)) currentSettings.import_sources = [];
+                if (!currentSettings.import_sources.includes(picked)) {
+                    const emptyIdx = currentSettings.import_sources.findIndex((s) => !String(s || "").trim());
+                    if (emptyIdx !== -1) currentSettings.import_sources[emptyIdx] = picked;
+                    else currentSettings.import_sources.push(picked);
+                }
+                renderImportSources();
+            }, { multiRoot: true });
+        });
+    }
+
     const btnGenerateDefaults = document.getElementById("btn-settings-generate-default-categories");
     if (btnGenerateDefaults) {
         btnGenerateDefaults.addEventListener("click", () => {
@@ -9726,8 +9874,20 @@ document.addEventListener("DOMContentLoaded", () => {
         if(btn) {
             btn.addEventListener("click", async (e) => {
                 e.preventDefault();
+                const inputEl = document.getElementById(inputId);
+                if (!isOpenLocalFolderEnabled()) {
+                    if (typeof window.openFolderPicker === "function") {
+                        const startPath = (inputEl && inputEl.value.trim()) || getPrimaryNasRoot() || "/media";
+                        window.openFolderPicker(startPath, "", null, "Ordner auswählen", (selectedPath) => {
+                            if (inputEl) {
+                                inputEl.value = selectedPath;
+                                inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+                            }
+                        }, { multiRoot: true });
+                    }
+                    return;
+                }
                 try {
-                    const inputEl = document.getElementById(inputId);
                     let qs = "";
                     if (inputEl && inputEl.value) {
                         qs = "?default_path=" + encodeURIComponent(inputEl.value);

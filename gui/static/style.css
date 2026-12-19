@@ -2911,8 +2911,6 @@ button.tooltip-trigger {
 body.runtime-docker .project-item-delete,
 body.runtime-docker .dup-delete,
 body.runtime-docker #btn-connect-nas,
-body.runtime-docker #btn-settings-browse-inbox,
-body.runtime-docker #btn-settings-browse-outbox,
 body.runtime-docker #btn-settings-browse-profiles,
 body.runtime-docker [for="settings-notify-macos"],
 body.runtime-docker [for="set-monitor-notify-macos"],
@@ -5978,3 +5976,27 @@ dialog.mw-collections-keywords-dialog { width: min(740px, 94vw); }
 .mw-rules-search-hit-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mw-collection-impulse-chip:focus-visible, .mw-keywords-examples-btn:focus-visible, .mw-rules-ext-link:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
 @media (forced-colors: active) { .mw-collection-impulse-chip, .mw-keywords-examples-btn, .mw-keywords-examples, .mw-rules-examples { border: 1px solid ButtonText; forced-color-adjust: auto; } }
+
+/* ==========================================================================
+   ROADMAP #116 E2: Richtungs-UX, Import-Warnung, Emby-Hilfe & Docker-Infos
+   ========================================================================== */
+.mw-collections-direction-hint { margin: 0; padding: 6px 18px 2px; font-size: 0.79rem; line-height: 1.4; color: var(--text-muted); }
+.mw-collections-import-hint { padding: 8px 18px 0; }
+.mw-collections-import-ghost-btn { background: var(--collection-btn-secondary-bg); color: var(--text-main); border-color: var(--border-light); }
+.mw-collections-sync-btn.is-synced { background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border-color: var(--collection-badge-synced-border); }
+.mw-collection-import-rebind-warning { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--collection-badge-conflict-border); background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); font-size: 0.8rem; line-height: 1.4; }
+.mw-emby-tls-option.hidden { display: none; }
+.mw-emby-help-details { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); color: var(--text-main); font-size: 0.8rem; }
+.mw-emby-help-summary { cursor: pointer; font-weight: 600; color: var(--text-main); user-select: none; }
+.mw-emby-help-steps { margin: 8px 0 2px; padding-left: 18px; color: var(--text-muted); line-height: 1.45; display: flex; flex-direction: column; gap: 4px; }
+.mw-emby-mapping-note { color: var(--text-main); font-size: 0.81rem; line-height: 1.4; }
+.mw-emby-mapping-examples { margin: 0; padding-left: 16px; color: var(--text-muted); font-size: 0.78rem; display: flex; flex-direction: column; gap: 2px; }
+.mw-emby-mapping-unmatched { padding: 6px 8px; border-radius: var(--radius-sm); border: 1px solid var(--collection-badge-pending-border); background: var(--collection-badge-pending-bg); color: var(--collection-badge-pending-fg); font-size: 0.78rem; line-height: 1.35; }
+.mw-emby-mapping-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mw-docker-info-note { display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; margin-top: 6px; margin-bottom: 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-light); background: var(--collection-surface-bg); color: var(--text-muted); font-size: 0.82rem; line-height: 1.4; }
+body.runtime-docker .docker-only-info.mw-docker-info-note { display: flex !important; }
+.mw-docker-info-text { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); }
+.mw-docker-info-icon { flex-shrink: 0; color: var(--text-muted); }
+.mw-folder-picker-hint { margin: 0 0 10px; font-size: 0.78rem; line-height: 1.35; color: var(--text-muted); }
+.mw-emby-help-summary:focus-visible, .mw-collections-import-ghost-btn:focus-visible, .mw-collections-sync-btn:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
+@media (forced-colors: active) { .mw-collection-import-rebind-warning, .mw-emby-help-details, .mw-emby-mapping-unmatched, .mw-docker-info-note, .mw-collections-sync-btn.is-synced { border: 1px solid ButtonText; forced-color-adjust: auto; } }

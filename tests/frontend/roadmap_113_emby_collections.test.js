@@ -85,6 +85,9 @@ test('E2-AK1: Emby settings block, toggle, masked key, password hint, test & 1-c
     $('settings-media-server').value = 'emby'; $('settings-media-server').dispatchEvent('change');
     $(`${E}enabled`).checked = true; $(`${E}enabled`).dispatchEvent('change'); assert.deepEqual([$(`${E}url`).disabled, $(`${E}api-key-delete`).disabled], [false, false]);
     $('settings-app-theme').value = 'nordic-slate'; $('settings-app-theme').dispatchEvent('change'); await flush(); assert.equal('emby_api_key' in posts[0], false);
+    assert.equal(doc.querySelector('.mw-emby-tls-option').classList.contains('hidden'), true);
+    $(`${E}url`).value = 'https://192.168.178.10:8920'; $(`${E}url`).dispatchEvent('input');
+    assert.equal(doc.querySelector('.mw-emby-tls-option').classList.contains('hidden'), false);
     $(`${E}allow-self-signed`).checked = true; $('btn-settings-emby-test').click(); await flush();
     assert.equal(tests[0].emby_allow_self_signed, true); assert.equal('emby_api_key' in tests[0], false);
     assert.match($(`${E}test-result`).textContent, /nas-ts.*4\.8\.10/);
@@ -96,7 +99,7 @@ test('E2-AK1: Emby settings block, toggle, masked key, password hint, test & 1-c
     $(`${E}api-key-delete`).click(); $(`${E}api-key-confirm-yes`).click(); applyBtn.click();
     assert.deepEqual([$(`${E}api-key`).dataset.deleted, $(`${E}remote-prefix`).value], ['false', '']);
     $('btn-save-settings').click(); await flush(); assert.equal('emby_api_key' in posts.at(-1), false);
-    $(`${E}enabled`).checked = true; $(`${E}enabled`).dispatchEvent('change'); $(`${E}allow-self-signed`).checked = true;
+    $(`${E}enabled`).checked = true; $(`${E}enabled`).dispatchEvent('change'); $(`${E}url`).value = 'https://192.168.178.10:8920'; $(`${E}url`).dispatchEvent('input'); $(`${E}allow-self-signed`).checked = true;
     assert.deepEqual([$(`${E}api-key-delete`).disabled, applyBtn.disabled], [false, false]);
     applyBtn.click();
     assert.equal($(`${E}remote-prefix`).value, '/volume1/media/Filme'); assert.equal($(`${E}paths-panel`).classList.contains('hidden'), false);
@@ -104,6 +107,10 @@ test('E2-AK1: Emby settings block, toggle, masked key, password hint, test & 1-c
     assert.equal(tests[1].emby_api_key, SEC); assert.equal($(`${E}test-result`).textContent.includes(SEC), false);
     $('btn-save-settings').click(); await flush();
     assert.deepEqual([posts.at(-1).emby_enabled, posts.at(-1).emby_allow_self_signed, posts.at(-1).emby_remote_path_prefix, posts.at(-1).emby_api_key], [true, true, '/volume1/media/Filme', SEC]);
+    $(`${E}url`).value = 'http://192.168.178.10:8096'; $(`${E}url`).dispatchEvent('input');
+    assert.equal(doc.querySelector('.mw-emby-tls-option').classList.contains('hidden'), true);
+    $('btn-save-settings').click(); await flush();
+    assert.deepEqual([posts.at(-1).emby_allow_self_signed, $(`${E}allow-self-signed`).checked], [false, false]);
     authReq = true; await sb.__ex.checkAuthStatus(); assert.equal($(`${E}password-hint`).classList.contains('hidden'), true);
     // Regression (#113 Handtest): unconfigured empty Emby API key entered first must survive blur into URL field and Test/Save clicks
     storedMask = ''; testOk = true; await sb.__ex.loadSettings(); await flush();

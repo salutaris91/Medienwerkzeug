@@ -2840,7 +2840,9 @@ Klein (1 Backend-Datei + `unittest`-Regressionstests).
 
 ## 116. Alltagssprache, Auto-Pfad-Erkennung & klare Richtungs-UX für Emby-Sammlungen und Einstellungsseite („Speicher & Sync“)
 
-- [ ] **Status:** Offen (Live-Handtest-Feedback & Einstellungs-Screenshot von Alex am 2026-12-10 nach Rollout von `#113` auf `nas-ts`)
+- [x] **Status:** Umgesetzt (2026-12-18)
+  - **Backend (E1):** DNS-Timeout (`2,5 s`) & kanonischer URL-Skip beim Settings-Speichern (`W2`, verhindert Hänger bei schlafendem NAS / Theme-Auto-Save); deterministisches `http://`-TLS-Reset (`emby_allow_self_signed = False` nach strikter `bool`-Prüfung); deterministische Stamm-Pfad-Erkennung (`detect_emby_path_mapping` mit `detected`/`identical`/`ambiguous`/`no_match` inkl. In-Memory-Vorschau in `POST /api/collections/emby/test`); `emby_pending_count` (`W5`), `media_server` & `emby_enabled` in `GET /api/collections`; `local_profile_emby_id` & `local_profile_item_count` in `preview_import()`; Härtung von `get_allowed_roots()` & `POST /api/settings` gegen System-/App-Wurzeln (`_is_forbidden_allowed_root`).
+  - **Frontend & CSS (E2):** 3-stufige Richtungs-UX in `#collections-manage-dialog` mit serverabhängigem Abruf (`Emby-/Plex-/Jellyfin-/Server-Sammlungen abrufen…`), Pending-Zähler (`An Emby senden (N)` vs. `✓ Vollständig synchronisiert`) und 1-Satz-Richtungserklärung; schlüssiges `Schließen` bei `0` gewählten Importen + `emby_id`-Umbiege-Warnung in `#collections-import-dialog`; geführter Emby-Block (`http://` blendet TLS-Checkbox aus & setzt sie zurück, Auto-Stammpfad-Erkennung ohne Überschreib-Risiko und ohne Mutation von `currentSettings`, `<details>`-Alltags-Wegweiser); umgebungs- & zieltypbewusste Labels auf „Speicher & Sync“ inkl. Web-Ordner-Browser in `.nas-guided-setup`, NAS-Karten, Import-Quellen & `bindBrowse()` statt `alert()`; 5-Theme-WCAG-AA-Kontrast & synchrones Cache-Busting (`?v=152`).
 
 **Einordnung / Priorität:** Mittel bis hoch — senkt die Einstiegshürde für Nutzer ohne Docker-/Netzwerk-Vorwissen deutlich und räumt Fachjargon sowie historisch gewachsene Mac-Beschriftungen im NAS-/Container-Betrieb auf.
 
@@ -2930,3 +2932,18 @@ Klein bis mittel (Hintergrund-Sync-Helfer mit TTL & Lösch-Tombstone-Schutz in `
   2. **Kontextabhängige Serien-Beispiele (`discover/tv`, Richtungsentscheidung `A1`):** Neben dem aktuellen Film-only-Querschnitt (`discover/movie`) im Serien-Kontext optional populäre Serien-Beispiele zu einem TMDb-Schlagwort laden.
   3. **Unscharfe Duplikat-Namenswarnung beim Neuanlegen:** Ruhiger Hinweis im Neu-Dialog bei sehr ähnlichen bestehenden Sammlungsnamen (z. B. *„Zug“* vs. *„Züge“*), ohne freie Sonderzeichen-Namen einzuschränken.
   4. **Berücksichtigung des `Dystopie`/`Apokalypse`-Splits bei späteren Emby-Import-Heuristiken:** Bei künftiger automatischer Regel-Vorbelegung importierter Emby-Sammlungen die getrennten Themen `dystopia` und `apocalypse` gezielt respektieren.
+
+---
+
+## 120. Kleinere Technik- & Test-Hygiene-Nachzüge (Profil-Lock im Inbox-Fuzzy-Fallback & macOS-Temp-Symlink)
+
+- [ ] **Status:** Offen
+
+**Einordnung / Priorität:** Niedrig — zwei kleine, im Zuge von `#115`/`#116` beobachtete Hygiene-Nachzüge ohne akute Störung im Produktivbetrieb.
+
+**Beobachtungen & geplante Nachzüge:**
+1. **`gui/api/project_api.py` (`_scan_inbox_suggestions`, ab Z. 2022):** Direkter Profil-JSON-Read im älteren Inbox-Fuzzy-Fallback erfolgt noch ohne `profiles_lock` / `resolve_confined_profile_path` — analog zur Härtung aus `ROADMAP #115` angleichen.
+2. **`tests/test_roadmap_113_e1_emby_connector.py` (`_BaseEmbyTestCase.setUp`, Z. 61):** `os.path.realpath(self.temp_dir.name)` nutzen, damit Pfadvergleiche auf macOS auch ohne gesetztes `TMPDIR=/private/tmp` (`/var` → `/private/var`-Symlink) direkt grün laufen.
+
+### Aufwand (grob)
+Sehr klein (2 punktuelle Anpassungen + bestehende Tests verifizieren).

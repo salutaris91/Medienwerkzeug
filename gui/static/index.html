@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=151">
+    <link rel="stylesheet" href="style.css?v=152">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1308,7 +1308,7 @@
                                 Speicherziele verwalten:
                                 <button id="btn-storage-help" class="help-icon"  title="Erklärung der Felder anzeigen" type="button" aria-label="Hilfe">?</button>
                             </span>
-                            <p class="inline-style-118">Konfiguriere deine primären und sekundären Speicherorte (z.B. NAS, Cloud-Speicher). Jedes Ziel besitzt einen Namen, einen lokalen Ordner (Mountpfad auf dem Mac) und optional ein rclone-Remote (z.B. <code>pcloud:</code> oder <code>gdrive:</code>) für Fallback-Übertragungen. <span id="link-rclone-setup" class="inline-help-link" title="Klicken für rclone Schritt-für-Schritt-Anleitung"><span class="help-icon" aria-hidden="true">?</span><span>rclone einrichten</span></span></p>
+                            <p class="inline-style-118">Konfiguriere deine primären und sekundären Speicherorte (z.&nbsp;B. NAS-Ordner oder Cloud via rclone). Jedes Ziel besitzt einen Namen, einen eingebundenen Ordner (auf dem NAS/in der App bzw. auf dem Mac) und optional einen Cloud-Zugang via <code>rclone</code> (z.&nbsp;B. <code>pcloud:</code> oder <code>gdrive:</code>) für Direkt- oder Fallback-Übertragungen. <span id="link-rclone-setup" class="inline-help-link" title="Klicken für rclone Schritt-für-Schritt-Anleitung"><span class="help-icon" aria-hidden="true">?</span><span>rclone einrichten</span></span></p>
                             <div id="settings-storage-targets-container" class="inline-style-119">
                                 <!-- Dynamically populated -->
                              </div>
@@ -1317,8 +1317,9 @@
 
                         <div class="form-group inline-style-126" >
                             <span class="form-label-style">Globale Import-Quellen:</span>
-                            <div class="docker-only-info" style="display: none; background: rgba(255,165,0,0.1); border: 1px solid orange; color: orange; padding: 10px; margin-top: 5px; margin-bottom: 10px; border-radius: 4px; font-size: 12px;">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-triangle" style="display:inline-block; vertical-align:middle; margin-right: 6px; color: orange;"><path d="m21 21-8.3-8.3"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg><strong>Docker-Hinweis:</strong> Import-Quellen müssen als Volumes im Docker-Container gemountet sein, damit das Medienwerkzeug darauf zugreifen kann.
+                            <div class="docker-only-info mw-docker-info-note" role="note">
+                                <span class="mw-docker-info-text"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info mw-docker-info-icon" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg><span>Hier wählst du Ordner aus, die für die App freigegeben sind (z.&nbsp;B. <code>/media</code> oder <code>/downloads</code>).</span></span>
+                                <button type="button" id="btn-docker-import-pick" class="btn btn-secondary btn-sm">Ordner auswählen…</button>
                             </div>
                             <div id="settings-import-sources-container" class="inline-style-119">
                                 <!-- Dynamically populated -->
@@ -1353,15 +1354,23 @@
   <div class="mw-emby-settings-header"><span class="form-label-style">Emby-Anbindung (Sammlungen &amp; Cover)</span><label class="checkbox-container inline-style-34" for="settings-emby-enabled"><input type="checkbox" id="settings-emby-enabled"><span class="checkmark"></span> Emby-Anbindung aktivieren</label></div>
   <div id="settings-emby-password-hint" class="mw-emby-password-hint hidden" role="note">Hinweis: Kein App-Passwort gesetzt. Mutierende Emby-Anfragen bleiben im Heimnetz per Cross-Site-Herkunftsschutz abgesichert; optional kannst du im Tab „Sicherheit“ ein App-Passwort setzen.</div>
   <div id="settings-emby-fields" class="mw-emby-fields">
-    <div class="mw-emby-field"><label for="settings-emby-url" class="mw-collections-form-label">Emby-Server-URL:</label><input type="url" id="settings-emby-url" class="mw-collections-form-input" placeholder="http://192.168.178.10:8096" autocomplete="off"><p class="mw-collections-hint">Nur LAN-/Tailscale-IPs (in Docker zeigt <code>localhost</code> auf den Container, nutze die NAS-IP z.&nbsp;B. <code>http://192.168.x.x:8096</code>).</p></div>
+    <div class="mw-emby-field"><label for="settings-emby-url" class="mw-collections-form-label">Emby-Server-URL:</label><input type="url" id="settings-emby-url" class="mw-collections-form-input" placeholder="http://192.168.178.10:8096" autocomplete="off"><p class="mw-collections-hint">Adresse deines Emby-Servers im Heimnetz oder Tailscale, z.&nbsp;B. <code>http://192.168.178.10:8096</code>.</p></div>
     <div class="masked-key-field mw-emby-field" data-field-id="settings-emby-api-key">
       <label for="settings-emby-api-key" class="mw-collections-form-label">Emby API-Key:</label>
       <div class="masked-key-input-wrapper"><input type="text" id="settings-emby-api-key" class="inline-style-40 masked-key-input" placeholder="Nicht konfiguriert" aria-describedby="settings-emby-api-key-helper settings-emby-api-key-error" autocomplete="off"><button type="button" class="masked-key-delete-btn" id="settings-emby-api-key-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button><span class="masked-key-badge" id="settings-emby-api-key-badge" aria-hidden="true">○</span></div>
       <div class="masked-key-confirm" id="settings-emby-api-key-confirm" style="display: none;" role="group" aria-label="Löschbestätigung"><span class="masked-key-confirm-text">Key wirklich löschen?</span><button type="button" class="btn-confirm-delete" id="settings-emby-api-key-confirm-yes">Löschen</button><button type="button" class="btn-confirm-cancel" id="settings-emby-api-key-confirm-no">Abbrechen</button></div>
-      <span class="masked-key-helper" id="settings-emby-api-key-helper">In <code>.env</code> als <code>EMBY_API_KEY</code> gespeichert (Emby-Dashboard → API-Schlüssel).</span>
+      <span class="masked-key-helper" id="settings-emby-api-key-helper">Wird sicher lokal gespeichert und nur für den Sammlungs-Abgleich mit deinem Emby-Server genutzt.</span>
       <span class="masked-key-error" id="settings-emby-api-key-error" role="alert" aria-live="polite"></span>
     </div>
-    <label class="checkbox-container inline-style-34 mw-emby-tls-option" for="settings-emby-allow-self-signed"><input type="checkbox" id="settings-emby-allow-self-signed"><span class="checkmark"></span> Selbstsigniertes Zertifikat im Heimnetz akzeptieren</label>
+    <details class="mw-emby-help-details">
+      <summary class="mw-emby-help-summary">Wo finde ich Adresse &amp; Schlüssel in Emby?</summary>
+      <ol class="mw-emby-help-steps">
+        <li>Öffne Emby im Browser und übernimm oben die Adresse (z.&nbsp;B. <code>http://192.168.178.10:8096</code>).</li>
+        <li>Gehe in Emby über das Zahnrad zu <strong>Erweitert → API-Schlüssel</strong>.</li>
+        <li>Klicke auf <strong>+ Neuer API-Schlüssel</strong>, vergib einen Namen (z.&nbsp;B. „Medienwerkzeug“) und füge den Schlüssel hier ein.</li>
+      </ol>
+    </details>
+    <label class="checkbox-container inline-style-34 mw-emby-tls-option hidden" for="settings-emby-allow-self-signed"><input type="checkbox" id="settings-emby-allow-self-signed"><span class="checkmark"></span> Selbstsigniertes Zertifikat im Heimnetz akzeptieren (nur bei eigenem <code>https://</code>-Zertifikat nötig)</label>
     <div class="mw-emby-actions"><button type="button" id="btn-settings-emby-test" class="btn btn-secondary btn-sm">Verbindung testen</button><button type="button" id="btn-settings-emby-paths-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="settings-emby-paths-panel">Pfad-Zuordnung (optional)</button></div>
     <div id="settings-emby-test-result" class="mw-emby-test-result hidden" role="status" aria-live="polite"></div>
     <div id="settings-emby-paths-panel" class="mw-emby-paths-panel hidden">
@@ -2275,11 +2284,12 @@ group_add:
     <div class="mw-collections-manage-toolbar">
         <input type="search" id="collections-manage-search" class="mw-collections-form-input mw-collections-manage-search" placeholder="Sammlungen filtern…" aria-label="Sammlungen filtern" autocomplete="off">
         <div class="mw-collections-manage-toolbar-actions">
-            <button type="button" id="btn-collections-emby-sync" class="btn btn-secondary btn-sm">Jetzt mit Emby abgleichen</button>
-            <button type="button" id="btn-collections-emby-import" class="btn btn-secondary btn-sm">Aus Emby importieren…</button>
+            <button type="button" id="btn-collections-emby-import" class="btn btn-secondary btn-sm mw-collections-import-ghost-btn">Emby-Sammlungen abrufen…</button>
+            <button type="button" id="btn-collections-emby-sync" class="btn btn-secondary btn-sm mw-collections-sync-btn">An Emby senden</button>
             <button type="button" id="btn-collections-manage-new" class="btn btn-primary btn-sm">+ Neue Sammlung</button>
         </div>
     </div>
+    <p id="collections-manage-direction-hint" class="mw-collections-direction-hint">Schickt lokale Sammlungen, Beschreibungen und Cover an Emby — bestehende Emby-Sammlungen werden nicht ungefragt überschrieben.</p>
     <div id="collections-manage-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
     <div id="collections-manage-list" class="mw-collections-manage-list"></div>
     <div class="mw-collections-dialog-footer">
@@ -2292,6 +2302,7 @@ group_add:
         <h2 id="collections-import-title" class="mw-collections-dialog-title">Sammlungen aus Emby importieren</h2>
         <button type="button" id="btn-collections-import-close" class="btn btn-secondary btn-sm mw-collections-close-btn" aria-label="Import-Dialog schließen">&times;</button>
     </div>
+    <p id="collections-import-hint" class="mw-collections-direction-hint mw-collections-import-hint">Ausgewählte Emby-Sammlungen werden einmalig hierher übernommen und lassen sich danach lokal weiterpflegen.</p>
     <div id="collections-import-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
     <div id="collections-import-list" class="mw-collections-manage-list mw-collections-import-list"></div>
     <div class="mw-collections-dialog-footer">
@@ -2313,7 +2324,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=151"></script>
+    <script type="module" src="app.js?v=152"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -2423,6 +2434,7 @@ group_add:
             </div>
 
             <div id="folder-picker-roots" class="folder-picker-roots hidden" role="group" aria-label="Verfügbare Wurzelordner"></div>
+            <p id="folder-picker-docker-hint" class="mw-folder-picker-hint">Zeigt bereits freigegebene Ordner — einen neuen Container-Ordner (z.&nbsp;B. <code>/downloads</code>) einmalig ins Feld eintippen und speichern, danach ist er hier wählbar.</p>
 
             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
                 <button id="folder-picker-up-btn" class="btn btn-secondary btn-sm" type="button" style="padding: 4px 8px; display: inline-flex; align-items: center; gap: 4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up" style="height: 12px; width: 12px;"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>Nach oben</button>
