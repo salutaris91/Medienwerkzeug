@@ -1093,19 +1093,14 @@ const COLLECTION_TMDB_ID_RE = /^\d{1,12}$/;
 const COLLECTION_NAME_MAX = 200;
 const COLLECTION_DESC_MAX = 2000;
 
-const DEFAULT_COLLECTIONS_META = {
-    embyPendingCount: null,
-    mediaServer: "emby",
-    embyEnabled: true,
-};
-let sharedCollectionsCache = [];
-let sharedCollectionsMeta = { ...DEFAULT_COLLECTIONS_META };
-let sharedCollectionsLoaded = false;
-let sharedCollectionsInFlight = null;
-const mountedCollectionPickers = new Set();
-let activeManageDialogRefresh = null;
-const keywordPreviewCache = new Map();
-const keywordPreviewInFlight = new Map();
+const DEFAULT_COLLECTIONS_META = { embyPendingCount: null, mediaServer: "emby", embyEnabled: true, embyAutoSync: false, embyEnabledExplicit: false };
+const EMBY_AUTO_SYNC_MANAGE_COOLDOWN_MS = 30 * 1000;
+const EMBY_AUTO_SYNC_LAZY_COOLDOWN_MS = 120 * 1000;
+let sharedCollectionsCache = [], sharedCollectionsMeta = { ...DEFAULT_COLLECTIONS_META };
+let sharedCollectionsLoaded = false, sharedCollectionsInFlight = null, sharedCollectionsSessionSynced = false;
+let sharedAutoSyncInFlight = null, sharedAutoSyncLastAt = 0, sharedLazyAutoSyncDone = false, sharedLazyAutoSyncLastAt = 0;
+const mountedCollectionPickers = new Set(), keywordPreviewCache = new Map(), keywordPreviewInFlight = new Map();
+let activeManageDialogEl = null, activeManageDialogRefresh = null;
 
 function createColEl(doc, tag, opts = {}, children = []) {
     const el = doc.createElement(tag);
@@ -1211,6 +1206,23 @@ function normalizeRuleMediaTypes(rawList) {
     return out;
 }
 
+function normalizePendingConflict(raw) {
+    if (!raw || typeof raw !== "object" || !String(raw.kind || "").trim()) return null;
+    const strOrNull = (v) => (v ? String(v).trim() : null);
+    return {
+        kind: String(raw.kind).trim(),
+        summary: String(raw.summary || "").trim(),
+        emby_id: strOrNull(raw.emby_id),
+        emby_name: strOrNull(raw.emby_name),
+        emby_description: raw.emby_description != null ? String(raw.emby_description) : null,
+        emby_tmdb_collection_id: cleanTmdbCollectionId(raw.emby_tmdb_collection_id),
+        removed_items: Array.isArray(raw.removed_items) ? raw.removed_items.map((it) => ({ ...it })) : [],
+        local_profile_emby_id: strOrNull(raw.local_profile_emby_id),
+        emby_child_count: typeof raw.emby_child_count === "number" && Number.isFinite(raw.emby_child_count) ? raw.emby_child_count : null,
+        detected_at: String(raw.detected_at || ""),
+    };
+}
+
 function normalizeCollectionProfile(raw) {
     if (!raw || typeof raw !== "object") return null;
     const name = cleanCollectionName(raw.name);
@@ -1225,6 +1237,7 @@ function normalizeCollectionProfile(raw) {
         emby_id: raw.emby_id ?? null,
         sync_state: String(raw.sync_state || "local"),
         connector_hint: String(raw.connector_hint || ""),
+        pending_conflict: normalizePendingConflict(raw.pending_conflict),
         cover_artwork_id: raw.cover_artwork_id ?? null,
         backdrop_artwork_id: raw.backdrop_artwork_id ?? null,
         match_tags: normalizeStringArray(raw.match_tags),
@@ -1357,6 +1370,9 @@ function notifyMountedPickers(eventInfo = { type: "refresh" }) {
 export function getCachedCollections() {
     return sharedCollectionsCache.map((c) => ({
         ...c,
+        pending_conflict: c.pending_conflict
+            ? { ...c.pending_conflict, removed_items: Array.isArray(c.pending_conflict.removed_items) ? c.pending_conflict.removed_items.map((it) => ({ ...it })) : [] }
+            : null,
         match_tags: Array.isArray(c.match_tags) ? c.match_tags.slice() : [],
         match_terms: Array.isArray(c.match_terms) ? c.match_terms.slice() : [],
         media_types: Array.isArray(c.media_types) ? c.media_types.slice() : [],
@@ -1413,6 +1429,7 @@ function buildCollectionsLoadResult() {
         emby_pending_count: typeof sharedCollectionsMeta.embyPendingCount === "number" ? sharedCollectionsMeta.embyPendingCount : pendingFallback,
         media_server: sharedCollectionsMeta.mediaServer,
         emby_enabled: sharedCollectionsMeta.embyEnabled,
+        emby_auto_sync: sharedCollectionsMeta.embyAutoSync,
         error: "",
     };
 }
@@ -1423,22 +1440,69 @@ function updateCollectionsMetaFromResponse(data) {
         embyPendingCount: typeof data.emby_pending_count === "number" && Number.isFinite(data.emby_pending_count)
             ? Math.max(0, Math.floor(data.emby_pending_count)) : null,
         mediaServer: typeof data.media_server === "string" ? data.media_server.trim().toLowerCase() : "emby",
+        // Keep legacy default `true` for manual toolbar controls on partial responses;
+        // auto-sync strictly requires explicit `emby_enabled === true && emby_auto_sync === true`.
         embyEnabled: typeof data.emby_enabled === "boolean" ? data.emby_enabled : true,
+        embyAutoSync: data.emby_auto_sync === true,
+        embyEnabledExplicit: data.emby_enabled === true,
     };
 }
 
-export function resetCollectionsCache() {
-    sharedCollectionsCache = [];
-    sharedCollectionsMeta = { ...DEFAULT_COLLECTIONS_META };
-    sharedCollectionsLoaded = false;
-    sharedCollectionsInFlight = null;
-    mountedCollectionPickers.clear();
-    activeManageDialogRefresh = null;
-    keywordPreviewCache.clear();
-    keywordPreviewInFlight.clear();
+function isEmbyAutoSyncEligible() {
+    return sharedCollectionsMeta.mediaServer === "emby" && sharedCollectionsMeta.embyEnabledExplicit === true && sharedCollectionsMeta.embyAutoSync === true;
 }
 
-export async function ensureCollectionsLoaded(fetchFn, { force = false } = {}) {
+function hasOpenManageEditDraft() {
+    const st = activeManageDialogEl?.open ? activeManageDialogEl._mwManageState : null;
+    return Boolean(st && (st.editingId || st.editDraft || st.deletingId || st.busyId));
+}
+
+function triggerBackgroundEmbySync(fetchFn, { reason = "lazy", nowFn = Date.now } = {}) {
+    if (typeof fetchFn !== "function" || sharedAutoSyncInFlight || !isEmbyAutoSyncEligible() || hasOpenManageEditDraft()) return null;
+    if (activeManageDialogEl?.open && activeManageDialogEl._mwManageState?.syncing) return null;
+    const readNow = typeof nowFn === "function" ? nowFn : Date.now, now = Number(readNow());
+    if (reason === "lazy") {
+        if (sharedLazyAutoSyncDone || (sharedLazyAutoSyncLastAt > 0 && now - sharedLazyAutoSyncLastAt < EMBY_AUTO_SYNC_LAZY_COOLDOWN_MS) || (sharedAutoSyncLastAt > 0 && now - sharedAutoSyncLastAt < EMBY_AUTO_SYNC_MANAGE_COOLDOWN_MS)) return null;
+        sharedLazyAutoSyncLastAt = now;
+    } else if (sharedAutoSyncLastAt > 0 && now - sharedAutoSyncLastAt < EMBY_AUTO_SYNC_MANAGE_COOLDOWN_MS) return null;
+    sharedAutoSyncLastAt = now;
+    const syncToolbarIfOpen = () => { if (activeManageDialogEl?.open) activeManageDialogEl._mwManageSyncToolbar?.(); };
+    const syncPromise = (async () => {
+        try {
+            const out = await fetchCollectionJson(fetchFn, "/api/collections/emby/sync", { method: "POST" });
+            if (sharedAutoSyncInFlight === syncPromise) sharedAutoSyncInFlight = null;
+            sharedAutoSyncLastAt = Number(readNow());
+            if (!out.ok) {
+                console?.warn?.("[Sammlungen] Hintergrund-Abgleich mit Emby fehlgeschlagen:", out.error);
+                syncToolbarIfOpen();
+                return;
+            }
+            const topErr = Array.isArray(out.data?.failed) && out.data.failed.some((f) => f && f.profile_id === null);
+            if (!out.data?.busy && !out.data?.skipped) {
+                if (reason === "lazy") sharedLazyAutoSyncDone = true;
+                if (!topErr) sharedCollectionsSessionSynced = true;
+                await ensureCollectionsLoaded(fetchFn, { force: true, skipAutoSync: true, now: readNow });
+            } else syncToolbarIfOpen();
+        } catch (err) {
+            if (sharedAutoSyncInFlight === syncPromise) sharedAutoSyncInFlight = null;
+            console?.warn?.("[Sammlungen] Hintergrund-Abgleich mit Emby fehlgeschlagen:", err);
+            syncToolbarIfOpen();
+        }
+    })();
+    sharedAutoSyncInFlight = syncPromise;
+    syncToolbarIfOpen();
+    return syncPromise;
+}
+
+export function resetCollectionsCache() {
+    sharedCollectionsCache = []; sharedCollectionsMeta = { ...DEFAULT_COLLECTIONS_META };
+    sharedCollectionsLoaded = false; sharedCollectionsInFlight = null; sharedCollectionsSessionSynced = false;
+    sharedAutoSyncInFlight = null; sharedAutoSyncLastAt = 0; sharedLazyAutoSyncDone = false; sharedLazyAutoSyncLastAt = 0;
+    mountedCollectionPickers.clear(); activeManageDialogEl = null; activeManageDialogRefresh = null;
+    keywordPreviewCache.clear(); keywordPreviewInFlight.clear();
+}
+
+export async function ensureCollectionsLoaded(fetchFn, { force = false, skipAutoSync = false, now } = {}) {
     if (!force && sharedCollectionsLoaded) return buildCollectionsLoadResult();
     const activeFetch = typeof fetchFn === "function"
         ? fetchFn
@@ -1460,6 +1524,9 @@ export async function ensureCollectionsLoaded(fetchFn, { force = false } = {}) {
             }
             updateCollectionsMetaFromResponse(data);
             setCachedCollections(data.collections);
+            if (!skipAutoSync) {
+                triggerBackgroundEmbySync(activeFetch, { reason: "lazy", nowFn: now || Date.now });
+            }
             return buildCollectionsLoadResult();
         } catch (err) {
             const message = err?.message ? String(err.message) : "Sammlungen konnten nicht geladen werden.";
@@ -1488,11 +1555,12 @@ function showNativeDialogSafe(dialog) {
 function closeNativeDialogSafe(dialog) {
     if (!dialog) return;
     if (typeof dialog.close === "function") {
-        if (dialog.open) dialog.close();
+        if (dialog.open) dialog.close("");
     } else {
         dialog.open = false;
         if (typeof dialog.removeAttribute === "function") dialog.removeAttribute("open");
     }
+    dialog.returnValue = "";
 }
 
 function getCollectionInitials(name) {
@@ -2024,43 +2092,25 @@ function ensureCollectionsNewDialogDom(doc) {
 }
 
 function ensureCollectionsManageDialogDom(doc) {
-    let dialog = typeof doc.getElementById === "function" ? doc.getElementById("collections-manage-dialog") : null;
+    let dialog = doc.getElementById?.("collections-manage-dialog");
     if (dialog) return dialog;
-    dialog = createColEl(doc, "dialog", {
-        id: "collections-manage-dialog",
-        cls: "mw-collections-dialog mw-collections-manage-dialog",
-        attrs: { "aria-labelledby": "collections-manage-title" },
-    }, [
-        createColEl(doc, "div", { cls: "mw-collections-dialog-header" }, [
-            createColEl(doc, "h2", { id: "collections-manage-title", cls: "mw-collections-dialog-title", text: "Sammlungen verwalten" }),
-            createColEl(doc, "button", { id: "btn-collections-manage-close", type: "button", cls: "btn btn-secondary btn-sm mw-collections-close-btn", text: "×", attrs: { "aria-label": "Sammlungen-Verwaltung schließen" } }),
-        ]),
-        createColEl(doc, "div", { cls: "mw-collections-manage-toolbar" }, [
-            createColEl(doc, "input", {
-                id: "collections-manage-search",
-                type: "search",
-                cls: "mw-collections-form-input mw-collections-manage-search",
-                placeholder: "Sammlungen filtern…",
-                attrs: { "aria-label": "Sammlungen filtern", autocomplete: "off" },
-            }),
-            createColEl(doc, "div", { cls: "mw-collections-manage-toolbar-actions" }, [
-                createColEl(doc, "button", { id: "btn-collections-emby-import", type: "button", cls: "btn btn-secondary btn-sm mw-collections-import-ghost-btn", text: "Emby-Sammlungen abrufen…" }),
-                createColEl(doc, "button", { id: "btn-collections-emby-sync", type: "button", cls: "btn btn-secondary btn-sm mw-collections-sync-btn", text: "An Emby senden" }),
-                createColEl(doc, "button", { id: "btn-collections-manage-new", type: "button", cls: "btn btn-primary btn-sm", text: "+ Neue Sammlung" }),
+    const mk = (t, o, c) => createColEl(doc, t, o, c), P = "mw-collections-";
+    dialog = mk("dialog", { id: "collections-manage-dialog", cls: `${P}dialog ${P}manage-dialog`, attrs: { "aria-labelledby": "collections-manage-title" } }, [
+        mk("div", { cls: `${P}dialog-header` }, [mk("h2", { id: "collections-manage-title", cls: `${P}dialog-title`, text: "Sammlungen verwalten" }), mk("button", { id: "btn-collections-manage-close", type: "button", cls: `btn btn-secondary btn-sm ${P}close-btn`, text: "×", attrs: { "aria-label": "Sammlungen-Verwaltung schließen" } })]),
+        mk("div", { cls: `${P}manage-toolbar` }, [
+            mk("input", { id: "collections-manage-search", type: "search", cls: `${P}form-input ${P}manage-search`, placeholder: "Sammlungen filtern…", attrs: { "aria-label": "Sammlungen filtern", autocomplete: "off" } }),
+            mk("div", { cls: `${P}manage-toolbar-actions` }, [
+                mk("span", { id: "collections-emby-status-chip", cls: `${P}emby-status-chip ${P}emby-status-chip--ready`, text: "○ Bereit zum Abgleich mit Emby", attrs: { role: "status", "aria-live": "polite" } }),
+                mk("button", { id: "btn-collections-emby-sync", type: "button", cls: `btn btn-secondary btn-sm ${P}sync-btn`, text: "Jetzt abgleichen" }),
+                mk("button", { id: "btn-collections-manage-new", type: "button", cls: "btn btn-primary btn-sm", text: "+ Neue Sammlung" }),
             ]),
         ]),
-        createColEl(doc, "p", {
-            id: "collections-manage-direction-hint",
-            cls: "mw-collections-direction-hint",
-            text: "Schickt lokale Sammlungen, Beschreibungen und Cover an Emby — bestehende Emby-Sammlungen werden nicht ungefragt überschrieben.",
-        }),
-        createColEl(doc, "div", { id: "collections-manage-status", cls: "mw-collections-status hidden", attrs: { role: "status", "aria-live": "polite" } }),
-        createColEl(doc, "div", { id: "collections-manage-list", cls: "mw-collections-manage-list" }),
-        createColEl(doc, "div", { cls: "mw-collections-dialog-footer" }, [
-            createColEl(doc, "button", { id: "btn-collections-manage-done", type: "button", cls: "btn btn-secondary", text: "Schließen" }),
-        ]),
+        mk("p", { id: "collections-manage-direction-hint", cls: `${P}direction-hint`, text: "Gleicht Sammlungen, Beschreibungen, Cover und Zuordnungen in beide Richtungen mit Emby ab — bei Widersprüchen erscheint eine Rückfrage." }),
+        mk("div", { id: "collections-manage-status", cls: `${P}status hidden`, attrs: { role: "status", "aria-live": "polite" } }),
+        mk("div", { id: "collections-manage-list", cls: `${P}manage-list` }),
+        mk("div", { cls: `${P}dialog-footer` }, [mk("button", { id: "btn-collections-manage-done", type: "button", cls: "btn btn-secondary", text: "Schließen" })]),
     ]);
-    if (doc.body && typeof doc.body.appendChild === "function") doc.body.appendChild(dialog);
+    doc.body?.appendChild?.(dialog);
     return dialog;
 }
 
@@ -2239,7 +2289,7 @@ export function openCollectionsNewDialog(options = {}) {
 
 const COLLECTION_ARTWORK_MAX_BYTES = 15 * 1024 * 1024;
 const COLLECTION_SYNC_LABELS = { local: "Lokal · NFO", pending: "Ausstehend", synced: "Synchronisiert", conflict: "Konflikt" };
-const COLLECTION_IMPORT_LABELS = { new: "Neu", linked: "Bereits verknüpft", conflict: "Namenskonflikt" };
+const COLLECTION_STATUS_CHIP_STATES = ["syncing", "conflict", "pending", "ready", "synced", "inactive"];
 const COL_CLS = "mw-collection-";
 const COL_BTN_XS = "btn btn-secondary btn-xs ";
 
@@ -2270,21 +2320,6 @@ function setBannerStatus(el, msg, kind = "") {
     for (const k of ["error", "warning", "success"]) setElementClass(el, `is-${k}`, kind === k);
 }
 
-function ensureCollectionsImportDialogDom(doc) {
-    let dlg = doc.getElementById?.("collections-import-dialog");
-    if (dlg) return dlg;
-    const mk = (t, o, c) => createColEl(doc, t, o, c), P = "mw-collections-";
-    dlg = mk("dialog", { id: "collections-import-dialog", cls: `${P}dialog ${P}import-dialog`, attrs: { "aria-labelledby": "collections-import-title" } }, [
-        mk("div", { cls: `${P}dialog-header` }, [mk("h2", { id: "collections-import-title", cls: `${P}dialog-title`, text: "Sammlungen aus Emby importieren" }), mk("button", { id: "btn-collections-import-close", type: "button", cls: `btn btn-secondary btn-sm ${P}close-btn`, text: "×", attrs: { "aria-label": "Import-Dialog schließen" } })]),
-        mk("p", { id: "collections-import-hint", cls: `${P}direction-hint ${P}import-hint`, text: "Ausgewählte Emby-Sammlungen werden einmalig hierher übernommen und lassen sich danach lokal weiterpflegen." }),
-        mk("div", { id: "collections-import-status", cls: `${P}status hidden`, attrs: { role: "status", "aria-live": "polite" } }),
-        mk("div", { id: "collections-import-list", cls: `${P}manage-list ${P}import-list` }),
-        mk("div", { cls: `${P}dialog-footer` }, [mk("button", { id: "btn-collections-import-cancel", type: "button", cls: "btn btn-secondary", text: "Abbrechen" }), mk("button", { id: "btn-collections-import-confirm", type: "button", cls: "btn btn-primary", text: "Auswahl übernehmen", attrs: { disabled: "" } })]),
-    ]);
-    doc.body?.appendChild?.(dlg);
-    return dlg;
-}
-
 async function fetchCollectionJson(fetchFn, url, opts) {
     if (!fetchFn) return { ok: false, data: null, error: "Netzwerkzugriff nicht verfügbar." };
     try {
@@ -2295,137 +2330,63 @@ async function fetchCollectionJson(fetchFn, url, opts) {
     }
 }
 
-export async function openCollectionsImportDialog(options = {}) {
-    const doc = options.document || (typeof document !== "undefined" ? document : null);
-    if (!doc) return null;
-    const dlg = ensureCollectionsImportDialogDom(doc), mk = (t, o, c) => createColEl(doc, t, o, c), IMP = `${COL_CLS}import-`;
-    const [closeBtn, cancelBtn, confirmBtn, statusEl, listEl] = ["btn-collections-import-close", "btn-collections-import-cancel", "btn-collections-import-confirm", "collections-import-status", "collections-import-list"].map((id) => doc.getElementById?.(id) || null);
-    const fetchFn = options.fetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
-    const gen = (dlg._mwImportGen || 0) + 1;
-    dlg._mwImportGen = gen;
-    const isCurrent = (g) => dlg._mwImportGen === g && Boolean(dlg.open);
-    dlg._mwImportState = { gen, fetchFn, onImported: typeof options.onImported === "function" ? options.onImported : null, rowState: new Map(), submitting: false, previewLoaded: false };
-    const setStatus = (m, k = "") => setBannerStatus(statusEl, m, k);
-    const showEmpty = (m) => { if (listEl) { listEl.innerHTML = ""; listEl.appendChild(mk("div", { cls: "mw-collections-empty", text: m })); } };
-    const syncConfirm = () => {
-        const st = dlg._mwImportState || {};
-        if (!confirmBtn) return;
-        let n = 0;
-        for (const e of (st.rowState?.values?.() || [])) if (e.action !== "skip") n += 1;
-        if (!st.previewLoaded) {
-            confirmBtn.disabled = true;
-            confirmBtn.textContent = "Auswahl übernehmen";
-            if (cancelBtn) setElementClass(cancelBtn, "hidden", false);
-            return;
+function describeCollectionConflict(col, conflict) {
+    const kind = String(conflict?.kind || "").trim(), localCount = Array.isArray(col.items) ? col.items.length : 0, embyName = conflict?.emby_name || col.name;
+    let title = "Rückfrage beim Emby-Abgleich", desc = conflict?.summary || "Zwischen lokalem Profil und Emby besteht ein Unterschied.", warning = "";
+    if (kind === "emby_renamed") { title = "Name in Emby geändert"; desc = `In Emby heißt diese Sammlung jetzt „${embyName}“ (lokal: „${col.name}“).`; }
+    else if (kind === "name_drift") { title = "Unterschiedlicher Name in Emby"; desc = `Der Name weicht zwischen Medienwerkzeug („${col.name}“) und Emby („${embyName}“) ab.`; }
+    else if (kind === "emby_removed_items") {
+        title = "Titel in Emby entfernt";
+        const rem = (Array.isArray(conflict?.removed_items) ? conflict.removed_items : []).map((it) => String(it?.title || getPathBasename(it?.nfo_path) || "").trim()).filter(Boolean);
+        desc = rem.length ? `In Emby ${rem.length === 1 ? "wurde 1 Titel" : `wurden ${rem.length} Titel`} aus dieser Sammlung entfernt: ${rem.slice(0, 5).join(", ")}${rem.length > 5 ? ` (+${rem.length - 5} weitere)` : ""}.` : (conflict?.summary || "In Emby wurden Titel aus dieser Sammlung entfernt.");
+    } else if (kind === "emby_members_missing") { title = "Emby meldet 0 Titel (Schutz aktiv)"; desc = `Emby meldet derzeit 0 zugeordnete Titel, während lokal ${localCount} Titel gespeichert sind. Nichts wurde automatisch gelöscht.`; }
+    else if (kind === "emby_deleted") { title = "Sammlung in Emby nicht mehr vorhanden"; desc = "Die verknüpfte Sammlung existiert in Emby nicht mehr. Du kannst sie lokal ebenfalls entfernen oder in Emby neu anlegen."; }
+    else if (kind === "unlinked_collision") {
+        title = "Gleichnamige Sammlung in Emby gefunden";
+        const cnt = typeof conflict?.emby_child_count === "number" ? conflict.emby_child_count : null;
+        desc = `In Emby existiert eine unverknüpfte Sammlung „${embyName}“${cnt !== null ? ` (${cnt} Titel in Emby)` : ""}.`;
+        const boundId = String(conflict?.local_profile_emby_id || "").trim();
+        if (boundId && boundId !== String(conflict?.emby_id || "").trim()) {
+            warning = `Achtung: Dein lokales Profil „${col.name}“ (${localCount} Medien) ist bereits mit einer anderen Emby-Sammlung (ID ${boundId}) verknüpft. „Emby-Stand übernehmen“ würde die Verknüpfung auf dieses Emby-Duplikat${cnt !== null ? ` (${cnt} Titel)` : ""} umbiegen — im Zweifel „Lokalen Stand behalten“ wählen.`;
         }
-        if (n === 0 && !st.submitting) {
-            confirmBtn.disabled = false;
-            confirmBtn.textContent = "Schließen";
-            if (cancelBtn) setElementClass(cancelBtn, "hidden", true);
-            return;
-        }
-        confirmBtn.disabled = Boolean(st.submitting);
-        confirmBtn.textContent = n > 0 ? `Auswahl übernehmen (${n})` : "Auswahl übernehmen";
-        if (cancelBtn) setElementClass(cancelBtn, "hidden", false);
-    };
-
-    const renderRows = (rows) => {
-        if (!listEl) return;
-        const st = dlg._mwImportState || {};
-        st.previewLoaded = true;
-        listEl.innerHTML = ""; st.rowState = new Map();
-        const list = Array.isArray(rows) ? rows : [];
-        if (!list.length) { showEmpty("Keine Sammlungen in Emby gefunden."); syncConfirm(); return; }
-        for (const row of list) {
-            const eid = String(row?.emby_id || "").trim();
-            if (!eid) continue;
-            const status = COLLECTION_IMPORT_LABELS[row.status] ? row.status : "new";
-            const entry = { emby_id: eid, action: status === "new" ? "import" : "skip", local_profile_id: row.local_profile_id || null, import_cover: Boolean(row.has_primary_image && status === "new") };
-            st.rowState.set(eid, entry);
-            const matched = Array.isArray(row.matched_items) ? row.matched_items : [], unmatched = Array.isArray(row.unmatched_items) ? row.unmatched_items : [];
-            const badge = mk("span", { cls: `${IMP}badge ${IMP}badge--${status}`, text: COLLECTION_IMPORT_LABELS[status], attrs: { "data-import-status": status } });
-            let coverCb = null;
-            const syncCover = () => { if (coverCb) coverCb.disabled = entry.action === "skip"; }, kids = [];
-            if (status === "conflict") {
-                kids.push(mk("div", { cls: `${COL_CLS}card-header` }, [mk("h3", { cls: `${COL_CLS}card-name`, text: String(row.name || "") }), badge]));
-                const boundEmbyId = String(row.local_profile_emby_id || "").trim();
-                if (boundEmbyId && boundEmbyId !== eid) {
-                    const profName = String(row.local_profile_name || row.name || "Lokales Profil");
-                    const localCount = Number(row.local_profile_item_count ?? 0);
-                    const dupCount = Number(row.child_count ?? (matched.length + unmatched.length));
-                    kids.push(mk("div", {
-                        cls: `${IMP}rebind-warning`,
-                        attrs: { role: "note" },
-                        text: `Achtung: Dein lokales Profil „${profName}“ (${localCount} Medien) ist bereits mit einer anderen Emby-Sammlung (ID ${boundEmbyId}) verknüpft. „Verknüpfen“ würde die Hauptsammlung auf dieses Emby-Duplikat (${dupCount} Titel) umbiegen — im Zweifel auf „Überspringen“ lassen.`,
-                    }));
-                }
-                const rn = `mw-import-conflict-${eid}`, skipR = mk("input", { id: `mw-import-skip-${eid}`, type: "radio", cls: `${IMP}radio`, value: "skip", attrs: { name: rn } }), linkR = mk("input", { id: `mw-import-link-${eid}`, type: "radio", cls: `${IMP}radio`, value: "link", attrs: { name: rn } });
-                skipR.checked = true; linkR.checked = false;
-                const onCh = () => { entry.action = linkR.checked ? "link" : "skip"; syncCover(); syncConfirm(); };
-                skipR.addEventListener("change", onCh); linkR.addEventListener("change", onCh);
-                const tgt = row.local_profile_name ? `„${row.local_profile_name}“` : "lokalem Profil";
-                kids.push(mk("div", { cls: `${IMP}conflict-options`, attrs: { role: "radiogroup", "aria-label": `Konfliktlösung für ${row.name || eid}` } }, [
-                    mk("label", { cls: `${IMP}choice`, attrs: { for: skipR.id } }, [skipR, mk("span", { text: "Überspringen" })]),
-                    mk("label", { cls: `${IMP}choice`, attrs: { for: linkR.id } }, [linkR, mk("span", { text: `Mit ${tgt} verknüpfen (lokale Felder behalten)` })]),
-                ]));
-            } else {
-                const cb = mk("input", { id: `mw-import-select-${eid}`, type: "checkbox", cls: `${IMP}select` });
-                cb.checked = status === "new";
-                cb.addEventListener("change", () => { entry.action = cb.checked ? (status === "new" ? "import" : "link") : "skip"; syncCover(); syncConfirm(); });
-                kids.push(mk("div", { cls: `${COL_CLS}card-header` }, [mk("label", { cls: `${IMP}title-label`, attrs: { for: cb.id } }, [cb, mk("span", { cls: `${COL_CLS}card-name`, text: String(row.name || "") })]), badge]));
-                if (status === "linked" && row.local_profile_name) kids.push(mk("div", { cls: `${COL_CLS}connector-hint`, text: `Verknüpft mit „${row.local_profile_name}“` }));
-            }
-            kids.push(mk("div", { cls: `${COL_CLS}card-meta`, text: `${Number(row.child_count ?? (matched.length + unmatched.length))} Titel in Emby · ${matched.length} lokal zugeordnet` }));
-            if (row.description) kids.push(mk("p", { cls: `${COL_CLS}card-desc`, text: String(row.description) }));
-            if (unmatched.length) kids.push(mk("div", { cls: `${IMP}unmatched` }, [mk("div", { cls: `${IMP}unmatched-title`, text: `${unmatched.length} nicht zuordenbare(r) Titel:` }), mk("ul", { cls: `${COL_CLS}delete-nfo-list` }, unmatched.map((u) => mk("li", { text: String(u?.name || u?.emby_path || u?.emby_id || "Unbekannt") })))]));
-            if (row.has_primary_image) {
-                coverCb = mk("input", { id: `mw-import-cover-${eid}`, type: "checkbox", cls: `${IMP}cover-cb` });
-                coverCb.checked = entry.import_cover;
-                coverCb.addEventListener("change", () => { entry.import_cover = Boolean(coverCb.checked); });
-                syncCover();
-                kids.push(mk("label", { cls: `${IMP}choice ${IMP}cover-label`, attrs: { for: coverCb.id } }, [coverCb, mk("span", { text: "Cover aus Emby übernehmen" })]));
-            }
-            listEl.appendChild(mk("article", { cls: `${COL_CLS}card ${IMP}row`, attrs: { "data-emby-id": eid, "data-import-status": status } }, kids));
-        }
-        syncConfirm();
-    };
-
-    if (!dlg._mwImportListenersBound) {
-        dlg._mwImportListenersBound = true;
-        const close = () => {
-            dlg._mwImportGen = (dlg._mwImportGen || 0) + 1;
-            closeNativeDialogSafe(dlg);
-        };
-        dlg.addEventListener?.("close", () => { if (!dlg.open) dlg._mwImportGen = (dlg._mwImportGen || 0) + 1; });
-        closeBtn?.addEventListener?.("click", close); cancelBtn?.addEventListener?.("click", close);
-        confirmBtn?.addEventListener?.("click", async () => {
-            const st = dlg._mwImportState || {}, reqGen = st.gen;
-            if (!reqGen || !isCurrent(reqGen) || st.submitting || !st.previewLoaded || !(st.rowState instanceof Map)) return;
-            const selections = Array.from(st.rowState.values()).map((e) => ({ emby_id: e.emby_id, action: e.action, local_profile_id: e.local_profile_id || null, import_cover: e.action !== "skip" ? Boolean(e.import_cover) : false }));
-            if (!selections.some((s) => s.action !== "skip")) {
-                close();
-                return;
-            }
-            const af = st.fetchFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
-            st.submitting = true; syncConfirm(); setStatus("Übernehme ausgewählte Sammlungen…");
-            const out = await fetchCollectionJson(af, "/api/collections/emby/import/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ selections }) });
-            st.submitting = false;
-            if (!isCurrent(reqGen)) return;
-            syncConfirm();
-            if (!out.ok) { setStatus(out.error, "error"); return; }
-            await ensureCollectionsLoaded(af, { force: true });
-            if (!isCurrent(reqGen)) return;
-            close();
-            st.onImported?.(out.data);
-        });
     }
+    return { kind, title, desc, warning };
+}
 
-    showEmpty("Lade Emby-Sammlungen…"); setStatus(""); syncConfirm(); showNativeDialogSafe(dlg);
-    const prev = await fetchCollectionJson(fetchFn, "/api/collections/emby/import/preview");
-    if (!isCurrent(gen)) return dlg;
-    if (!prev.ok || !Array.isArray(prev.data?.collections)) { const m = prev.error || "Emby nicht erreichbar."; setStatus(m, "error"); showEmpty(m); return dlg; }
-    renderRows(prev.data.collections);
-    return dlg;
+function buildCollectionConflictCard(doc, col, st, setStatus, renderCards, isCompact = false) {
+    if (!col.pending_conflict) return null;
+    const mk = (t, o, c) => createColEl(doc, t, o, c), CF = `${COL_CLS}conflict-`, info = describeCollectionConflict(col, col.pending_conflict);
+    const isBusy = Boolean(st.busyId === col.id || st.syncing || sharedAutoSyncInFlight);
+    const resolveWith = async (action) => {
+        if (st.busyId === col.id || st.syncing || sharedAutoSyncInFlight) return;
+        const af = st.fetchFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+        if (!af) { setStatus("Netzwerkzugriff ist nicht verfügbar.", "error"); return; }
+        st.busyId = col.id; renderCards();
+        const out = await fetchCollectionJson(af, `/api/collections/${encodeURIComponent(col.id)}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
+        st.busyId = null;
+        if (!out.ok) { setStatus(out.error || "Konflikt konnte nicht aufgelöst werden.", "error"); renderCards(); return; }
+        if (out.data?.deleted_local) { removeCollectionFromCache(col.id, col.name); setStatus(`Sammlung „${col.name}“ gemäß Emby-Stand lokal entfernt.`, "success"); }
+        else {
+            if (out.data?.collection) upsertCollectionInCache(out.data.collection, { previousName: col.name });
+            else await ensureCollectionsLoaded(af, { force: true, skipAutoSync: true });
+            const n = out.data?.collection?.name || col.name;
+            setStatus(action === "accept_emby" ? `Emby-Stand für „${n}“ übernommen.` : `Lokaler Stand für „${n}“ beibehalten.`, "success");
+        }
+        renderCards();
+    };
+    const mkBtn = (action, clsSuffix, text) => {
+        const b = mk("button", { type: "button", cls: `${COL_BTN_XS}${CF}btn ${CF}${clsSuffix}`, text, attrs: { "data-conflict-action": action, "data-collection-id": col.id } });
+        b.disabled = isBusy; if (isBusy) safeSetAttribute(b, "disabled", "true");
+        b.addEventListener("click", () => resolveWith(action));
+        return b;
+    };
+    const bodyKids = [mk("div", { cls: `${CF}title`, text: info.title }), mk("p", { cls: `${CF}desc`, text: info.desc })];
+    if (info.warning) bodyKids.push(mk("div", { cls: `${CF}warning`, text: info.warning, attrs: { role: "note" } }));
+    bodyKids.push(mk("p", { cls: `${CF}note`, text: "Deine Wahl aktualisiert Emby und die lokalen .nfo-Dateien." }));
+    return mk("div", { cls: `${CF}card${isCompact ? " is-compact" : ""}`, attrs: { "data-conflict-kind": info.kind, "data-collection-id": col.id, "data-conflict-layout": isCompact ? "compact" : "full" } }, [
+        mk("div", { cls: `${CF}body` }, bodyKids),
+        mk("div", { cls: `${CF}actions` }, [mkBtn("accept_emby", "accept-btn", "Emby-Stand übernehmen"), mkBtn("keep_local", "keep-btn", "Lokalen Stand behalten")]),
+    ]);
 }
 
 function buildCollectionArtworkPanel(doc, col, syncState, st, setStatus, renderCards) {
@@ -2483,8 +2444,8 @@ export async function openCollectionsManageDialog(options = {}) {
     const dialog = ensureCollectionsManageDialogDom(doc);
     const getById = (id) => (typeof doc.getElementById === "function" ? doc.getElementById(id) : null);
     const searchInput = getById("collections-manage-search");
+    const statusChip = getById("collections-emby-status-chip");
     const syncBtn = getById("btn-collections-emby-sync");
-    const importBtn = getById("btn-collections-emby-import");
     const newBtn = getById("btn-collections-manage-new");
     const directionHint = getById("collections-manage-direction-hint");
     const closeBtn = getById("btn-collections-manage-close");
@@ -2492,10 +2453,12 @@ export async function openCollectionsManageDialog(options = {}) {
     const statusBanner = getById("collections-manage-status");
     const listEl = getById("collections-manage-list");
     const fetchFn = options.fetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+    const nowFn = typeof options.now === "function" ? options.now : Date.now;
 
     dialog._mwManageState?.activeRulesEditor?.destroy?.();
     dialog._mwManageState = {
         fetchFn,
+        nowFn,
         setTimeout: options.setTimeout,
         clearTimeout: options.clearTimeout,
         suggestDebounceMs: options.suggestDebounceMs,
@@ -2508,57 +2471,39 @@ export async function openCollectionsManageDialog(options = {}) {
         activeRulesEditor: null,
     };
 
-    const setStatus = (msg, kind = "") => {
-        if (!statusBanner) return;
-        statusBanner.textContent = msg || "";
-        setElementClass(statusBanner, "hidden", !msg);
-        setElementClass(statusBanner, "is-error", kind === "error");
-        setElementClass(statusBanner, "is-warning", kind === "warning");
-        setElementClass(statusBanner, "is-success", kind === "success");
-    };
-
-    const setBtnDisabled = (btn, disabled) => {
-        if (!btn) return;
-        btn.disabled = Boolean(disabled);
-        if (disabled) safeSetAttribute(btn, "disabled", "true");
-        else btn.removeAttribute?.("disabled");
-    };
+    const setStatus = (msg, kind = "") => setBannerStatus(statusBanner, msg, kind);
+    const setBtnDisabled = (btn, dis) => { if (!btn) return; btn.disabled = Boolean(dis); dis ? safeSetAttribute(btn, "disabled", "true") : btn.removeAttribute?.("disabled"); };
 
     const syncToolbarActions = () => {
         const st = dialog._mwManageState || {}, cols = getCachedCollections();
         const server = String(sharedCollectionsMeta.mediaServer ?? "emby").trim().toLowerCase();
         const isLiveEmby = server === "emby" && Boolean(sharedCollectionsMeta.embyEnabled);
-        const pendingCount = Math.max(
-            typeof sharedCollectionsMeta.embyPendingCount === "number" ? sharedCollectionsMeta.embyPendingCount : 0,
-            cols.filter((c) => c.sync_state === "pending").length,
-        );
-        const serverNames = { emby: "Emby", plex: "Plex", jellyfin: "Jellyfin" };
+        const isSyncing = Boolean(st.syncing || sharedAutoSyncInFlight);
+        const conflictCount = cols.filter((c) => Boolean(c.pending_conflict) || c.sync_state === "conflict").length;
+        const effectivePendingCount = Math.max(typeof sharedCollectionsMeta.embyPendingCount === "number" ? sharedCollectionsMeta.embyPendingCount : 0, cols.filter((c) => c.sync_state === "pending").length);
         const inactiveTip = (server === "plex" || server === "jellyfin")
             ? "Direkter Live-Abgleich ist aktuell nur für Emby verfügbar (Plex/Jellyfin nutzen lokale NFO-Tags)."
             : "Emby-Anbindung in den Einstellungen unter ‚Speicher & Sync‘ aktivieren.";
 
-        if (importBtn) {
-            importBtn.textContent = `${serverNames[server] || "Server"}-Sammlungen abrufen…`;
-            setBtnDisabled(importBtn, !isLiveEmby);
-            importBtn.title = isLiveEmby ? "Bestehende Sammlungen aus Emby abrufen und optional hierher übernehmen." : inactiveTip;
+        if (statusChip) {
+            const [chipState, chipText] = !isLiveEmby ? ["inactive", "○ Lokal als NFO gespeichert"]
+                : isSyncing ? ["syncing", "↻ Abgleich mit Emby läuft…"]
+                : conflictCount > 0 ? ["conflict", `⚠ ${conflictCount} ${conflictCount === 1 ? "Rückfrage" : "Rückfragen"} beim Abgleich`]
+                : effectivePendingCount > 0 ? ["pending", `⏳ Wartet auf Emby (${effectivePendingCount} offen) — wird automatisch nachgereicht`]
+                : ((cols.length === 0 && !sharedCollectionsSessionSynced) || cols.some((c) => c.sync_state !== "synced")) ? ["ready", "○ Bereit zum Abgleich mit Emby"]
+                : ["synced", "✓ Mit Emby synchron"];
+            statusChip.textContent = chipText;
+            safeSetAttribute(statusChip, "data-status-state", chipState);
+            for (const sName of COLLECTION_STATUS_CHIP_STATES) setElementClass(statusChip, `mw-collections-emby-status-chip--${sName}`, sName === chipState);
         }
         if (syncBtn) {
-            let label = `An ${serverNames[server] || "Emby"} senden`, dis = !isLiveEmby, synced = false, tip = inactiveTip;
-            if (isLiveEmby) {
-                if (st.syncing) { label = "Sende an Emby…"; dis = true; tip = ""; }
-                else if (pendingCount > 0) { label = `An Emby senden (${pendingCount})`; dis = false; tip = "Offene lokale Änderungen, Cover oder Löschungen an Emby senden."; }
-                else if (cols.length === 0) { label = "An Emby senden"; dis = true; tip = "Noch keine lokalen Sammlungen zum Senden vorhanden."; }
-                else if (cols.some((c) => c.sync_state !== "synced")) { label = "An Emby senden"; dis = false; tip = "Lokale Sammlungen, Beschreibungen und Cover an Emby senden."; }
-                else { label = "✓ Vollständig synchronisiert"; dis = false; synced = true; tip = "Alle lokalen Sammlungen sind mit Emby aktuell — klicken für erneuten Abgleich."; }
-            }
-            setBtnDisabled(syncBtn, dis);
-            setElementClass(syncBtn, "is-synced", synced);
-            syncBtn.textContent = label;
-            syncBtn.title = tip;
+            setBtnDisabled(syncBtn, !isLiveEmby || isSyncing);
+            syncBtn.textContent = isSyncing ? "Gleiche ab…" : "Jetzt abgleichen";
+            syncBtn.title = isLiveEmby ? (isSyncing ? "Abgleich mit Emby läuft…" : "Sammlungen, Beschreibungen, Cover und Zuordnungen jetzt mit Emby abgleichen.") : inactiveTip;
         }
         if (directionHint) {
             directionHint.textContent = isLiveEmby
-                ? "Schickt lokale Sammlungen, Beschreibungen und Cover an Emby — bestehende Emby-Sammlungen werden nicht ungefragt überschrieben."
+                ? "Gleicht Sammlungen, Beschreibungen, Cover und Zuordnungen in beide Richtungen mit Emby ab — bei Widersprüchen erscheint eine Rückfrage."
                 : "Sammlungen werden lokal als NFO-Tags gepflegt; für den Live-Abgleich kann Emby unter ‚Speicher & Sync‘ verbunden werden.";
         }
     };
@@ -2583,173 +2528,86 @@ export async function openCollectionsManageDialog(options = {}) {
         st.activeRulesEditor?.destroy?.();
         st.activeRulesEditor = null;
         listEl.innerHTML = "";
+        const mk = (t, o, c) => createColEl(doc, t, o, c);
         const query = searchInput ? String(searchInput.value || "") : "";
-        const filtered = fuzzyFilterCollections(getCachedCollections(), query);
+        const filtered = fuzzyFilterCollections(getCachedCollections(), query).sort((a, b) => (b.pending_conflict ? 1 : 0) - (a.pending_conflict ? 1 : 0));
+        const isCompactConflicts = filtered.filter((c) => Boolean(c.pending_conflict)).length >= 5;
+        setElementClass(listEl, "has-compact-conflicts", isCompactConflicts);
         if (filtered.length === 0) {
-            listEl.appendChild(createColEl(doc, "div", {
-                cls: "mw-collections-empty",
-                text: query.trim()
-                    ? `Keine Sammlung passend zu „${query.trim()}“ gefunden.`
-                    : "Noch keine Sammlungen angelegt. Nutze „+ Neue Sammlung“, um dein erstes Profil zu erstellen.",
-            }));
+            listEl.appendChild(mk("div", { cls: "mw-collections-empty", text: query.trim() ? `Keine Sammlung passend zu „${query.trim()}“ gefunden.` : "Noch keine Sammlungen angelegt. Nutze „+ Neue Sammlung“, um dein erstes Profil zu erstellen." }));
             return;
         }
 
         for (const col of filtered) {
-            const editBtn = createColEl(doc, "button", {
-                type: "button",
-                cls: "btn btn-secondary btn-xs mw-collection-edit-btn",
-                text: "Bearbeiten",
-                attrs: { "data-action": "edit", "data-collection-id": col.id },
-            });
+            const editBtn = mk("button", { type: "button", cls: `${COL_BTN_XS}${COL_CLS}edit-btn`, text: "Bearbeiten", attrs: { "data-action": "edit", "data-collection-id": col.id } });
             editBtn.disabled = st.busyId === col.id;
-            editBtn.addEventListener("click", () => {
-                st.editingId = st.editingId === col.id ? null : col.id;
-                st.editDraft = null;
-                st.deletingId = null;
-                renderCards();
-            });
+            editBtn.addEventListener("click", () => { st.editingId = st.editingId === col.id ? null : col.id; st.editDraft = null; st.deletingId = null; renderCards(); });
 
-            const deleteBtn = createColEl(doc, "button", {
-                type: "button",
-                cls: "btn btn-secondary btn-xs mw-collection-delete-btn",
-                text: "Löschen",
-                attrs: { "data-action": "delete", "data-collection-id": col.id },
-            });
+            const deleteBtn = mk("button", { type: "button", cls: `${COL_BTN_XS}${COL_CLS}delete-btn`, text: "Löschen", attrs: { "data-action": "delete", "data-collection-id": col.id } });
             deleteBtn.disabled = st.busyId === col.id;
-            deleteBtn.addEventListener("click", () => {
-                st.deletingId = st.deletingId === col.id ? null : col.id;
-                st.editingId = null;
-                st.editDraft = null;
-                renderCards();
-            });
+            deleteBtn.addEventListener("click", () => { st.deletingId = st.deletingId === col.id ? null : col.id; st.editingId = null; st.editDraft = null; renderCards(); });
 
             const badgeInfo = getCollectionSyncBadgeInfo(col.sync_state);
-            const statusBadge = createColEl(doc, "span", {
-                cls: `mw-collection-status-badge mw-collection-status-badge--${badgeInfo.state}`,
-                text: badgeInfo.label,
-                attrs: col.connector_hint ? { "data-sync-state": badgeInfo.state, title: col.connector_hint } : { "data-sync-state": badgeInfo.state },
-            });
+            const statusBadge = mk("span", { cls: `${COL_CLS}status-badge ${COL_CLS}status-badge--${badgeInfo.state}`, text: badgeInfo.label, attrs: col.connector_hint ? { "data-sync-state": badgeInfo.state, title: col.connector_hint } : { "data-sync-state": badgeInfo.state } });
             if (col.connector_hint) statusBadge.title = col.connector_hint;
 
             const bodyChildren = [
-                createColEl(doc, "div", { cls: "mw-collection-card-header" }, [
-                    createColEl(doc, "h3", { cls: "mw-collection-card-name", text: col.name }),
-                    statusBadge,
-                ]),
-                createColEl(doc, "div", { cls: "mw-collection-card-meta", text: formatCollectionMediaSummary(col.items) }),
+                mk("div", { cls: `${COL_CLS}card-header` }, [mk("h3", { cls: `${COL_CLS}card-name`, text: col.name }), statusBadge]),
+                mk("div", { cls: `${COL_CLS}card-meta`, text: formatCollectionMediaSummary(col.items) }),
             ];
-            if (col.connector_hint) bodyChildren.push(createColEl(doc, "div", { cls: "mw-collection-connector-hint", text: col.connector_hint }));
-            if (col.description) {
-                bodyChildren.push(createColEl(doc, "p", { cls: "mw-collection-card-desc", text: col.description }));
-            }
-            bodyChildren.push(createColEl(doc, "div", { cls: "mw-collection-card-actions" }, [editBtn, deleteBtn]));
+            if (col.connector_hint) bodyChildren.push(mk("div", { cls: `${COL_CLS}connector-hint`, text: col.connector_hint }));
+            if (col.description) bodyChildren.push(mk("p", { cls: `${COL_CLS}card-desc`, text: col.description }));
+            bodyChildren.push(mk("div", { cls: `${COL_CLS}card-actions` }, [editBtn, deleteBtn]));
 
             const thumbEl = col.cover_artwork_id
-                ? createColEl(doc, "div", { cls: "mw-collection-card-thumb has-image" }, [createColEl(doc, "img", { cls: "mw-collection-card-thumb-img", attrs: { src: buildCollectionArtworkUrl(col.id, "cover", col.updated_at || col.cover_artwork_id), alt: `Cover für ${col.name}` } })])
-                : createColEl(doc, "div", { cls: "mw-collection-card-thumb", text: getCollectionInitials(col.name), attrs: { "aria-hidden": "true" } });
+                ? mk("div", { cls: `${COL_CLS}card-thumb has-image` }, [mk("img", { cls: `${COL_CLS}card-thumb-img`, attrs: { src: buildCollectionArtworkUrl(col.id, "cover", col.updated_at || col.cover_artwork_id), alt: `Cover für ${col.name}` } })])
+                : mk("div", { cls: `${COL_CLS}card-thumb`, text: getCollectionInitials(col.name), attrs: { "aria-hidden": "true" } });
 
-            const card = createColEl(doc, "article", { cls: "mw-collection-card", attrs: { "data-collection-id": col.id } }, [
-                createColEl(doc, "div", { cls: "mw-collection-card-main" }, [
-                    thumbEl,
-                    createColEl(doc, "div", { cls: "mw-collection-card-body" }, bodyChildren),
-                ]),
+            const card = mk("article", { cls: `${COL_CLS}card${col.pending_conflict ? ` ${COL_CLS}card--conflict` : ""}`, attrs: { "data-collection-id": col.id } }, [
+                mk("div", { cls: `${COL_CLS}card-main` }, [thumbEl, mk("div", { cls: `${COL_CLS}card-body` }, bodyChildren)]),
             ]);
+            if (col.pending_conflict) {
+                const conflictCard = buildCollectionConflictCard(doc, col, st, setStatus, renderCards, isCompactConflicts);
+                if (conflictCard) card.appendChild(conflictCard);
+            }
 
             if (st.editingId === col.id) {
-                const draft = st.editDraft && st.editDraft.id === col.id ? st.editDraft : null;
-                const eNameInput = createColEl(doc, "input", {
-                    id: `mw-col-edit-name-${col.id}`,
-                    type: "text",
-                    cls: "mw-collections-form-input mw-collection-edit-name",
-                    maxLength: COLLECTION_NAME_MAX,
-                    value: draft ? draft.name : col.name,
-                    attrs: { maxlength: COLLECTION_NAME_MAX },
-                });
-                const eNameErr = createColEl(doc, "div", { cls: "mw-collections-field-error hidden", attrs: { role: "alert" } });
-                const eDescInput = createColEl(doc, "textarea", {
-                    id: `mw-col-edit-desc-${col.id}`,
-                    cls: "mw-collections-form-textarea mw-collection-edit-desc",
-                    rows: 3,
-                    maxLength: COLLECTION_DESC_MAX,
-                    value: draft ? draft.description : (col.description || ""),
-                    attrs: { rows: 3, maxlength: COLLECTION_DESC_MAX },
-                });
-                const rulesDraft = draft && draft.rules ? draft.rules : null;
+                const draft = st.editDraft?.id === col.id ? st.editDraft : null;
+                const eNameInput = mk("input", { id: `mw-col-edit-name-${col.id}`, type: "text", cls: "mw-collections-form-input mw-collection-edit-name", maxLength: COLLECTION_NAME_MAX, value: draft ? draft.name : col.name, attrs: { maxlength: COLLECTION_NAME_MAX } });
+                const eNameErr = mk("div", { cls: "mw-collections-field-error hidden", attrs: { role: "alert" } });
+                const eDescInput = mk("textarea", { id: `mw-col-edit-desc-${col.id}`, cls: "mw-collections-form-textarea mw-collection-edit-desc", rows: 3, maxLength: COLLECTION_DESC_MAX, value: draft ? draft.description : (col.description || ""), attrs: { rows: 3, maxlength: COLLECTION_DESC_MAX } });
+                const rulesDraft = draft?.rules || null;
                 const editRulesEditor = createCollectionRulesEditor(doc, {
-                    idPrefix: `mw-col-edit-rules-${col.id}`,
-                    fetch: st.fetchFn,
-                    setTimeout: st.setTimeout,
-                    clearTimeout: st.clearTimeout,
-                    debounceMs: st.suggestDebounceMs,
-                    collectionId: col.id,
-                    itemsCount: Array.isArray(col.items) ? col.items.length : 0,
+                    idPrefix: `mw-col-edit-rules-${col.id}`, fetch: st.fetchFn, setTimeout: st.setTimeout, clearTimeout: st.clearTimeout, debounceMs: st.suggestDebounceMs,
+                    collectionId: col.id, itemsCount: Array.isArray(col.items) ? col.items.length : 0,
                     initialMatchTags: rulesDraft ? rulesDraft.match_tags : (col.match_tags || []),
                     initialMatchTerms: rulesDraft ? rulesDraft.match_terms : (col.match_terms || []),
                     initialMediaTypes: rulesDraft ? rulesDraft.media_types : (col.media_types || []),
                     initialExcludeGenres: rulesDraft ? rulesDraft.exclude_genres : (col.exclude_genres || []),
-                    markDirty: Boolean(rulesDraft && rulesDraft.dirty),
-                    getCurrentName: () => String(eNameInput.value ?? ""),
-                    getCurrentDescription: () => String(eDescInput.value ?? ""),
-                    onStateChange: () => saveDraft(),
+                    markDirty: Boolean(rulesDraft?.dirty), getCurrentName: () => String(eNameInput.value ?? ""), getCurrentDescription: () => String(eDescInput.value ?? ""), onStateChange: () => saveDraft(),
                 });
                 st.activeRulesEditor = editRulesEditor;
-                const saveDraft = () => {
-                    st.editDraft = {
-                        id: col.id,
-                        name: String(eNameInput.value ?? ""),
-                        description: String(eDescInput.value ?? ""),
-                        rules: editRulesEditor.getSnapshot(),
-                    };
-                };
-                const setEditErr = (msg) => {
-                    eNameErr.textContent = msg || "";
-                    setElementClass(eNameErr, "hidden", !msg);
-                    safeSetAttribute(eNameInput, "aria-invalid", msg ? "true" : "false");
-                };
+                const saveDraft = () => { st.editDraft = { id: col.id, name: String(eNameInput.value ?? ""), description: String(eDescInput.value ?? ""), rules: editRulesEditor.getSnapshot() }; };
+                const setEditErr = (msg) => { eNameErr.textContent = msg || ""; setElementClass(eNameErr, "hidden", !msg); safeSetAttribute(eNameInput, "aria-invalid", msg ? "true" : "false"); };
                 const validateEditName = () => {
                     const cleaned = cleanCollectionName(eNameInput.value);
                     if (!cleaned) { setEditErr("Bitte gib einen Sammlungsnamen ein."); return null; }
                     if (cleaned.length > COLLECTION_NAME_MAX) { setEditErr(`Der Name darf maximal ${COLLECTION_NAME_MAX} Zeichen lang sein.`); return null; }
-                    setEditErr("");
-                    return cleaned;
+                    setEditErr(""); return cleaned;
                 };
                 eNameInput.addEventListener("blur", validateEditName);
-                eNameInput.addEventListener("input", () => {
-                    setEditErr("");
-                    saveDraft();
-                    editRulesEditor.scheduleNameSuggestions(eNameInput.value);
-                });
-                eDescInput.addEventListener("input", () => {
-                    saveDraft();
-                    editRulesEditor.scheduleRuleSuggestions();
-                });
+                eNameInput.addEventListener("input", () => { setEditErr(""); saveDraft(); editRulesEditor.scheduleNameSuggestions(eNameInput.value); });
+                eDescInput.addEventListener("input", () => { saveDraft(); editRulesEditor.scheduleRuleSuggestions(); });
                 editRulesEditor.scheduleRuleSuggestions(eNameInput.value);
 
-                const eCancelBtn = createColEl(doc, "button", { type: "button", cls: "btn btn-secondary btn-xs", text: "Abbrechen" });
-                eCancelBtn.addEventListener("click", () => {
-                    editRulesEditor.destroy();
-                    st.activeRulesEditor = null;
-                    st.editingId = null;
-                    st.editDraft = null;
-                    renderCards();
-                });
-                const eSaveBtn = createColEl(doc, "button", { type: "submit", cls: "btn btn-primary btn-xs mw-collection-edit-save-btn", text: "Speichern" });
-
-                const artworkDetails = buildCollectionArtworkPanel(doc, col, badgeInfo.state, st, setStatus, renderCards);
-
-                const editForm = createColEl(doc, "form", {
-                    cls: "mw-collection-inline-panel mw-collection-edit-form",
-                    attrs: { novalidate: "", "data-edit-form-id": col.id },
-                }, [
-                    createColEl(doc, "label", { cls: "mw-collections-form-label", text: "Name", attrs: { for: eNameInput.id } }),
-                    eNameInput,
-                    eNameErr,
-                    createColEl(doc, "label", { cls: "mw-collections-form-label", text: "Beschreibung", attrs: { for: eDescInput.id } }),
-                    eDescInput,
-                    editRulesEditor.element,
-                    artworkDetails,
-                    createColEl(doc, "div", { cls: "mw-collection-inline-actions" }, [eCancelBtn, eSaveBtn]),
+                const eCancelBtn = mk("button", { type: "button", cls: "btn btn-secondary btn-xs", text: "Abbrechen" });
+                eCancelBtn.addEventListener("click", () => { editRulesEditor.destroy(); st.activeRulesEditor = null; st.editingId = null; st.editDraft = null; renderCards(); });
+                const eSaveBtn = mk("button", { type: "submit", cls: "btn btn-primary btn-xs mw-collection-edit-save-btn", text: "Speichern" });
+                const editForm = mk("form", { cls: `${COL_CLS}inline-panel ${COL_CLS}edit-form`, attrs: { novalidate: "", "data-edit-form-id": col.id } }, [
+                    mk("label", { cls: "mw-collections-form-label", text: "Name", attrs: { for: eNameInput.id } }), eNameInput, eNameErr,
+                    mk("label", { cls: "mw-collections-form-label", text: "Beschreibung", attrs: { for: eDescInput.id } }), eDescInput,
+                    editRulesEditor.element, buildCollectionArtworkPanel(doc, col, badgeInfo.state, st, setStatus, renderCards),
+                    mk("div", { cls: `${COL_CLS}inline-actions` }, [eCancelBtn, eSaveBtn]),
                 ]);
                 editForm.addEventListener("submit", async (e) => {
                     e?.preventDefault?.();
@@ -2804,34 +2662,20 @@ export async function openCollectionsManageDialog(options = {}) {
 
             if (st.deletingId === col.id) {
                 const items = Array.isArray(col.items) ? col.items : [];
-                const confirmChildren = [
-                    createColEl(doc, "p", {
-                        cls: "mw-collection-delete-prompt",
-                        text: items.length > 0
-                            ? `Sammlung „${col.name}“ wirklich löschen? Betroffene NFO-Dateien (${items.length}):`
-                            : `Sammlung „${col.name}“ wirklich löschen? Es sind derzeit keine NFO-Dateien verknüpft.`,
-                    }),
-                ];
+                const confirmChildren = [mk("p", { cls: `${COL_CLS}delete-prompt`, text: items.length > 0 ? `Sammlung „${col.name}“ wirklich löschen? Betroffene NFO-Dateien (${items.length}):` : `Sammlung „${col.name}“ wirklich löschen? Es sind derzeit keine NFO-Dateien verknüpft.` })];
                 if (items.length > 0) {
-                    confirmChildren.push(createColEl(
-                        doc,
-                        "ul",
-                        { cls: "mw-collection-delete-nfo-list" },
-                        items.map((item) => {
-                            const base = getPathBasename(item.nfo_path);
-                            const li = createColEl(doc, "li", { text: item.title ? `${item.title} (${base})` : base });
-                            if (item.nfo_path) li.title = String(item.nfo_path);
-                            return li;
-                        })
-                    ));
+                    confirmChildren.push(mk("ul", { cls: `${COL_CLS}delete-nfo-list` }, items.map((item) => {
+                        const base = getPathBasename(item.nfo_path), li = mk("li", { text: item.title ? `${item.title} (${base})` : base });
+                        if (item.nfo_path) li.title = String(item.nfo_path);
+                        return li;
+                    })));
                 }
-                const deleteEmbyCb = createColEl(doc, "input", { id: `mw-col-delete-emby-${col.id}`, type: "checkbox", cls: "mw-collection-delete-emby-checkbox" });
+                const deleteEmbyCb = mk("input", { id: `mw-col-delete-emby-${col.id}`, type: "checkbox", cls: `${COL_CLS}delete-emby-checkbox` });
                 deleteEmbyCb.checked = false;
-                confirmChildren.push(createColEl(doc, "label", { cls: "mw-collection-delete-emby-label", attrs: { for: deleteEmbyCb.id } }, [deleteEmbyCb, createColEl(doc, "span", { text: "Sammlung auch in Emby löschen (Medien bleiben erhalten)" })]));
-
-                const delCancel = createColEl(doc, "button", { type: "button", cls: "btn btn-secondary btn-xs mw-collection-delete-cancel-btn", text: "Abbrechen" });
+                confirmChildren.push(mk("label", { cls: `${COL_CLS}delete-emby-label`, attrs: { for: deleteEmbyCb.id } }, [deleteEmbyCb, mk("span", { text: "Sammlung auch in Emby löschen (Medien bleiben erhalten)" })]));
+                const delCancel = mk("button", { type: "button", cls: `${COL_BTN_XS}${COL_CLS}delete-cancel-btn`, text: "Abbrechen" });
                 delCancel.addEventListener("click", () => { st.deletingId = null; renderCards(); });
-                const delConfirm = createColEl(doc, "button", { type: "button", cls: "btn btn-warning btn-xs mw-collection-delete-confirm-btn", text: "Endgültig löschen" });
+                const delConfirm = mk("button", { type: "button", cls: `btn btn-warning btn-xs ${COL_CLS}delete-confirm-btn`, text: "Endgültig löschen" });
                 delConfirm.addEventListener("click", async () => {
                     const activeFetch = st.fetchFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
                     if (!activeFetch) { setStatus("Netzwerkzugriff ist nicht verfügbar.", "error"); return; }
@@ -2870,67 +2714,54 @@ export async function openCollectionsManageDialog(options = {}) {
                         delConfirm.disabled = false;
                     }
                 });
-                confirmChildren.push(createColEl(doc, "div", { cls: "mw-collection-inline-actions" }, [delCancel, delConfirm]));
-                card.appendChild(createColEl(doc, "div", {
-                    cls: "mw-collection-inline-panel mw-collection-delete-confirm",
-                    attrs: { role: "alert", "data-delete-confirm-id": col.id },
-                }, confirmChildren));
+                confirmChildren.push(mk("div", { cls: `${COL_CLS}inline-actions` }, [delCancel, delConfirm]));
+                card.appendChild(mk("div", { cls: `${COL_CLS}inline-panel ${COL_CLS}delete-confirm`, attrs: { role: "alert", "data-delete-confirm-id": col.id } }, confirmChildren));
             }
             listEl.appendChild(card);
         }
     };
 
-    activeManageDialogRefresh = () => { if (dialog.open) renderCards(); };
+    activeManageDialogEl = dialog;
+    activeManageDialogRefresh = () => {
+        if (!dialog.open) return;
+        if (hasOpenManageEditDraft()) { syncToolbarActions(); return; }
+        const ae = doc.activeElement, inList = Boolean(ae && listEl && ae.closest?.("#collections-manage-list"));
+        const fCol = inList ? (ae.getAttribute?.("data-collection-id") || "") : "";
+        const fAct = inList ? (ae.getAttribute?.("data-action") || ae.getAttribute?.("data-conflict-action") || "") : "";
+        renderCards();
+        if (fCol && fAct && listEl) {
+            (listEl.querySelector?.(`[data-collection-id="${fCol}"] [data-action="${fAct}"]`) || listEl.querySelector?.(`[data-collection-id="${fCol}"] [data-conflict-action="${fAct}"]`))?.focus?.();
+        }
+    };
 
     if (!dialog._mwManageListenersBound) {
         dialog._mwManageListenersBound = true;
-        const handleClose = () => {
-            dialog._mwManageState?.activeRulesEditor?.destroy?.();
-            if (dialog._mwManageState) dialog._mwManageState.activeRulesEditor = null;
-            closeNativeDialogSafe(dialog);
-        };
+        const cleanupRules = () => { dialog._mwManageState?.activeRulesEditor?.destroy?.(); if (dialog._mwManageState) dialog._mwManageState.activeRulesEditor = null; dialog.returnValue = ""; };
+        const handleClose = () => { cleanupRules(); closeNativeDialogSafe(dialog); };
         bindDialogInlineEscapeGuard(dialog, () => Boolean(dialog._mwManageState?.activeRulesEditor?.closeOpenInline?.()));
-        dialog.addEventListener?.("close", () => {
-            dialog._mwManageState?.activeRulesEditor?.destroy?.();
-            if (dialog._mwManageState) dialog._mwManageState.activeRulesEditor = null;
-        });
+        dialog.addEventListener?.("close", cleanupRules);
         closeBtn?.addEventListener?.("click", handleClose);
         doneBtn?.addEventListener?.("click", handleClose);
         searchInput?.addEventListener?.("input", () => dialog._mwManageRender?.());
         syncBtn?.addEventListener?.("click", async () => {
             const st = dialog._mwManageState || {};
-            if (st.syncing || syncBtn.disabled) return;
+            if (st.syncing || sharedAutoSyncInFlight || syncBtn.disabled) return;
             const activeFetch = st.fetchFn || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
-            st.syncing = true;
-            dialog._mwManageSyncToolbar?.();
-            dialog._mwManageSetStatus?.("Abgleich mit Emby läuft…");
+            const readNow = typeof st.nowFn === "function" ? st.nowFn : Date.now;
+            st.syncing = true; dialog._mwManageSyncToolbar?.(); dialog._mwManageSetStatus?.("Abgleich mit Emby läuft…");
             const out = await fetchCollectionJson(activeFetch, "/api/collections/emby/sync", { method: "POST" });
-            st.syncing = false;
-            if (!out.ok) {
-                dialog._mwManageSyncToolbar?.();
-                dialog._mwManageSetStatus?.(out.error, "error");
-                return;
+            st.syncing = false; sharedAutoSyncLastAt = Number(readNow());
+            if (!out.ok) { dialog._mwManageSyncToolbar?.(); dialog._mwManageSetStatus?.(out.error, "error"); return; }
+            const topErr = Array.isArray(out.data?.failed) && out.data.failed.some((f) => f && f.profile_id === null);
+            if (!out.data?.busy && !out.data?.skipped && !topErr) sharedCollectionsSessionSynced = true;
+            await ensureCollectionsLoaded(activeFetch, { force: true, skipAutoSync: true, now: readNow });
+            if (out.data?.busy || out.data?.skipped) dialog._mwManageSetStatus?.("Abgleich läuft bereits im Hintergrund.", "warning");
+            else {
+                const [s, p, c, imp] = [Number(out.data.synced || 0), Number(out.data.pending || 0), Number(out.data.conflict || 0), Number(out.data.imported || 0)];
+                const parts = [`${s} synchronisiert`, ...(imp > 0 ? [`${imp} aus Emby übernommen`] : []), `${p} ausstehend`, `${c} ${c === 1 ? "Konflikt" : "Konflikte"}`];
+                dialog._mwManageSetStatus?.(`Abgleich abgeschlossen: ${parts.join(" · ")}`, c > 0 || p > 0 ? "warning" : "success");
             }
-            const [s, p, c] = [Number(out.data.synced || 0), Number(out.data.pending || 0), Number(out.data.conflict || 0)];
-            await ensureCollectionsLoaded(activeFetch, { force: true });
-            dialog._mwManageSetStatus?.(`Abgleich abgeschlossen: ${s} synchronisiert · ${p} ausstehend · ${c} Konflikte`, c > 0 || p > 0 ? "warning" : "success");
             dialog._mwManageRender?.();
-        });
-        importBtn?.addEventListener?.("click", () => {
-            if (importBtn.disabled) return;
-            const st = dialog._mwManageState || {};
-            openCollectionsImportDialog({
-                document: doc,
-                fetch: st.fetchFn,
-                onImported: (r) => {
-                    const errs = Array.isArray(r?.errors) ? r.errors.length : 0;
-                    dialog._mwManageSetStatus?.(
-                        `Import abgeschlossen: ${Number(r?.imported || 0)} importiert · ${Number(r?.linked || 0)} verknüpft · ${Number(r?.skipped || 0)} übersprungen${errs > 0 ? ` · ${errs} Fehler` : ""}.`,
-                        errs > 0 ? "warning" : "success"
-                    );
-                    dialog._mwManageRender?.();
-                },
-            });
         });
         newBtn?.addEventListener?.("click", () => {
             const st = dialog._mwManageState || {};
@@ -2952,12 +2783,16 @@ export async function openCollectionsManageDialog(options = {}) {
     dialog._mwManageSetStatus = setStatus;
     if (searchInput) searchInput.value = "";
     setStatus("");
+    dialog.returnValue = "";
     syncToolbarActions();
     showNativeDialogSafe(dialog);
 
-    const loadResult = await ensureCollectionsLoaded(fetchFn, { force: true });
+    const loadResult = await ensureCollectionsLoaded(fetchFn, { force: true, skipAutoSync: true, now: nowFn });
     if (!loadResult.ok && loadResult.error) setStatus(loadResult.error, "error");
     renderCards();
+    if (loadResult.ok) {
+        triggerBackgroundEmbySync(fetchFn, { reason: "manage", nowFn });
+    }
     return dialog;
 }
 

@@ -5851,7 +5851,7 @@ dialog.mw-collections-dialog summary:focus-visible,
 }
 
 /* ==========================================================================
-   ROADMAP #113 E2: Emby-Einstellungen, Sync-Badges, Artwork-Panel & Import
+   ROADMAP #113 E2: Emby-Einstellungen, Sync-Badges & Artwork-Panel
    ========================================================================== */
 :root {
     --collection-badge-synced-bg: #064e3b; --collection-badge-synced-fg: #d1fae5; --collection-badge-synced-border: #10b981;
@@ -5876,18 +5876,17 @@ body.theme-superfood-light {
 .mw-emby-test-result { padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-light); border-left: 3px solid var(--artwork-focus-ring, var(--primary)); background: var(--bg-card); color: var(--text-main); font-size: 0.82rem; display: flex; flex-direction: column; gap: 8px; }
 .mw-emby-test-result.is-success { border-left-color: var(--collection-status-ok-border); }
 .mw-emby-test-result.is-error { border-left-color: var(--collection-status-err-border); color: var(--collection-error-fg); }
-.mw-emby-locations-title, .mw-collection-import-unmatched-title, .mw-collection-artwork-slot-label { font-size: 0.78rem; font-weight: 600; color: var(--text-main); }
+.mw-emby-locations-title, .mw-collection-artwork-slot-label { font-size: 0.78rem; font-weight: 600; color: var(--text-main); }
 .mw-emby-locations-list { list-style: none; margin: 0; padding: 0; }
 .mw-emby-location-item { padding: 6px 8px; border-radius: var(--radius-sm); background: var(--collection-surface-bg); color: var(--text-main); }
-.mw-emby-paths-panel, .mw-collection-import-conflict-options { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); display: flex; flex-direction: column; gap: 6px; }
+.mw-emby-paths-panel { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); display: flex; flex-direction: column; gap: 6px; }
 .mw-emby-paths-grid, .mw-collection-artwork-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
 .mw-collection-card-thumb.has-image { padding: 0; overflow: hidden; background: var(--bg-card); }
 .mw-collection-card-thumb-img, .mw-collection-artwork-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .mw-collection-status-badge--local { background: var(--collection-badge-bg); color: var(--collection-badge-fg); border-color: var(--border-light); }
-.mw-collection-status-badge--synced, .mw-collection-import-badge--linked { background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border-color: var(--collection-badge-synced-border); }
+.mw-collection-status-badge--synced { background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border-color: var(--collection-badge-synced-border); }
 .mw-collection-status-badge--pending, .mw-collection-artwork-status.is-pending { background: var(--collection-badge-pending-bg); color: var(--collection-badge-pending-fg); border-color: var(--collection-badge-pending-border); }
-.mw-collection-status-badge--conflict, .mw-collection-import-badge--conflict { background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); border-color: var(--collection-badge-conflict-border); }
-.mw-collection-import-badge--new { background: var(--collection-badge-info-bg); color: var(--collection-badge-info-fg); border-color: var(--collection-badge-info-border); }
+.mw-collection-status-badge--conflict { background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); border-color: var(--collection-badge-conflict-border); }
 .mw-collection-connector-hint { font-size: 0.78rem; line-height: 1.35; color: var(--text-muted); word-break: break-word; }
 .mw-collection-artwork-panel { border: 1px solid var(--border-glass); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--collection-surface-bg); }
 .mw-collection-artwork-summary { cursor: pointer; font-size: 0.84rem; font-weight: 600; color: var(--text-main); user-select: none; }
@@ -5896,10 +5895,8 @@ body.theme-superfood-light {
 .mw-collection-artwork-preview--cover { width: 84px; aspect-ratio: 2 / 3; }
 .mw-collection-artwork-preview--backdrop { width: 160px; aspect-ratio: 16 / 9; }
 .mw-collection-artwork-placeholder { font-size: 0.78rem; font-weight: 600; color: var(--text-muted); }
-.mw-collection-artwork-status.is-pending, .mw-collection-import-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.73rem; font-weight: 600; border: 1px solid var(--border-light); white-space: nowrap; align-self: flex-start; }
-.mw-collection-delete-emby-label, .mw-collection-import-choice, .mw-collection-import-title-label { display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text-main); cursor: pointer; }
-dialog.mw-collections-import-dialog { width: min(760px, 94vw); }
-.mw-collection-import-unmatched { padding: 6px 8px; border-radius: var(--radius-sm); border-left: 3px solid var(--collection-badge-pending-border); background: var(--bg-card); }
+.mw-collection-artwork-status.is-pending { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 0.73rem; font-weight: 600; border: 1px solid var(--border-light); white-space: nowrap; align-self: flex-start; }
+.mw-collection-delete-emby-label { display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text-main); cursor: pointer; }
 
 /* ==========================================================================
    ROADMAP #114 E2: Schnell-Chips, 4-Stufen-Schlagwort-Fenster & Regel-Editor
@@ -5978,13 +5975,9 @@ dialog.mw-collections-keywords-dialog { width: min(740px, 94vw); }
 @media (forced-colors: active) { .mw-collection-impulse-chip, .mw-keywords-examples-btn, .mw-keywords-examples, .mw-rules-examples { border: 1px solid ButtonText; forced-color-adjust: auto; } }
 
 /* ==========================================================================
-   ROADMAP #116 E2: Richtungs-UX, Import-Warnung, Emby-Hilfe & Docker-Infos
+   ROADMAP #116 E2: Richtungs-UX, Emby-Hilfe & Docker-Infos
    ========================================================================== */
 .mw-collections-direction-hint { margin: 0; padding: 6px 18px 2px; font-size: 0.79rem; line-height: 1.4; color: var(--text-muted); }
-.mw-collections-import-hint { padding: 8px 18px 0; }
-.mw-collections-import-ghost-btn { background: var(--collection-btn-secondary-bg); color: var(--text-main); border-color: var(--border-light); }
-.mw-collections-sync-btn.is-synced { background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border-color: var(--collection-badge-synced-border); }
-.mw-collection-import-rebind-warning { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--collection-badge-conflict-border); background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); font-size: 0.8rem; line-height: 1.4; }
 .mw-emby-tls-option.hidden { display: none; }
 .mw-emby-help-details { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-glass); background: var(--bg-card); color: var(--text-main); font-size: 0.8rem; }
 .mw-emby-help-summary { cursor: pointer; font-weight: 600; color: var(--text-main); user-select: none; }
@@ -5998,5 +5991,31 @@ body.runtime-docker .docker-only-info.mw-docker-info-note { display: flex !impor
 .mw-docker-info-text { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); }
 .mw-docker-info-icon { flex-shrink: 0; color: var(--text-muted); }
 .mw-folder-picker-hint { margin: 0 0 10px; font-size: 0.78rem; line-height: 1.35; color: var(--text-muted); }
-.mw-emby-help-summary:focus-visible, .mw-collections-import-ghost-btn:focus-visible, .mw-collections-sync-btn:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
-@media (forced-colors: active) { .mw-collection-import-rebind-warning, .mw-emby-help-details, .mw-emby-mapping-unmatched, .mw-docker-info-note, .mw-collections-sync-btn.is-synced { border: 1px solid ButtonText; forced-color-adjust: auto; } }
+.mw-emby-help-summary:focus-visible, .mw-collections-sync-btn:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
+@media (forced-colors: active) { .mw-emby-help-details, .mw-emby-mapping-unmatched, .mw-docker-info-note { border: 1px solid ButtonText; forced-color-adjust: auto; } }
+
+/* ==========================================================================
+   ROADMAP #118 E2: Ein-Fenster-Verwaltung, Statuschip & Inline-Konfliktkarten
+   ========================================================================== */
+.mw-collections-emby-status-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; line-height: 1.3; border: 1px solid var(--border-light); background: var(--collection-badge-bg); color: var(--collection-badge-fg); }
+.mw-collections-emby-status-chip--syncing { background: var(--collection-badge-info-bg); color: var(--collection-badge-info-fg); border-color: var(--collection-badge-info-border); }
+.mw-collections-emby-status-chip--conflict { background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); border-color: var(--collection-badge-conflict-border); }
+.mw-collections-emby-status-chip--pending { background: var(--collection-badge-pending-bg); color: var(--collection-badge-pending-fg); border-color: var(--collection-badge-pending-border); }
+.mw-collections-emby-status-chip--ready, .mw-collections-emby-status-chip--inactive { background: var(--collection-badge-bg); color: var(--collection-badge-fg); border-color: var(--border-light); }
+.mw-collections-emby-status-chip--synced { background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border-color: var(--collection-badge-synced-border); }
+.mw-collection-card--conflict { border-color: var(--collection-badge-conflict-border); }
+.mw-collection-conflict-card { margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--collection-badge-pending-border); border-left: 3px solid var(--collection-badge-conflict-border); background: var(--collection-surface-bg); color: var(--text-main); display: flex; flex-direction: column; gap: 6px; }
+.mw-collection-conflict-card.is-compact { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 7px 10px; }
+.mw-collection-conflict-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mw-collection-conflict-card.is-compact .mw-collection-conflict-body { flex: 1 1 240px; gap: 2px; }
+.mw-collection-conflict-title { font-size: 0.82rem; font-weight: 600; color: var(--text-main); }
+.mw-collection-conflict-desc { margin: 0; font-size: 0.8rem; line-height: 1.4; color: var(--text-main); }
+.mw-collection-conflict-warning { padding: 6px 8px; border-radius: var(--radius-sm); border: 1px solid var(--collection-badge-conflict-border); background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); font-size: 0.78rem; line-height: 1.4; }
+.mw-collection-conflict-note { margin: 0; font-size: 0.76rem; line-height: 1.35; color: var(--text-main); }
+.mw-collection-conflict-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mw-collection-conflict-card.is-compact .mw-collection-conflict-actions { flex-shrink: 0; }
+.mw-collection-conflict-btn { background: var(--collection-btn-secondary-bg); color: var(--text-main); border-color: var(--border-light); }
+.mw-collection-conflict-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-main); border-color: var(--artwork-focus-ring, var(--primary)); }
+.mw-collection-conflict-btn:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
+.mw-emby-auto-sync-option { margin-top: 2px; }
+@media (forced-colors: active) { .mw-collections-emby-status-chip, .mw-collection-conflict-card, .mw-collection-conflict-warning, .mw-collection-conflict-btn { border: 1px solid ButtonText; forced-color-adjust: auto; } }

@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=152';
-import { cleanSeriesName } from './js/utils.js?v=152';
-import { formatBytes } from './js/format.js?v=152';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=152';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=152';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=152';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=152';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=152';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=152';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=152';
+import { applyTheme } from './js/theme.js?v=153';
+import { cleanSeriesName } from './js/utils.js?v=153';
+import { formatBytes } from './js/format.js?v=153';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=153';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=153';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=153';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=153';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=153';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=153';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=153';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=152';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=152';
+} from './js/nfo_editor.js?v=153';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=153';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -8037,6 +8037,7 @@ async function loadSettings() {
             setCheckbox("settings-emby-enabled", !!currentSettings.emby_enabled);
             setInputVal("settings-emby-url", currentSettings.emby_url || "");
             setCheckbox("settings-emby-allow-self-signed", !!currentSettings.emby_allow_self_signed);
+            setCheckbox("settings-emby-auto-sync", currentSettings.emby_auto_sync !== false);
             setInputVal("settings-emby-local-prefix", currentSettings.emby_local_path_prefix || "");
             setInputVal("settings-emby-remote-prefix", currentSettings.emby_remote_path_prefix || "");
             const embyKeyEl = document.getElementById("settings-emby-api-key");
@@ -9360,7 +9361,7 @@ function updateEmbySettingsVisibility() {
         if (dis) el.setAttribute?.("disabled", "true");
         else el.removeAttribute?.("disabled");
     };
-    const controls = new Set(["settings-emby-url", "settings-emby-api-key", "settings-emby-api-key-delete", "settings-emby-api-key-confirm-yes", "settings-emby-api-key-confirm-no", "settings-emby-allow-self-signed", "settings-emby-local-prefix", "settings-emby-remote-prefix", "btn-settings-emby-test", "btn-settings-emby-paths-toggle"].map($id).filter(Boolean));
+    const controls = new Set(["settings-emby-url", "settings-emby-api-key", "settings-emby-api-key-delete", "settings-emby-api-key-confirm-yes", "settings-emby-api-key-confirm-no", "settings-emby-allow-self-signed", "settings-emby-auto-sync", "settings-emby-local-prefix", "settings-emby-remote-prefix", "btn-settings-emby-test", "btn-settings-emby-paths-toggle"].map($id).filter(Boolean));
     for (const sel of ["input", "button", "select", "textarea"]) for (const el of fields?.querySelectorAll?.(sel) || []) controls.add(el);
     for (const el of controls) {
         if (el === delBtn) setDis(el, !(on && hasActiveKey));
@@ -9534,6 +9535,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const checkDepUpdatesEl = document.getElementById("settings-check-dependency-updates");
             const embyUrlVal = (document.getElementById("settings-emby-url")?.value || "").trim();
             const embyTlsEl = document.getElementById("settings-emby-allow-self-signed");
+            const embyAutoSyncEl = document.getElementById("settings-emby-auto-sync");
             const embyAllowSelfSigned = isHttpsEmbyUrl(embyUrlVal) ? Boolean(embyTlsEl?.checked) : false;
             if (!isHttpsEmbyUrl(embyUrlVal) && embyTlsEl) {
                 embyTlsEl.checked = false;
@@ -9568,6 +9570,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 emby_enabled: document.getElementById("settings-emby-enabled")?.checked || false,
                 emby_url: embyUrlVal,
                 emby_allow_self_signed: embyAllowSelfSigned,
+                emby_auto_sync: embyAutoSyncEl ? Boolean(embyAutoSyncEl.checked) : (currentSettings?.emby_auto_sync !== false),
                 emby_local_path_prefix: (document.getElementById("settings-emby-local-prefix")?.value || "").trim(),
                 emby_remote_path_prefix: (document.getElementById("settings-emby-remote-prefix")?.value || "").trim(),
 

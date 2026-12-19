@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=152">
+    <link rel="stylesheet" href="style.css?v=153">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1371,6 +1371,7 @@
       </ol>
     </details>
     <label class="checkbox-container inline-style-34 mw-emby-tls-option hidden" for="settings-emby-allow-self-signed"><input type="checkbox" id="settings-emby-allow-self-signed"><span class="checkmark"></span> Selbstsigniertes Zertifikat im Heimnetz akzeptieren (nur bei eigenem <code>https://</code>-Zertifikat nötig)</label>
+    <label class="checkbox-container inline-style-34 mw-emby-auto-sync-option" for="settings-emby-auto-sync"><input type="checkbox" id="settings-emby-auto-sync" checked><span class="checkmark"></span> Sammlungen im Hintergrund automatisch mit Emby synchron halten</label>
     <div class="mw-emby-actions"><button type="button" id="btn-settings-emby-test" class="btn btn-secondary btn-sm">Verbindung testen</button><button type="button" id="btn-settings-emby-paths-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="settings-emby-paths-panel">Pfad-Zuordnung (optional)</button></div>
     <div id="settings-emby-test-result" class="mw-emby-test-result hidden" role="status" aria-live="polite"></div>
     <div id="settings-emby-paths-panel" class="mw-emby-paths-panel hidden">
@@ -2284,30 +2285,16 @@ group_add:
     <div class="mw-collections-manage-toolbar">
         <input type="search" id="collections-manage-search" class="mw-collections-form-input mw-collections-manage-search" placeholder="Sammlungen filtern…" aria-label="Sammlungen filtern" autocomplete="off">
         <div class="mw-collections-manage-toolbar-actions">
-            <button type="button" id="btn-collections-emby-import" class="btn btn-secondary btn-sm mw-collections-import-ghost-btn">Emby-Sammlungen abrufen…</button>
-            <button type="button" id="btn-collections-emby-sync" class="btn btn-secondary btn-sm mw-collections-sync-btn">An Emby senden</button>
+            <span id="collections-emby-status-chip" class="mw-collections-emby-status-chip mw-collections-emby-status-chip--ready" role="status" aria-live="polite">○ Bereit zum Abgleich mit Emby</span>
+            <button type="button" id="btn-collections-emby-sync" class="btn btn-secondary btn-sm mw-collections-sync-btn">Jetzt abgleichen</button>
             <button type="button" id="btn-collections-manage-new" class="btn btn-primary btn-sm">+ Neue Sammlung</button>
         </div>
     </div>
-    <p id="collections-manage-direction-hint" class="mw-collections-direction-hint">Schickt lokale Sammlungen, Beschreibungen und Cover an Emby — bestehende Emby-Sammlungen werden nicht ungefragt überschrieben.</p>
+    <p id="collections-manage-direction-hint" class="mw-collections-direction-hint">Gleicht Sammlungen, Beschreibungen, Cover und Zuordnungen in beide Richtungen mit Emby ab — bei Widersprüchen erscheint eine Rückfrage.</p>
     <div id="collections-manage-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
     <div id="collections-manage-list" class="mw-collections-manage-list"></div>
     <div class="mw-collections-dialog-footer">
         <button type="button" id="btn-collections-manage-done" class="btn btn-secondary">Schließen</button>
-    </div>
-</dialog>
-
-<dialog id="collections-import-dialog" class="mw-collections-dialog mw-collections-import-dialog" aria-labelledby="collections-import-title">
-    <div class="mw-collections-dialog-header">
-        <h2 id="collections-import-title" class="mw-collections-dialog-title">Sammlungen aus Emby importieren</h2>
-        <button type="button" id="btn-collections-import-close" class="btn btn-secondary btn-sm mw-collections-close-btn" aria-label="Import-Dialog schließen">&times;</button>
-    </div>
-    <p id="collections-import-hint" class="mw-collections-direction-hint mw-collections-import-hint">Ausgewählte Emby-Sammlungen werden einmalig hierher übernommen und lassen sich danach lokal weiterpflegen.</p>
-    <div id="collections-import-status" class="mw-collections-status hidden" role="status" aria-live="polite"></div>
-    <div id="collections-import-list" class="mw-collections-manage-list mw-collections-import-list"></div>
-    <div class="mw-collections-dialog-footer">
-        <button type="button" id="btn-collections-import-cancel" class="btn btn-secondary">Abbrechen</button>
-        <button type="button" id="btn-collections-import-confirm" class="btn btn-primary" disabled>Auswahl übernehmen</button>
     </div>
 </dialog>
 
@@ -2324,7 +2311,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=152"></script>
+    <script type="module" src="app.js?v=153"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">

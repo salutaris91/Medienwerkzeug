@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { openCollectionsNewDialog, openCollectionsManageDialog, openCollectionsImportDialog, resetCollectionsCache } from '../../gui/static/js/nfo_editor.js';
+import { openCollectionsNewDialog, openCollectionsManageDialog, resetCollectionsCache } from '../../gui/static/js/nfo_editor.js';
 import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from '../../gui/static/js/masked_input.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -127,12 +127,12 @@ test('E2-AK1: Emby settings block, toggle, masked key, password hint, test & 1-c
   } finally { globalThis.document = prevDoc; }
 });
 
-test('E2-AK2..AK7: 4 badges, sync, artwork panel, delete_emby, import dialog & hint', async () => {
+test('E2-AK2..AK7: 4 badges, sync, artwork panel, delete_emby & hint (import dialog removed in #118)', async () => {
   resetCollectionsCache();
   const html = readRepo('gui/static/index.html');
   assert.doesNotMatch(html, /erst mit der Emby-Anbindung \(ROADMAP #113\)/);
-  const impTag = html.match(/<dialog id="collections-import-dialog"[^>]*>/)?.[0] || '';
-  assert.ok(impTag && !/role="dialog"|aria-modal/.test(impTag));
+  assert.equal(html.includes('id="collections-import-dialog"'), false);
+  assert.equal(html.includes('id="btn-collections-emby-import"'), false);
 
   const doc = mockDom(), nd = openCollectionsNewDialog({ document: doc });
   assert.match(doc.getElementById('collections-new-description-hint').textContent, /Emby-Anbindung.*Abgleich/);
@@ -143,17 +143,11 @@ test('E2-AK2..AK7: 4 badges, sync, artwork panel, delete_emby, import dialog & h
     { id: 'c2', name: 'Bond', sync_state: 'pending', connector_hint: '1 offen', cover_artwork_id: 'c2_cover', updated_at: '2026-12-10T10:00:00Z', items: [] },
     { id: 'c3', name: 'Xmas', sync_state: 'synced', connector_hint: 'Emby 4.8', items: [] },
     { id: 'c4', name: 'Bad', sync_state: 'conflict', connector_hint: 'Konflikt', items: [] },
-  ], dels = [], arts = [], applyPosts = [];
+  ], dels = [], arts = [];
   const mockFetch = async (u, o = {}) => {
     const url = String(u), m = (o.method || 'GET').toUpperCase();
     if (url === '/api/collections') return ok({ collections: store });
     if (url === '/api/collections/emby/sync') { store[1].sync_state = 'synced'; return ok({ status: 'success', synced: 2, pending: 1, conflict: 1, failed: [] }); }
-    if (url === '/api/collections/emby/import/preview') return ok({ status: 'success', collections: [
-      { emby_id: 'e1', name: 'Tobi', status: 'new', child_count: 3, matched_items: [{ nfo_path: '/nas/a.nfo' }], unmatched_items: [{ name: 'Fehlt' }], has_primary_image: true },
-      { emby_id: 'e2', name: 'Xmas', status: 'linked', local_profile_id: 'p2', local_profile_name: 'Xmas', child_count: 2, matched_items: [], unmatched_items: [], has_primary_image: true },
-      { emby_id: 'e3', name: 'Welt', status: 'conflict', local_profile_id: 'p3', local_profile_name: 'Welt', child_count: 1, matched_items: [], unmatched_items: [], has_primary_image: true },
-    ] });
-    if (url === '/api/collections/emby/import/apply') { applyPosts.push(JSON.parse(o.body)); return ok({ status: 'success', imported: 1, linked: 1, skipped: 1, artwork_imported: 1, errors: [] }); }
     if (url.includes('/artwork/')) {
       const c = store.find((x) => url.includes(`/${x.id}/`)), k = url.endsWith('/cover') ? 'cover_artwork_id' : 'backdrop_artwork_id';
       arts.push({ url, m });
@@ -171,7 +165,7 @@ test('E2-AK2..AK7: 4 badges, sync, artwork panel, delete_emby, import dialog & h
     assert.equal(doc.querySelectorAll('.mw-collection-connector-hint').length, 4); assert.ok(doc.querySelector('.mw-collection-card-thumb-img'));
 
     doc.getElementById('btn-collections-emby-sync').click(); await flush(); await flush();
-    assert.match(doc.getElementById('collections-manage-status').textContent, /2 synchronisiert · 1 ausstehend · 1 Konflikte/);
+    assert.match(doc.getElementById('collections-manage-status').textContent, /2 synchronisiert · 1 ausstehend · 1 Konflikt/);
     assert.equal(doc.querySelector('[data-collection-id="c2"]').querySelector('.mw-collection-status-badge').textContent, 'Synchronisiert');
 
     doc.querySelector('[data-collection-id="c1"]').querySelector('.mw-collection-edit-btn').click();
@@ -195,44 +189,6 @@ test('E2-AK2..AK7: 4 badges, sync, artwork panel, delete_emby, import dialog & h
     doc.getElementById('mw-col-delete-emby-c3').checked = true;
     doc.querySelector('.mw-collection-delete-confirm-btn').click(); await flush();
     assert.deepEqual(dels[1], { url: '/api/collections/c3', body: { cleanup_nfos: true, delete_emby: true } });
-
-    let rep = null;
-    const impDlg = await openCollectionsImportDialog({ document: doc, fetch: mockFetch, onImported: (r) => { rep = r; } });
-    assert.equal(impDlg.showModalCalls, 1); assert.equal(impDlg.getAttribute('role'), null);
-    assert.deepEqual(['select-e1', 'cover-e1', 'select-e2', 'cover-e2', 'skip-e3', 'cover-e3'].map((k) => doc.getElementById(`mw-import-${k}`).checked), [true, true, false, false, true, false]);
-    assert.match(doc.getElementById('collections-import-list').textContent, /Fehlt/);
-    doc.getElementById('mw-import-skip-e3').checked = false; doc.getElementById('mw-import-link-e3').checked = true; doc.getElementById('mw-import-link-e3').dispatchEvent('change');
-    doc.getElementById('btn-collections-import-confirm').click(); await flush(); await flush();
-    assert.deepEqual(applyPosts[0].selections, [{ emby_id: 'e1', action: 'import', local_profile_id: null, import_cover: true }, { emby_id: 'e2', action: 'skip', local_profile_id: 'p2', import_cover: false }, { emby_id: 'e3', action: 'link', local_profile_id: 'p3', import_cover: false }]);
-    assert.equal(rep.imported, 1); assert.equal(impDlg.open, false);
-
-    await openCollectionsImportDialog({ document: doc, fetch: async () => ok({ error: 'Emby offline.' }, 502) });
-    assert.match(doc.getElementById('collections-import-status').textContent, /offline/);
-    assert.equal(doc.getElementById('btn-collections-import-confirm').disabled, true);
-    doc.getElementById('btn-collections-import-close').click();
-
-    // Generation guard: delayed preview & apply from closed opening A must not clobber reopened dialog B
-    const mkRow = (emby_id, name) => ({ emby_id, name, status: 'new', child_count: 1, matched_items: [], unmatched_items: [] });
-    const $id = (id) => doc.getElementById(id);
-    let resPrevA, resApplyA, staleImported = 0;
-    const prevAPromise = new Promise((r) => { resPrevA = r; });
-    const openA = openCollectionsImportDialog({ document: doc, fetch: () => prevAPromise });
-    $id('btn-collections-import-close').click();
-    const dlgB = await openCollectionsImportDialog({ document: doc, fetch: async () => ok({ status: 'success', collections: [mkRow('b1', 'DialogB')] }) });
-    $id('mw-import-select-b1').checked = false; $id('mw-import-select-b1').dispatchEvent('change');
-    resPrevA(ok({ status: 'success', collections: [mkRow('a1', 'StaleA')] }));
-    await openA; await flush();
-    assert.deepEqual([dlgB.open, $id('mw-import-select-a1'), $id('mw-import-select-b1').checked], [true, null, false]);
-    $id('btn-collections-import-close').click();
-
-    const applyAPromise = new Promise((r) => { resApplyA = r; });
-    await openCollectionsImportDialog({ document: doc, fetch: async (u) => (String(u).includes('/apply') ? applyAPromise : ok({ status: 'success', collections: [mkRow('a2', 'ApplyA')] })), onImported: () => { staleImported += 1; } });
-    $id('btn-collections-import-confirm').click();
-    $id('btn-collections-import-cancel').click();
-    const dlgB2 = await openCollectionsImportDialog({ document: doc, fetch: async () => ok({ status: 'success', collections: [mkRow('b2', 'StayOpenB')] }) });
-    resApplyA(ok({ status: 'success', imported: 1, linked: 0, skipped: 0, artwork_imported: 0, errors: [] }));
-    await flush(); await flush();
-    assert.deepEqual([dlgB2.open, staleImported, $id('btn-collections-import-confirm').disabled, Boolean($id('mw-import-select-b2'))], [true, 0, false, true]);
   } finally { globalThis.FileReader = prevFR; }
 });
 
@@ -263,7 +219,7 @@ test('E2-AK8, AK9, AK10: 5-theme WCAG AA contrast, no oklch/color-mix, sync ?v>=
   const lum = ([r, g, b]) => [r, g, b].map((c) => (c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
   const cr = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
   const P = '.mw-collection-';
-  const badges = [...['local', 'synced', 'pending', 'conflict'].map((s) => `${P}status-badge--${s}`), ...['new', 'linked', 'conflict'].map((s) => `${P}import-badge--${s}`), `${P}artwork-status.is-pending`, '.mw-emby-password-hint'];
+  const badges = [...['local', 'synced', 'pending', 'conflict'].map((s) => `${P}status-badge--${s}`), `${P}artwork-status.is-pending`, '.mw-emby-password-hint'];
 
   for (const th of ['theme-deep-space', 'theme-nordic-slate', 'theme-amber-warmth', 'theme-apple-black', 'theme-superfood-light']) {
     const vars = Object.assign({}, ...[':root', `body.${th}`].flatMap((s) => rules.filter((r) => r.sels.includes(s)).map((r) => r.decls)));
