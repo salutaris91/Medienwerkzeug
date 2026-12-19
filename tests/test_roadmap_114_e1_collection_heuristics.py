@@ -67,12 +67,20 @@ class TestRoadmap114E1(unittest.TestCase):
 
         c2 = cs.create_collection({"name": "Zugfilme", MT: ["train"], EG: ["Horror"]})[0]
         cs.update_collection_sync_metadata(c2["id"], emby_id="e42", sync_state="synced")
-        fc = MagicMock(api_key="k", url_info={"host": "127.0.0.1"}); fc.request_json.return_value = {"ServerName": "nas", "Version": "4.9.5.0", "Id": "s1"}
+        fc = MagicMock(api_key="k", url_info={"host": "127.0.0.1"})
+        def _fake_req(m, ep_, *, params=None, json_body=None):
+            if ep_ == "/emby/Items" and (params or {}).get("Ids") == "e42":
+                return {"Items": [{"Id": "e42", "Name": "Zugfilme", "Type": "BoxSet"}]}
+            if ep_ == "/emby/Users":
+                return [{"Id": "u1", "Policy": {"IsAdministrator": True}}]
+            if ep_ == "/emby/Users/u1/Items/e42":
+                return {"Id": "e42", "Name": "Zugfilme", "Type": "BoxSet"}
+            return {"Items": []}
+        fc.request_json.side_effect = _fake_req
         conn = EmbyConnector("http://127.0.0.1:8096", "embykey12345", client=fc)
-        with patch.object(conn, "preview_import", return_value={"collections": [{"emby_id": "e42", "name": "Zugfilme", "description": "D", "tmdb_collection_id": None, "matched_items": [], "has_primary_image": False, "has_backdrop_image": False}]}):
-            eq(conn.apply_import([{"emby_id": "e42", "action": "link", "local_profile_id": c2["id"]}])["linked"], 1)
+        eq(conn.reconcile_collection(c2["id"])["state"], "synced")
         eq((cs.get_collection(c2["id"])[MT], cs.get_collection(c2["id"])[RC]), (["train"], True))
-        with patch("gui.core.emby_connector.sync_profile_update_best_effort") as ms:
+        with patch("gui.core.emby_connector.reconcile_profile_best_effort") as ms:
             rr = self.c.put(f"{C}/{c2['id']}", json={"add_match_tag": "locomotive"}).get_json()
             eq((rr["emby_meta_changed"], rr["collection"]["sync_state"]), (False, "synced")); ms.assert_not_called()
             rm = self.c.put(f"{C}/{c2['id']}", json={"description": "Neu"}).get_json()

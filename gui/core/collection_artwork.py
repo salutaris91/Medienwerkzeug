@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import tempfile
-import threading
 import uuid
 
 from gui.core.collections import (
     CollectionValidationError,
     _collections_lock,
-    bump_profile_state_revision,
     get_collections_dir_path,
     validate_collection_id,
 )
@@ -22,47 +21,11 @@ VALID_ARTWORK_TYPES = ("cover", "backdrop")
 ARTWORK_ID_RE = re.compile(
     r"^(?P<cid>[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})_(?P<kind>cover|backdrop)$"
 )
-_artwork_rev_lock = threading.Lock()
-_artwork_last_action: dict[tuple[str, str], str] = {}
 
 
-def _record_artwork_write(collection_id: str, artwork_type: str) -> None:
-    key = (collection_id, artwork_type)
-    with _artwork_rev_lock:
-        _artwork_last_action[key] = "write"
-    bump_profile_state_revision(collection_id)
-
-
-def _record_artwork_delete(collection_id: str, artwork_type: str) -> None:
-    key = (collection_id, artwork_type)
-    with _artwork_rev_lock:
-        _artwork_last_action[key] = "delete"
-    bump_profile_state_revision(collection_id)
-
-
-def was_artwork_deleted(collection_id: str, artwork_type: str) -> bool:
-    """Return True if artwork for ``(collection_id, artwork_type)`` was explicitly deleted and not rewritten."""
-    key = (str(collection_id or "").strip(), str(artwork_type or "").strip().lower())
-    with _artwork_rev_lock:
-        return _artwork_last_action.get(key) == "delete"
-
-
-def is_artwork_bytes_superseded(collection_id: str, artwork_type: str, jpeg_bytes: bytes) -> bool:
-    """Return True if ``jpeg_bytes`` disagrees with the authoritative local artwork state (disk file or deletion)."""
-    if not jpeg_bytes:
-        return False
-    clean_id = str(collection_id or "").strip()
-    clean_type = str(artwork_type or "").strip().lower()
-    if not clean_id or clean_type not in VALID_ARTWORK_TYPES:
-        return False
-    with _collections_lock:
-        try:
-            disk_art = read_collection_artwork_bytes(clean_id, clean_type)
-        except CollectionValidationError:
-            return False
-        if disk_art is not None:
-            return disk_art[0] != jpeg_bytes
-        return was_artwork_deleted(clean_id, clean_type)
+def sha256_bytes(data: bytes | None) -> str | None:
+    """Compute hex SHA-256 directly from raw artwork bytes."""
+    return hashlib.sha256(data).hexdigest() if data else None
 
 
 def get_collection_artwork_dir() -> str:
@@ -193,7 +156,6 @@ def process_and_save_artwork_bytes(collection_id: str, artwork_type: str, raw_by
         with _collections_lock:
             os.replace(tmp_out, dest_path)
             size_bytes = len(written_bytes)
-            _record_artwork_write(clean_id, clean_type)
     except Exception as exc:
         if os.path.exists(tmp_out):
             try:
@@ -204,7 +166,14 @@ def process_and_save_artwork_bytes(collection_id: str, artwork_type: str, raw_by
             raise
         raise CollectionValidationError(f"Artwork konnte nicht gespeichert werden: {exc}") from exc
 
-    return {"artwork_id": f"{clean_id}_{clean_type}", "path": dest_path, "size_bytes": size_bytes, "width": width, "height": height}
+    return {
+        "artwork_id": f"{clean_id}_{clean_type}",
+        "path": dest_path,
+        "size_bytes": size_bytes,
+        "width": width,
+        "height": height,
+        "sha256": sha256_bytes(written_bytes),
+    }
 
 
 def save_uploaded_collection_artwork(collection_id: str, artwork_type: str, data_url: str) -> dict:
@@ -227,6 +196,12 @@ def read_collection_artwork_bytes(collection_id: str, artwork_type: str) -> tupl
     return (data, dest_path) if data else None
 
 
+def compute_collection_artwork_sha256(collection_id: str, artwork_type: str) -> str | None:
+    """Compute SHA-256 directly from persisted artwork bytes on disk, or ``None`` if absent."""
+    art = read_collection_artwork_bytes(collection_id, artwork_type)
+    return sha256_bytes(art[0]) if art is not None else None
+
+
 def delete_collection_artwork_file(collection_id: str, artwork_type: str) -> bool:
     clean_id = validate_collection_id(collection_id)
     clean_type = validate_artwork_type(artwork_type)
@@ -235,7 +210,6 @@ def delete_collection_artwork_file(collection_id: str, artwork_type: str) -> boo
         if os.path.islink(dest_path) or not os.path.isfile(dest_path):
             return False
         os.unlink(dest_path)
-        _record_artwork_delete(clean_id, clean_type)
         return True
 
 

@@ -259,22 +259,22 @@ class TestPathMappingAndTestEndpoint(_Base116TestCase):
 
 
 class TestPendingCountAndImportConflictMeta(_Base116TestCase):
-    """E1-AK4: GET /api/collections W5 pending count & media_server + preview_import conflict metadata."""
+    """E1-AK4: GET /api/collections W5 pending count & media_server + reconciler unlinked_collision metadata."""
 
     def test_e1_ak4_collections_pending_count_and_media_server(self):
         p1 = cs.create_collection({"name": "Sci-Fi"})[0]["id"]
         res0 = self.client.get("/api/collections")
         self.assertEqual(res0.status_code, 200)
         d0 = res0.get_json()
-        self.assertEqual((len(d0["collections"]), d0["emby_pending_count"], d0["media_server"], d0["emby_enabled"]), (1, 0, "emby", False))
+        self.assertEqual((len(d0["collections"]), d0["emby_pending_count"], d0["media_server"], d0["emby_enabled"], d0["emby_auto_sync"]), (1, 0, "emby", False, True))
 
-        # Duplicate assign_item must deduplicate to 1 pending entry
-        ep.enqueue_pending("assign_item", p1, item_path="/media/Filme/A.nfo", reason="offline")
-        ep.enqueue_pending("assign_item", p1, item_path="/media/Filme/A.nfo", reason="dup")
+        # Duplicate delete tombstones for the same profile deduplicate to 1
+        ep.add_delete_tombstone(p1, emby_id="bs-del-1", name="Alt", reason="offline")
+        ep.add_delete_tombstone(p1, emby_id="bs-del-1", name="Alt", reason="dup")
         self.assertEqual(self.client.get("/api/collections").get_json()["emby_pending_count"], 1)
 
-        # Adding a second distinct operation raises deduplicated pending count to 2
-        ep.enqueue_pending("push_artwork", p1, artwork_type="cover", reason="offline")
+        # Marking a profile pending adds to tombstone count -> 2
+        cs.update_collection_sync_metadata(p1, sync_state="pending")
         cfg = ps.load_settings()
         cfg.update({"media_server": "emby", "emby_enabled": True})
         ps.save_settings(cfg)
@@ -287,7 +287,7 @@ class TestPendingCountAndImportConflictMeta(_Base116TestCase):
         d2 = self.client.get("/api/collections").get_json()
         self.assertEqual((d2["media_server"], d2["emby_enabled"]), ("plex", False))
 
-    def test_e1_ak4_preview_import_exposes_local_profile_emby_id_and_item_count(self):
+    def test_e1_ak4_reconcile_exposes_local_profile_emby_id_and_child_count_on_collision(self):
         bound = cs.create_collection({"name": "James Bond"})[0]
         cs.update_collection_sync_metadata(
             bound["id"],
@@ -313,6 +313,17 @@ class TestPendingCountAndImportConflictMeta(_Base116TestCase):
 
         def _fake_json(_m, _ep, *, params=None, json_body=None):
             p = params or {}
+            if _ep == "/emby/System/Info":
+                return {"ServerName": "nas", "Version": "4.9.5.0", "Id": "s1"}
+            if _ep == "/emby/Users":
+                return [{"Id": "u1", "Policy": {"IsAdministrator": True}}]
+            if _ep.startswith("/emby/Users/u1/Items/"):
+                bid = _ep.rsplit("/", 1)[-1]
+                hit = next((b for b in boxsets if b["Id"] == bid), None)
+                return dict(hit) if hit else None
+            if p.get("Ids"):
+                hit = next((b for b in boxsets if b["Id"] == p["Ids"]), None)
+                return {"Items": [hit] if hit else []}
             if p.get("IncludeItemTypes") == "BoxSet":
                 return {"Items": boxsets}
             return {"Items": []}
@@ -320,12 +331,22 @@ class TestPendingCountAndImportConflictMeta(_Base116TestCase):
         mc = MagicMock(api_key="tok", url_info={"host": "100.64.0.10"})
         mc.request_json.side_effect = _fake_json
         conn = ek.EmbyConnector("http://100.64.0.10:8096", "tok", client=mc)
-        rows = {row["emby_id"]: row for row in conn.preview_import()["collections"]}
+        rep = conn.reconcile_all()
 
-        self.assertEqual((rows["bs-main-1"]["status"], rows["bs-main-1"]["local_profile_emby_id"], rows["bs-main-1"]["local_profile_item_count"]), ("linked", "bs-main-1", 2))
-        self.assertEqual((rows["bs-dup-2"]["status"], rows["bs-dup-2"]["local_profile_emby_id"], rows["bs-dup-2"]["local_profile_item_count"]), ("conflict", "bs-main-1", 2))
-        self.assertEqual((rows["bs-afr-3"]["status"], rows["bs-afr-3"]["local_profile_emby_id"], rows["bs-afr-3"]["local_profile_item_count"]), ("conflict", None, 1))
-        self.assertEqual((rows["bs-new-4"]["status"], rows["bs-new-4"]["local_profile_emby_id"], rows["bs-new-4"]["local_profile_item_count"]), ("new", None, 0))
+        self.assertEqual(rep["imported"], 1)
+        b_after = cs.get_collection(bound["id"])
+        u_after = cs.get_collection(unbound["id"])
+        self.assertEqual(b_after["sync_state"], "conflict")
+        self.assertEqual(
+            (b_after["pending_conflict"]["kind"], b_after["pending_conflict"]["emby_id"], b_after["pending_conflict"]["local_profile_emby_id"], b_after["pending_conflict"]["emby_child_count"]),
+            ("unlinked_collision", "bs-dup-2", "bs-main-1", 1),
+        )
+        self.assertEqual(u_after["sync_state"], "conflict")
+        self.assertEqual(
+            (u_after["pending_conflict"]["kind"], u_after["pending_conflict"]["emby_id"], u_after["pending_conflict"]["local_profile_emby_id"], u_after["pending_conflict"]["emby_child_count"]),
+            ("unlinked_collision", "bs-afr-3", None, 1),
+        )
+        self.assertTrue(any(c["name"] == "Komplett Neu" and c["emby_id"] == "bs-new-4" for c in cs.list_collections()))
 
 
 class TestForbiddenAllowedRoots(_Base116TestCase):

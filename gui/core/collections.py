@@ -1,4 +1,4 @@
-"""Hardened local collection-profile store and canonical reverse index (ROADMAP #112)."""
+"""Hardened local collection-profile store and canonical reverse index (ROADMAP #112/#118)."""
 
 from __future__ import annotations
 
@@ -11,9 +11,12 @@ import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 
+from gui.core.emby_client import sanitize_emby_text
 from gui.core.helpers import is_path_allowed, log_message
 from gui.core.nfo_mutation import (
+    NfoConflictError,
     extract_nfo_collections,
+    make_nfo_fingerprint,
     normalize_nfo_collections,
     patch_nfo_fields,
 )
@@ -32,6 +35,7 @@ TMDB_COLLECTION_ID_RE = re.compile(r"^\d{1,12}$")
 ARTWORK_ID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}_(cover|backdrop)$"
 )
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _NAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DESC_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _HINT_SECRET_RE = re.compile(r"(?i)(?:api_key\s*=|x-emby-token|[?&]token\s*=)")
@@ -40,6 +44,14 @@ _RULE_WS_RE = re.compile(r"\s+")
 
 VALID_SYNC_STATES = {"local", "pending", "synced", "conflict"}
 VALID_MEDIA_TYPES = {"movie", "doku", "tvshow"}
+VALID_CONFLICT_KINDS = frozenset({
+    "emby_removed_items",
+    "emby_renamed",
+    "name_drift",
+    "unlinked_collision",
+    "emby_members_missing",
+    "emby_deleted",
+})
 
 MAX_NAME_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 2000
@@ -51,16 +63,14 @@ _RULE_PAYLOAD_KEYS = ("match_tags", "match_terms", "media_types", "exclude_genre
 
 _UNSET = object()
 
-# Fixed lock hierarchy: profile_op_lock(pid) -> _collections_lock -> _pending_lock -> leaf locks.
+# Fixed lock hierarchy: _reconcile_all_lock -> profile_op_lock(pid) -> _collections_lock -> _pending_lock.
 _collections_lock = threading.RLock()
 _profile_op_locks_guard = threading.Lock()
 _profile_op_locks: dict[str, threading.RLock] = {}
-_profile_state_rev_lock = threading.Lock()
-_profile_state_revisions: dict[str, int] = {}
 
 
 def get_profile_operation_lock(profile_id: str) -> threading.RLock:
-    """Return the per-profile operation RLock (always outermost in the lock hierarchy)."""
+    """Return the per-profile operation RLock (acquired before ``_collections_lock``)."""
     key = str(profile_id or "").strip()
     with _profile_op_locks_guard:
         lock = _profile_op_locks.get(key)
@@ -68,24 +78,6 @@ def get_profile_operation_lock(profile_id: str) -> threading.RLock:
             lock = threading.RLock()
             _profile_op_locks[key] = lock
         return lock
-
-
-def get_profile_state_revision(profile_id: str) -> int:
-    """Return the current monotonic desired-state revision for ``profile_id``."""
-    key = str(profile_id or "").strip()
-    with _profile_state_rev_lock:
-        return _profile_state_revisions.get(key, 0)
-
-
-def bump_profile_state_revision(profile_id: str) -> int:
-    """Increment and return the monotonic desired-state revision for ``profile_id``."""
-    key = str(profile_id or "").strip()
-    if not key:
-        return 0
-    with _profile_state_rev_lock:
-        nxt = _profile_state_revisions.get(key, 0) + 1
-        _profile_state_revisions[key] = nxt
-        return nxt
 
 
 class CollectionValidationError(ValueError):
@@ -121,11 +113,7 @@ class MediaServerConnector(Protocol):
 
 @runtime_checkable
 class CollectionMediaServerConnector(MediaServerConnector, Protocol):
-    """Extended media-server connector protocol for Stage-2 Emby operations (ROADMAP #113)."""
-
-    def import_collection(self, collection: dict) -> dict:
-        """Import or link an existing external media-server collection."""
-        ...
+    """Extended media-server connector protocol for Emby operations (ROADMAP #113/#118)."""
 
     def push_artwork(self, collection: dict, artwork_type: str, jpeg_bytes: bytes) -> dict:
         """Push validated JPEG artwork (cover/backdrop) to the external media server."""
@@ -172,12 +160,13 @@ def _resolve_collection_path(collection_id: str, *, ensure_dir: bool = False) ->
         raise CollectionValidationError("Ungültiger Sammlungs-Pfad (Symlink nicht erlaubt).")
     candidate_real = os.path.realpath(raw_candidate)
     try:
-        if os.path.commonpath([base_real, candidate_real]) != base_real:
+        if (
+            os.path.commonpath([base_real, candidate_real]) != base_real
+            or os.path.dirname(candidate_real) != base_real
+        ):
             raise CollectionValidationError("Sammlungs-Pfad liegt außerhalb des erlaubten Verzeichnisses.")
     except ValueError as error:
         raise CollectionValidationError("Sammlungs-Pfad liegt außerhalb des erlaubten Verzeichnisses.") from error
-    if os.path.dirname(candidate_real) != base_real:
-        raise CollectionValidationError("Sammlungs-Pfad liegt außerhalb des erlaubten Verzeichnisses.")
     return candidate_real
 
 
@@ -253,6 +242,99 @@ def validate_profile_artwork_id(raw_value, *, expected_type: str | None = None) 
     return raw_value
 
 
+def _validate_sha256(raw_value) -> str | None:
+    if raw_value is None or raw_value == "":
+        return None
+    if not isinstance(raw_value, str) or not SHA256_HEX_RE.fullmatch(cleaned := raw_value.strip().lower()):
+        raise CollectionValidationError("Ungültiger SHA-256-Hash.")
+    return cleaned
+
+
+def _sanitize_conflict_str(raw_value, *, max_len: int = MAX_NAME_LENGTH, multiline: bool = False) -> str:
+    text = sanitize_emby_text(str(raw_value or ""))
+    text = _DESC_CONTROL_RE.sub("", text.replace("\r\n", "\n").replace("\r", "\n")).strip() if multiline else _NAME_CONTROL_RE.sub(" ", text).strip()
+    return text[:max_len].rstrip() if len(text) > max_len else text
+
+
+def validate_last_synced(raw_value) -> dict | None:
+    """Validate and canonicalize a ``last_synced`` baseline snapshot dict (or ``None``)."""
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, dict):
+        raise CollectionValidationError("last_synced muss ein Objekt oder null sein.")
+    emby_id = _normalize_optional_str(raw_value.get("emby_id"))
+    if not emby_id:
+        raise CollectionValidationError("last_synced.emby_id darf nicht leer sein.")
+    raw_paths = [] if raw_value.get("item_paths") is None else raw_value.get("item_paths")
+    if not isinstance(raw_paths, list):
+        raise CollectionValidationError("last_synced.item_paths muss eine Liste sein.")
+    canon_paths = {
+        real_p for p in raw_paths
+        if isinstance(p, str) and p.strip()
+        and not _is_under_outbox(real_p := os.path.realpath(os.path.expanduser(p.strip())))
+    }
+    mw_locked_raw = raw_value.get("mw_locked", False)
+    if not isinstance(mw_locked_raw, bool):
+        raise CollectionValidationError("last_synced.mw_locked muss ein Boolean sein.")
+    return {
+        "emby_id": emby_id,
+        "name": _validate_name(raw_value.get("name", "")),
+        "description": _validate_description(raw_value.get("description", "")),
+        "tmdb_collection_id": _validate_tmdb_collection_id(raw_value.get("tmdb_collection_id")),
+        "cover_sha256": _validate_sha256(raw_value.get("cover_sha256")),
+        "backdrop_sha256": _validate_sha256(raw_value.get("backdrop_sha256")),
+        "item_paths": sorted(canon_paths),
+        "mw_locked": mw_locked_raw,
+        "synced_at": _normalize_optional_str(raw_value.get("synced_at")) or _utc_now_iso(),
+    }
+
+
+def validate_pending_conflict(raw_value) -> dict | None:
+    """Validate and token-sanitize a ``pending_conflict`` dict (or ``None``)."""
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, dict):
+        raise CollectionValidationError("pending_conflict muss ein Objekt oder null sein.")
+    kind = str(raw_value.get("kind") or "").strip()
+    if kind not in VALID_CONFLICT_KINDS:
+        raise CollectionValidationError(f"Ungültiger Konflikt-Typ: {kind}")
+    emby_name = _sanitize_conflict_str(raw_value["emby_name"], max_len=MAX_NAME_LENGTH) or None if raw_value.get("emby_name") is not None else None
+    emby_desc = _sanitize_conflict_str(raw_value["emby_description"], max_len=MAX_DESCRIPTION_LENGTH, multiline=True) if raw_value.get("emby_description") is not None else None
+    emby_tmdb = _safe_validate(lambda: _validate_tmdb_collection_id(raw_value.get("emby_tmdb_collection_id")), None)
+    removed_items: list[dict] = []
+    seen_removed: set[str] = set()
+    for entry in (raw_value.get("removed_items") or [])[:500] if isinstance(raw_value.get("removed_items"), list) else []:
+        if not isinstance(entry, dict) or not (raw_p := str(entry.get("nfo_path") or "").strip()):
+            continue
+        canon_p = os.path.realpath(os.path.expanduser(raw_p))
+        if canon_p in seen_removed:
+            continue
+        seen_removed.add(canon_p)
+        mt = str(entry.get("media_type") or "movie").strip().lower()
+        removed_items.append({
+            "nfo_path": canon_p,
+            "title": _sanitize_conflict_str(entry.get("title"), max_len=MAX_NAME_LENGTH),
+            "media_type": mt if mt in VALID_MEDIA_TYPES else "movie",
+        })
+    raw_cc = raw_value.get("emby_child_count")
+    try:
+        child_count = None if raw_cc is None or isinstance(raw_cc, bool) else max(0, int(raw_cc))
+    except (TypeError, ValueError):
+        child_count = None
+    return {
+        "kind": kind,
+        "summary": _sanitize_conflict_str(raw_value.get("summary"), max_len=400),
+        "emby_id": _normalize_optional_str(raw_value.get("emby_id")),
+        "emby_name": emby_name,
+        "emby_description": emby_desc,
+        "emby_tmdb_collection_id": emby_tmdb,
+        "removed_items": removed_items,
+        "local_profile_emby_id": _normalize_optional_str(raw_value.get("local_profile_emby_id")),
+        "emby_child_count": child_count,
+        "detected_at": _normalize_optional_str(raw_value.get("detected_at")) or _utc_now_iso(),
+    }
+
+
 _RULE_SPEC = (("match_tags", MAX_MATCH_TAGS, MAX_MATCH_TAG_LENGTH), ("match_terms", MAX_MATCH_TERMS, MAX_MATCH_TERM_LENGTH), ("exclude_genres", MAX_EXCLUDE_GENRES, MAX_EXCLUDE_GENRE_LENGTH))
 
 
@@ -318,15 +400,11 @@ def _normalize_items(raw_items) -> list[dict]:
             continue
         canonical_path = os.path.realpath(os.path.expanduser(raw_path))
         media_type = str(entry.get("media_type") or "movie").strip().lower()
-        if media_type not in VALID_MEDIA_TYPES:
-            media_type = "movie"
-        title = _NAME_CONTROL_RE.sub("", str(entry.get("title") or "")).strip()
-        updated_at = str(entry.get("updated_at") or "").strip() or _utc_now_iso()
         normalized_entry = {
             "nfo_path": canonical_path,
-            "media_type": media_type,
-            "title": title,
-            "updated_at": updated_at,
+            "media_type": media_type if media_type in VALID_MEDIA_TYPES else "movie",
+            "title": _NAME_CONTROL_RE.sub("", str(entry.get("title") or "")).strip(),
+            "updated_at": str(entry.get("updated_at") or "").strip() or _utc_now_iso(),
         }
         if canonical_path in seen_index:
             deduped[seen_index[canonical_path]] = normalized_entry
@@ -334,6 +412,13 @@ def _normalize_items(raw_items) -> list[dict]:
             seen_index[canonical_path] = len(deduped)
             deduped.append(normalized_entry)
     return deduped
+
+
+def _safe_validate(fn, default):
+    try:
+        return fn()
+    except CollectionValidationError:
+        return default
 
 
 def _normalize_stored_profile(raw: dict, fallback_id: str) -> dict | None:
@@ -362,21 +447,6 @@ def _normalize_stored_profile(raw: dict, fallback_id: str) -> dict | None:
     elif len(raw_hint) > MAX_CONNECTOR_HINT_LENGTH:
         raw_hint = raw_hint[:MAX_CONNECTOR_HINT_LENGTH].rstrip()
 
-    try:
-        cover_art_id = validate_profile_artwork_id(raw.get("cover_artwork_id"), expected_type="cover")
-    except CollectionValidationError:
-        cover_art_id = None
-    try:
-        backdrop_art_id = validate_profile_artwork_id(raw.get("backdrop_artwork_id"), expected_type="backdrop")
-    except CollectionValidationError:
-        backdrop_art_id = None
-
-    def _safe_rule(fn, default):
-        try:
-            return fn()
-        except CollectionValidationError:
-            return default
-
     return {
         "id": profile_id,
         "name": name,
@@ -387,10 +457,12 @@ def _normalize_stored_profile(raw: dict, fallback_id: str) -> dict | None:
         "emby_id": _normalize_optional_str(raw.get("emby_id")),
         "sync_state": sync_state,
         "connector_hint": raw_hint,
-        "cover_artwork_id": cover_art_id,
-        "backdrop_artwork_id": backdrop_art_id,
-        **{fn: _safe_rule(lambda f=fn, n=mn, l=ml: _validate_rule_list(raw.get(f), field_name=f, max_items=n, max_length=l), []) for fn, mn, ml in _RULE_SPEC},
-        "media_types": _safe_rule(lambda: _validate_media_types(raw.get("media_types")), []),
+        "cover_artwork_id": _safe_validate(lambda: validate_profile_artwork_id(raw.get("cover_artwork_id"), expected_type="cover"), None),
+        "backdrop_artwork_id": _safe_validate(lambda: validate_profile_artwork_id(raw.get("backdrop_artwork_id"), expected_type="backdrop"), None),
+        "last_synced": _safe_validate(lambda: validate_last_synced(raw.get("last_synced")), None),
+        "pending_conflict": _safe_validate(lambda: validate_pending_conflict(raw.get("pending_conflict")), None),
+        **{fn: _safe_validate(lambda f=fn, n=mn, l=ml: _validate_rule_list(raw.get(f), field_name=f, max_items=n, max_length=l), []) for fn, mn, ml in _RULE_SPEC},
+        "media_types": _safe_validate(lambda: _validate_media_types(raw.get("media_types")), []),
         "rules_configured": raw["rules_configured"] if isinstance(raw.get("rules_configured"), bool) else False,
         "items": _normalize_items(raw.get("items")),
     }
@@ -461,6 +533,84 @@ def _is_regular_allowed_nfo(nfo_path: str) -> bool:
     return is_path_allowed(nfo_path)
 
 
+def patch_nfo_collection_membership(
+    nfo_path: str,
+    *,
+    add_entry: dict | None = None,
+    remove_name: str | None = None,
+    rename_from: str | None = None,
+) -> tuple[bool, str]:
+    """Fingerprint-guarded ``<set>`` NFO writer with 1 automatic retry on ``NfoConflictError``."""
+    for attempt in range(2):
+        if not _is_regular_allowed_nfo(nfo_path):
+            return False, "NFO-Pfad nicht erlaubt oder kein reguläres File."
+        try:
+            fp = make_nfo_fingerprint(nfo_path)
+            existing_sets = extract_nfo_collections(nfo_path, strict=True)
+        except (OSError, ET.ParseError, ValueError) as read_err:
+            return False, str(read_err)
+
+        updated_sets: list[dict] = []
+        changed = False
+        if rename_from is not None:
+            old_cf = rename_from.casefold()
+            new_name = str((add_entry or {}).get("name") or "").strip()
+            new_tmdb = (add_entry or {}).get("tmdb_collection_id")
+            if not new_name:
+                return False, "Zielname für Umbenennung fehlt."
+            seen: set[str] = set()
+            for entry in existing_sets:
+                if entry["name"].casefold() == old_cf:
+                    cand = {"name": new_name, "tmdb_collection_id": new_tmdb or entry.get("tmdb_collection_id")}
+                    changed = True
+                else:
+                    cand = entry
+                if cand["name"].casefold() not in seen:
+                    seen.add(cand["name"].casefold())
+                    updated_sets.append(cand)
+        elif remove_name is not None:
+            target_cf = remove_name.casefold()
+            updated_sets = [e for e in existing_sets if e["name"].casefold() != target_cf]
+            changed = len(updated_sets) != len(existing_sets)
+        elif add_entry is not None:
+            add_name = str(add_entry.get("name") or "").strip()
+            add_tmdb = add_entry.get("tmdb_collection_id")
+            if not add_name:
+                return False, "Sammlungsname für Eintrag fehlt."
+            add_cf = add_name.casefold()
+            found = False
+            for entry in existing_sets:
+                if entry["name"].casefold() == add_cf:
+                    found = True
+                    if add_tmdb and not entry.get("tmdb_collection_id"):
+                        updated_sets.append({"name": entry["name"], "tmdb_collection_id": add_tmdb})
+                        changed = True
+                    else:
+                        updated_sets.append(entry)
+                else:
+                    updated_sets.append(entry)
+            if not found:
+                updated_sets.append({"name": add_name, "tmdb_collection_id": add_tmdb})
+                changed = True
+        else:
+            return True, "unchanged"
+
+        if not changed:
+            return True, "unchanged"
+        try:
+            return patch_nfo_fields(
+                nfo_path,
+                {"collections": updated_sets, "collections_explicit": True},
+                expected_fingerprint=fp,
+                create_backup=True,
+            )
+        except NfoConflictError as conflict_err:
+            if attempt == 0:
+                continue
+            return False, str(conflict_err)
+    return False, "NFO-Konflikt nach Wiederholung."
+
+
 def list_collections() -> list[dict]:
     """Return all saved collection profiles sorted by ``updated_at`` desc, ``name`` asc."""
     with _collections_lock:
@@ -478,13 +628,6 @@ def get_collection(collection_id: str) -> dict:
         if profile is None:
             raise CollectionNotFoundError(f"Sammlung '{collection_id}' nicht gefunden.")
         return profile
-
-
-def get_collection_with_state_revision(collection_id: str) -> tuple[dict, int]:
-    """Atomically load a collection profile and its desired-state revision under ``_collections_lock``."""
-    with _collections_lock:
-        profile = get_collection(collection_id)
-        return profile, get_profile_state_revision(profile["id"])
 
 
 def create_collection(payload: dict) -> tuple[dict, bool]:
@@ -524,7 +667,6 @@ def create_collection(payload: dict) -> tuple[dict, bool]:
                     matched["updated_at"] = _utc_now_iso()
                     if not _save_profile_unlocked(matched):
                         raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
-                    bump_profile_state_revision(matched["id"])
                 return matched, False
             raise CollectionConflictError(
                 f"Eine Sammlung mit dem Namen „{matched['name']}“ existiert bereits."
@@ -543,12 +685,13 @@ def create_collection(payload: dict) -> tuple[dict, bool]:
             "connector_hint": "",
             "cover_artwork_id": None,
             "backdrop_artwork_id": None,
+            "last_synced": None,
+            "pending_conflict": None,
             **rule_fields,
             "items": [],
         }
         if not _save_profile_unlocked(new_profile):
             raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
-        bump_profile_state_revision(new_profile["id"])
         return new_profile, True
 
 
@@ -557,58 +700,43 @@ def update_collection(collection_id: str, payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise CollectionValidationError("Ungültiger JSON-Body: Objekt erwartet.")
 
-    with _collections_lock:
-        file_path = _resolve_collection_path(collection_id, ensure_dir=False)
-        if not os.path.isfile(file_path):
-            raise CollectionNotFoundError(f"Sammlung '{collection_id}' nicht gefunden.")
-        raw_data = read_json_file(file_path, _collections_lock, default_data=None)
-        profile = _normalize_stored_profile(raw_data, collection_id)
-        if profile is None:
-            raise CollectionNotFoundError(f"Sammlung '{collection_id}' nicht gefunden.")
+    clean_id = validate_collection_id(collection_id)
+    with get_profile_operation_lock(clean_id):
+        with _collections_lock:
+            profile = get_collection(clean_id)
+            old_name = profile["name"]
+            new_name = _validate_name(payload["name"]) if "name" in payload else old_name
+            new_description = _validate_description(payload["description"]) if "description" in payload else profile["description"]
+            new_tmdb_col_id = _validate_tmdb_collection_id(payload["tmdb_collection_id"]) if "tmdb_collection_id" in payload else profile["tmdb_collection_id"]
+            new_rule_fields = _extract_rule_fields(payload, base=profile)
 
-        old_name = profile["name"]
-        new_name = _validate_name(payload["name"]) if "name" in payload else old_name
-        new_description = (
-            _validate_description(payload["description"])
-            if "description" in payload
-            else profile["description"]
-        )
-        new_tmdb_col_id = (
-            _validate_tmdb_collection_id(payload["tmdb_collection_id"])
-            if "tmdb_collection_id" in payload
-            else profile["tmdb_collection_id"]
-        )
-        new_rule_fields = _extract_rule_fields(payload, base=profile)
+            new_name_folded = new_name.casefold()
+            for other in _load_all_unlocked():
+                if other["id"] != profile["id"] and other["name"].casefold() == new_name_folded:
+                    raise CollectionConflictError(f"Eine Sammlung mit dem Namen „{other['name']}“ existiert bereits.")
 
-        new_name_folded = new_name.casefold()
-        for other in _load_all_unlocked():
-            if other["id"] != profile["id"] and other["name"].casefold() == new_name_folded:
-                raise CollectionConflictError(
-                    f"Eine Sammlung mit dem Namen „{other['name']}“ existiert bereits."
-                )
+            meta_changed = (
+                old_name != new_name
+                or profile["description"] != new_description
+                or profile["tmdb_collection_id"] != new_tmdb_col_id
+            )
+            profile["name"] = new_name
+            profile["description"] = new_description
+            profile["tmdb_collection_id"] = new_tmdb_col_id
+            profile.update(new_rule_fields)
+            profile["updated_at"] = _utc_now_iso()
+            if meta_changed and profile.get("emby_id") and profile.get("sync_state") in ("local", "synced"):
+                profile["sync_state"] = "pending"
+            if not _save_profile_unlocked(profile):
+                raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
+            items_snapshot = list(profile["items"])
 
-        old_description = profile["description"]
-        old_tmdb_col_id = profile["tmdb_collection_id"]
-        meta_changed = (
-            old_name != new_name
-            or old_description != new_description
-            or old_tmdb_col_id != new_tmdb_col_id
-        )
-
-        profile["name"] = new_name
-        profile["description"] = new_description
-        profile["tmdb_collection_id"] = new_tmdb_col_id
-        profile.update(new_rule_fields)
-        profile["updated_at"] = _utc_now_iso()
-        if meta_changed and profile.get("emby_id") and profile.get("sync_state") in ("local", "synced"):
-            profile["sync_state"] = "pending"
-
+        # Run NFO I/O outside global _collections_lock while profile_op_lock serializes this profile.
         patched_nfo_count = 0
         unpatched_paths: list[str] = []
         if old_name != new_name:
             cleaned_items: list[dict] = []
-            old_name_folded = old_name.casefold()
-            for item in profile["items"]:
+            for item in items_snapshot:
                 nfo_path = item["nfo_path"]
                 if not os.path.exists(nfo_path):
                     if _is_under_outbox(nfo_path):
@@ -616,55 +744,24 @@ def update_collection(collection_id: str, payload: dict) -> dict:
                     cleaned_items.append(item)
                     unpatched_paths.append(nfo_path)
                     continue
-
                 cleaned_items.append(item)
-                if not _is_regular_allowed_nfo(nfo_path):
-                    unpatched_paths.append(nfo_path)
-                    continue
-
-                try:
-                    existing_sets = extract_nfo_collections(nfo_path, strict=True)
-                except (OSError, ET.ParseError, ValueError) as read_err:
-                    log_message(
-                        f"⚠️ [Sammlungen] NFO konnte für Umbenennung nicht gelesen werden ({nfo_path}): {read_err}"
-                    )
-                    unpatched_paths.append(nfo_path)
-                    continue
-
-                updated_sets: list[dict] = []
-                renamed_any = False
-                for entry in existing_sets:
-                    if entry["name"].casefold() == old_name_folded:
-                        updated_sets.append(
-                            {
-                                "name": new_name,
-                                "tmdb_collection_id": new_tmdb_col_id or entry.get("tmdb_collection_id"),
-                            }
-                        )
-                        renamed_any = True
-                    else:
-                        updated_sets.append(entry)
-
-                if not renamed_any:
-                    continue
-
-                ok, msg = patch_nfo_fields(
+                ok, msg = patch_nfo_collection_membership(
                     nfo_path,
-                    {"collections": updated_sets, "collections_explicit": True},
-                    create_backup=True,
+                    rename_from=old_name,
+                    add_entry={"name": new_name, "tmdb_collection_id": new_tmdb_col_id},
                 )
                 if ok:
-                    patched_nfo_count += 1
+                    if msg != "unchanged":
+                        patched_nfo_count += 1
                 else:
                     log_message(f"⚠️ [Sammlungen] NFO-Umbenennung fehlgeschlagen ({nfo_path}): {msg}")
                     unpatched_paths.append(nfo_path)
-
-            profile["items"] = cleaned_items
-
-        if not _save_profile_unlocked(profile):
-            raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
-        if meta_changed or old_name != new_name:
-            bump_profile_state_revision(profile["id"])
+            if len(cleaned_items) != len(items_snapshot):
+                with _collections_lock:
+                    profile = get_collection(clean_id)
+                    profile["items"] = cleaned_items
+                    if not _save_profile_unlocked(profile):
+                        raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
 
         return {
             "collection": profile,
@@ -685,17 +782,12 @@ def update_collection_sync_metadata(
     items=_UNSET,
     description=_UNSET,
     tmdb_collection_id=_UNSET,
+    last_synced=_UNSET,
+    pending_conflict=_UNSET,
 ) -> dict:
-    """Atomically update connector/artwork metadata on an existing collection profile."""
+    """Atomically update connector/artwork/baseline metadata on an existing collection profile."""
     with _collections_lock:
-        file_path = _resolve_collection_path(collection_id, ensure_dir=False)
-        if not os.path.isfile(file_path):
-            raise CollectionNotFoundError(f"Sammlung '{collection_id}' nicht gefunden.")
-        raw_data = read_json_file(file_path, _collections_lock, default_data=None)
-        profile = _normalize_stored_profile(raw_data, collection_id)
-        if profile is None:
-            raise CollectionNotFoundError(f"Sammlung '{collection_id}' nicht gefunden.")
-
+        profile = get_collection(collection_id)
         if emby_id is not _UNSET:
             profile["emby_id"] = _normalize_optional_str(emby_id)
         if sync_state is not _UNSET:
@@ -706,29 +798,23 @@ def update_collection_sync_metadata(
         if connector_hint is not _UNSET:
             profile["connector_hint"] = validate_connector_hint(connector_hint)
         if cover_artwork_id is not _UNSET:
-            profile["cover_artwork_id"] = validate_profile_artwork_id(
-                cover_artwork_id, expected_type="cover"
-            )
+            profile["cover_artwork_id"] = validate_profile_artwork_id(cover_artwork_id, expected_type="cover")
         if backdrop_artwork_id is not _UNSET:
-            profile["backdrop_artwork_id"] = validate_profile_artwork_id(
-                backdrop_artwork_id, expected_type="backdrop"
-            )
+            profile["backdrop_artwork_id"] = validate_profile_artwork_id(backdrop_artwork_id, expected_type="backdrop")
         if items is not _UNSET:
             profile["items"] = _normalize_items(items)
         if description is not _UNSET:
             profile["description"] = _validate_description(description)
         if tmdb_collection_id is not _UNSET:
             profile["tmdb_collection_id"] = _validate_tmdb_collection_id(tmdb_collection_id)
+        if last_synced is not _UNSET:
+            profile["last_synced"] = validate_last_synced(last_synced)
+        if pending_conflict is not _UNSET:
+            profile["pending_conflict"] = validate_pending_conflict(pending_conflict)
 
-        desired_state_changed = any(
-            val is not _UNSET
-            for val in (cover_artwork_id, backdrop_artwork_id, items, description, tmdb_collection_id)
-        )
         profile["updated_at"] = _utc_now_iso()
         if not _save_profile_unlocked(profile):
             raise OSError("Sammlungs-Profil konnte nicht gespeichert werden.")
-        if desired_state_changed:
-            bump_profile_state_revision(profile["id"])
         return profile
 
 
@@ -743,55 +829,27 @@ def delete_collection(
     with get_profile_operation_lock(clean_id):
         with _collections_lock:
             file_path = _resolve_collection_path(clean_id, ensure_dir=False)
-            if not os.path.isfile(file_path):
-                raise CollectionNotFoundError(f"Sammlung '{clean_id}' nicht gefunden.")
-            raw_data = read_json_file(file_path, _collections_lock, default_data=None)
-            profile = _normalize_stored_profile(raw_data, clean_id)
-            if profile is None:
-                raise CollectionNotFoundError(f"Sammlung '{clean_id}' nicht gefunden.")
+            profile = get_collection(clean_id)
 
-            cleaned_nfo_count = 0
-            unpatched_paths: list[str] = []
-            if cleanup_nfos is not False:
-                target_folded = profile["name"].casefold()
-                for item in profile["items"]:
-                    nfo_path = item["nfo_path"]
-                    if not os.path.exists(nfo_path):
-                        if _is_under_outbox(nfo_path):
-                            continue
-                        unpatched_paths.append(nfo_path)
+        cleaned_nfo_count = 0
+        unpatched_paths: list[str] = []
+        if cleanup_nfos is not False:
+            for item in profile["items"]:
+                nfo_path = item["nfo_path"]
+                if not os.path.exists(nfo_path):
+                    if _is_under_outbox(nfo_path):
                         continue
-
-                    if not _is_regular_allowed_nfo(nfo_path):
-                        unpatched_paths.append(nfo_path)
-                        continue
-
-                    try:
-                        existing_sets = extract_nfo_collections(nfo_path, strict=True)
-                    except (OSError, ET.ParseError, ValueError) as read_err:
-                        log_message(
-                            f"⚠️ [Sammlungen] NFO konnte für Bereinigung nicht gelesen werden ({nfo_path}): {read_err}"
-                        )
-                        unpatched_paths.append(nfo_path)
-                        continue
-
-                    remaining_sets = [
-                        entry for entry in existing_sets if entry["name"].casefold() != target_folded
-                    ]
-                    if len(remaining_sets) == len(existing_sets):
-                        continue
-
-                    ok, msg = patch_nfo_fields(
-                        nfo_path,
-                        {"collections": remaining_sets, "collections_explicit": True},
-                        create_backup=True,
-                    )
-                    if ok:
+                    unpatched_paths.append(nfo_path)
+                    continue
+                ok, msg = patch_nfo_collection_membership(nfo_path, remove_name=profile["name"])
+                if ok:
+                    if msg != "unchanged":
                         cleaned_nfo_count += 1
-                    else:
-                        log_message(f"⚠️ [Sammlungen] NFO-Bereinigung fehlgeschlagen ({nfo_path}): {msg}")
-                        unpatched_paths.append(nfo_path)
+                else:
+                    log_message(f"⚠️ [Sammlungen] NFO-Bereinigung fehlgeschlagen ({nfo_path}): {msg}")
+                    unpatched_paths.append(nfo_path)
 
+        with _collections_lock:
             for candidate in (file_path, file_path + ".bak"):
                 if os.path.exists(candidate) and not os.path.islink(candidate):
                     try:
@@ -800,8 +858,6 @@ def delete_collection(
                         log_message(f"⚠️ [Sammlungen] Datei konnte nicht gelöscht werden ({candidate}): {error}")
                         if candidate == file_path:
                             raise
-
-            bump_profile_state_revision(clean_id)
 
             try:
                 from gui.core.collection_artwork import delete_all_artwork_for_collection
@@ -816,11 +872,7 @@ def delete_collection(
                 except Exception:
                     pass
 
-        result = {
-            "cleaned_nfo_count": cleaned_nfo_count,
-            "unpatched_paths": unpatched_paths,
-        }
-
+        result = {"cleaned_nfo_count": cleaned_nfo_count, "unpatched_paths": unpatched_paths}
         if delete_emby:
             try:
                 from gui.core.emby_connector import delete_collection_in_emby_best_effort
@@ -833,7 +885,6 @@ def delete_collection(
                     safe_msg = "Emby-Löschung fehlgeschlagen (Details aus Sicherheitsgründen unterdrückt)."
                 log_message(f"⚠️ [Sammlungen] Emby-Löschung fehlgeschlagen: {safe_msg}")
                 result["emby_delete"] = {"ok": False, "queued": False, "error": safe_msg}
-
         return result
 
 
@@ -844,11 +895,7 @@ def sync_media_collections(
     media_type: str = "movie",
     title: str = "",
 ) -> int:
-    """Synchronize canonical reverse-index ``items[]`` for ``nfo_path`` across profiles.
-
-    Adds/updates ``nfo_path`` in every matching existing profile and removes it from
-    profiles that are no longer assigned. Returns the number of modified profiles.
-    """
+    """Synchronize canonical reverse-index ``items[]`` for ``nfo_path`` across profiles (serialized per profile)."""
     if not nfo_path:
         return 0
     canonical_nfo = os.path.realpath(os.path.expanduser(nfo_path))
@@ -857,90 +904,77 @@ def sync_media_collections(
         clean_media_type = "movie"
     clean_title = _NAME_CONTROL_RE.sub("", str(title or "")).strip()
 
-    assigned_ids: set[str] = set()
-    assigned_names: set[str] = set()
-    assigned_tmdb_ids: set[str] = set()
+    assigned_ids, assigned_names, assigned_tmdb_ids = set(), set(), set()
     if isinstance(collections, (list, tuple)):
         for raw_entry in collections:
             if isinstance(raw_entry, dict):
-                raw_id = raw_entry.get("id")
-                if isinstance(raw_id, str) and UUID_V4_RE.fullmatch(raw_id):
+                if isinstance(raw_id := raw_entry.get("id"), str) and UUID_V4_RE.fullmatch(raw_id):
                     assigned_ids.add(raw_id)
                 raw_tmdb = raw_entry.get("tmdb_collection_id") or raw_entry.get("tmdbcolid")
-                if raw_tmdb is not None and not isinstance(raw_tmdb, bool):
-                    tid = str(raw_tmdb).strip()
-                    if TMDB_COLLECTION_ID_RE.fullmatch(tid):
-                        assigned_tmdb_ids.add(tid)
-                raw_name = raw_entry.get("name")
-                if raw_name:
+                if raw_tmdb is not None and not isinstance(raw_tmdb, bool) and TMDB_COLLECTION_ID_RE.fullmatch(tid := str(raw_tmdb).strip()):
+                    assigned_tmdb_ids.add(tid)
+                if raw_name := raw_entry.get("name"):
                     assigned_names.add(_NAME_CONTROL_RE.sub("", str(raw_name)).strip().casefold())
-            elif isinstance(raw_entry, str):
-                cleaned = _NAME_CONTROL_RE.sub("", raw_entry).strip()
-                if cleaned:
-                    assigned_names.add(cleaned.casefold())
+            elif isinstance(raw_entry, str) and (cleaned := _NAME_CONTROL_RE.sub("", raw_entry).strip()):
+                assigned_names.add(cleaned.casefold())
     else:
         for entry in normalize_nfo_collections(collections):
             assigned_names.add(entry["name"].casefold())
             if entry.get("tmdb_collection_id"):
                 assigned_tmdb_ids.add(entry["tmdb_collection_id"])
 
+    with _collections_lock:
+        candidate_ids = [p["id"] for p in _load_all_unlocked()]
+
     now = _utc_now_iso()
     updated_count = 0
     failed_profiles: list[str] = []
-    with _collections_lock:
-        profiles = _load_all_unlocked()
-        for profile in profiles:
-            is_assigned = (
-                profile["id"] in assigned_ids
-                or profile["name"].casefold() in assigned_names
-                or (
-                    profile.get("tmdb_collection_id") is not None
-                    and profile["tmdb_collection_id"] in assigned_tmdb_ids
+    for pid in candidate_ids:
+        with get_profile_operation_lock(pid):
+            with _collections_lock:
+                try:
+                    profile = get_collection(pid)
+                except (CollectionNotFoundError, CollectionValidationError):
+                    continue
+                is_assigned = (
+                    profile["id"] in assigned_ids
+                    or profile["name"].casefold() in assigned_names
+                    or (profile.get("tmdb_collection_id") is not None and profile["tmdb_collection_id"] in assigned_tmdb_ids)
                 )
-            )
-            existing_items = profile["items"]
-            existing_idx = None
-            for idx, item in enumerate(existing_items):
-                if os.path.realpath(item["nfo_path"]) == canonical_nfo:
-                    existing_idx = idx
-                    break
+                existing_items = profile["items"]
+                existing_idx = next((idx for idx, it in enumerate(existing_items) if os.path.realpath(it["nfo_path"]) == canonical_nfo), None)
 
-            changed = False
-            if is_assigned:
-                new_item = {
-                    "nfo_path": canonical_nfo,
-                    "media_type": clean_media_type,
-                    "title": clean_title or (existing_items[existing_idx]["title"] if existing_idx is not None else ""),
-                    "updated_at": now,
-                }
-                if existing_idx is not None:
-                    existing_items[existing_idx] = new_item
-                else:
-                    existing_items.append(new_item)
-                changed = True
-            elif existing_idx is not None:
-                del existing_items[existing_idx]
-                changed = True
+                changed = False
+                if is_assigned:
+                    new_item = {
+                        "nfo_path": canonical_nfo,
+                        "media_type": clean_media_type,
+                        "title": clean_title or (existing_items[existing_idx]["title"] if existing_idx is not None else ""),
+                        "updated_at": now,
+                    }
+                    if existing_idx is not None:
+                        existing_items[existing_idx] = new_item
+                    else:
+                        existing_items.append(new_item)
+                    changed = True
+                elif existing_idx is not None:
+                    del existing_items[existing_idx]
+                    changed = True
 
-            if changed:
-                profile["items"] = _normalize_items(existing_items)
-                if profile.get("emby_id") and profile.get("sync_state") in ("local", "synced"):
-                    profile["sync_state"] = "pending"
-                profile["updated_at"] = now
-                if _save_profile_unlocked(profile):
-                    bump_profile_state_revision(profile["id"])
-                    updated_count += 1
-                else:
-                    failed_profiles.append(profile["name"])
+                if changed:
+                    profile["items"] = _normalize_items(existing_items)
+                    if profile.get("emby_id") and profile.get("sync_state") in ("local", "synced"):
+                        profile["sync_state"] = "pending"
+                    profile["updated_at"] = now
+                    if _save_profile_unlocked(profile):
+                        updated_count += 1
+                    else:
+                        failed_profiles.append(profile["name"])
 
     if failed_profiles:
-        msg = (
-            "Sammlungs-Index konnte für folgende Profile nicht gespeichert werden: "
-            + ", ".join(failed_profiles)
-        )
+        msg = "Sammlungs-Index konnte für folgende Profile nicht gespeichert werden: " + ", ".join(failed_profiles)
         log_message(f"⚠️ [Sammlungen] {msg}")
         raise OSError(msg)
-
     return updated_count
 
 
@@ -951,11 +985,7 @@ def promote_collection_item_path(
     media_type: str | None = None,
     title: str | None = None,
 ) -> int:
-    """Promote a temporary Outbox NFO path in-place to its canonical NAS NFO path.
-
-    Prevents Outbox + NAS double counting across ``items[]``. Returns the number of
-    updated collection profiles.
-    """
+    """Promote a temporary Outbox NFO path in-place to its canonical NAS NFO path (serialized per profile)."""
     if not old_outbox_nfo_path or not new_nas_nfo_path:
         return 0
     old_real = os.path.realpath(os.path.expanduser(old_outbox_nfo_path))
@@ -964,59 +994,56 @@ def promote_collection_item_path(
         return 0
 
     clean_media_type = None
-    if media_type is not None:
-        cand = str(media_type).strip().lower()
-        if cand in VALID_MEDIA_TYPES:
-            clean_media_type = cand
-    clean_title = (
-        _NAME_CONTROL_RE.sub("", str(title)).strip() if title is not None else None
-    )
+    if media_type is not None and (cand := str(media_type).strip().lower()) in VALID_MEDIA_TYPES:
+        clean_media_type = cand
+    clean_title = _NAME_CONTROL_RE.sub("", str(title)).strip() if title is not None else None
+
+    with _collections_lock:
+        candidate_ids = [p["id"] for p in _load_all_unlocked()]
 
     now = _utc_now_iso()
     promoted_count = 0
     failed_profiles: list[str] = []
-    with _collections_lock:
-        for profile in _load_all_unlocked():
-            items = profile["items"]
-            old_idx = None
-            new_idx = None
-            for idx, item in enumerate(items):
-                item_real = os.path.realpath(item["nfo_path"])
-                if item_real == old_real:
-                    old_idx = idx
-                elif item_real == new_real:
-                    new_idx = idx
+    for pid in candidate_ids:
+        with get_profile_operation_lock(pid):
+            with _collections_lock:
+                try:
+                    profile = get_collection(pid)
+                except (CollectionNotFoundError, CollectionValidationError):
+                    continue
+                items = profile["items"]
+                old_idx = new_idx = None
+                for idx, item in enumerate(items):
+                    item_real = os.path.realpath(item["nfo_path"])
+                    if item_real == old_real:
+                        old_idx = idx
+                    elif item_real == new_real:
+                        new_idx = idx
+                if old_idx is None:
+                    continue
 
-            if old_idx is None:
-                continue
+                old_item = items[old_idx]
+                promoted_item = {
+                    "nfo_path": new_real,
+                    "media_type": clean_media_type or old_item.get("media_type") or "movie",
+                    "title": clean_title if clean_title else (old_item.get("title") or ""),
+                    "updated_at": now,
+                }
+                if new_idx is not None:
+                    items[new_idx] = promoted_item
+                    del items[old_idx]
+                else:
+                    items[old_idx] = promoted_item
 
-            old_item = items[old_idx]
-            promoted_item = {
-                "nfo_path": new_real,
-                "media_type": clean_media_type or old_item.get("media_type") or "movie",
-                "title": clean_title if clean_title else (old_item.get("title") or ""),
-                "updated_at": now,
-            }
-            if new_idx is not None:
-                items[new_idx] = promoted_item
-                del items[old_idx]
-            else:
-                items[old_idx] = promoted_item
-
-            profile["items"] = _normalize_items(items)
-            profile["updated_at"] = now
-            if _save_profile_unlocked(profile):
-                bump_profile_state_revision(profile["id"])
-                promoted_count += 1
-            else:
-                failed_profiles.append(profile["name"])
+                profile["items"] = _normalize_items(items)
+                profile["updated_at"] = now
+                if _save_profile_unlocked(profile):
+                    promoted_count += 1
+                else:
+                    failed_profiles.append(profile["name"])
 
     if failed_profiles:
-        msg = (
-            "Sammlungs-Promotion konnte für folgende Profile nicht gespeichert werden: "
-            + ", ".join(failed_profiles)
-        )
+        msg = "Sammlungs-Promotion konnte für folgende Profile nicht gespeichert werden: " + ", ".join(failed_profiles)
         log_message(f"⚠️ [Sammlungen] {msg}")
         raise OSError(msg)
-
     return promoted_count
