@@ -2,6 +2,10 @@
 
 Hier befindet sich die kumulative Historie des projektfortschritts, ausgelagert aus `STAND.md`.
 
+## 2026-12-18 — `ROADMAP #116/#118` Doku-Ergänzung: Emby-Timing-Nachlauf, Namensdrift-Erkennung & Import-Dialog-Schließen (PR #206)
+
+- **Dokumentation & Abnahme (`d35a19f`, `d14c504`, Squash-Merge `849a5cb`):** Huckepack-Übertrag `#205` in `VERLAUF.md` (`1210` Bytes, SHA-256 verifiziert). Ergänzt in `ROADMAP.md` unter `#116` das schlüssige Schließen im `#collections-import-dialog` bei `0` gewählten Übernahmen (*Überspringen*) samt Warnung gegen das Umbiegen bestehender `emby_id`-Verknüpfungen auf kleinere NFO-Duplikate sowie unter `#118` den verzögerten `emby_pending`-Auto-Drain nach Dateitransfer / vor `preview_import()` und die Erkennung direkt in Emby umbenannter BoxSets (`emby_id`-Namensdrift). Unabhängiges End-`HEAD`-Review (`VERDICT: APPROVE`, `0` Findings, `PRE == POST`), `406/406` Frontend-Tests und Main-CI (`50313299949`, `50313300034`) grün.
+
 ## 2026-12-18 — `ROADMAP #119` Nachbesserung: Mittiges Einscrollen der Thema-Bubble im Schlagwort-Dialog (PR #205)
 
 - **Umsetzung, Abnahme & Live-Rollout (`f22c733`, `dbb6ccf`, Squash-Merge `4067640`):** Huckepack-Übertrag `#204` in `VERLAUF.md` (`2039` Bytes, SHA-256 verifiziert). In `gui/static/js/nfo_editor.js` (`openCollectionsKeywordsDialog`) zentriert ein Klick auf eine `⚡ Thema:`-Impuls-Bubble (`focusTag`) die gesamte `.mw-keywords-tag-row.is-focused-tag` per `scrollIntoView({ block: "center", inline: "nearest" })` (Cold-Cache, Warm-Cache & `requestAnimationFrame`-Nachlauf mit `isCur()`-/`isConnected === false`-Guards), fokussiert das Ziel-Control mit `focus({ preventScroll: true })` (inkl. Fallback) und setzt `bodyEl.scrollTop = 0` beim normalen Öffnen ohne `focusTag` zurück (`?v=151` synchron über `index.html`, `app.js`, `film_wizard.js`). Gate A2 (`light` + externer Reviewer, `APPROVED` R1), unabhängiges End-`HEAD`-Review (`VERDICT: APPROVE`, `0` Findings, `PRE == POST`), `406/406` Frontend- & `730/730` Backend-Tests, Main-CI (`50304024442`, `50304024470`), `scripts/refresh_graphify.sh` und Live-Rollout auf `nas-ts` (`app.js?v=151`, `sha256:6d96aa533d15...`, `healthz` ok).

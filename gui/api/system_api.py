@@ -1,7 +1,17 @@
 from gui.core.helpers import get_folder_size_bytes
 import os, sys, json, time, shutil, subprocess, urllib, threading
 from flask import Blueprint, request, jsonify, Response, send_from_directory
-from gui.core.utils import load_settings, save_settings, clean_show_name, load_show_profile, save_show_profile, load_konv_history, get_runtime_capabilities, MW_APP_VERSION
+from gui.core.utils import (
+    load_settings,
+    save_settings,
+    clean_show_name,
+    load_show_profile,
+    save_show_profile,
+    load_konv_history,
+    get_runtime_capabilities,
+    MW_APP_VERSION,
+    _is_forbidden_allowed_root,
+)
 from gui.core.helpers import *
 from gui.core.helpers import log_queue
 from gui.core.transfers import *
@@ -99,6 +109,34 @@ def handle_api_capabilities():
 def handle_api_healthz():
     return jsonify({"ok": True})
 
+def _find_forbidden_settings_path(params: dict) -> tuple[str, str] | None:
+    """Return ``(field_name, raw_path)`` if any non-empty settings path targets a forbidden root."""
+    for field_name in ("inbox_dir", "outbox_dir", "nas_root", "pcloud_dir"):
+        if field_name in params:
+            val = params.get(field_name)
+            if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
+                return field_name, val.strip()
+
+    if isinstance(params.get("storage_targets"), list):
+        for target in params["storage_targets"]:
+            if not isinstance(target, dict):
+                continue
+            for path_key in ("root_path", "path"):
+                val = target.get(path_key)
+                if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
+                    return "storage_targets", val.strip()
+
+    for list_field in ("import_sources", "local_download_folders"):
+        entries = params.get(list_field)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            val = entry if isinstance(entry, str) else (entry.get("path") if isinstance(entry, dict) else None)
+            if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
+                return list_field, val.strip()
+    return None
+
+
 @system_api.route('/settings', methods=['GET', 'POST'])
 def handle_api_settings():
     from gui.core.persistence import update_settings, save_env_keys, load_env_keys, mask_credential, is_masked
@@ -109,6 +147,8 @@ def handle_api_settings():
             params = request.get_json() or {}
         except Exception:
             params = {}
+
+        current_settings = load_settings()
 
         # Validate key fields: reject masked values and whitespace-only values
         key_fields = ["tmdb_api_key", "tvdb_api_key", "emby_api_key", "telegram_token", "telegram_chat_id", "whatsapp_apikey", "whatsapp_phone"]
@@ -131,13 +171,14 @@ def handle_api_settings():
                         params[k] = val.strip()
                 field_feedback[k] = {"status": "saved"}
 
-        # Validate Emby base URL (LAN/Tailscale whitelist + DNS check) before persisting
+        # Validate Emby base URL (LAN/Tailscale whitelist + bounded DNS check, W2 skip for unchanged canonical hostname)
         if "emby_url" in params:
             raw_emby_url = params.get("emby_url")
             if raw_emby_url is None or (isinstance(raw_emby_url, str) and not raw_emby_url.strip()):
                 params["emby_url"] = ""
             else:
                 from gui.core.emby_client import (
+                    DEFAULT_DNS_TIMEOUT,
                     EmbyConnectionError,
                     EmbyValidationError,
                     resolve_and_validate_ips,
@@ -145,14 +186,27 @@ def handle_api_settings():
                 )
                 try:
                     url_info = validate_emby_url(raw_emby_url)
-                    resolve_and_validate_ips(
-                        url_info["host"],
-                        url_info["port"],
-                        is_ip_literal=url_info["is_ip_literal"],
-                    )
+                    skip_dns = False
+                    if not url_info["is_ip_literal"]:
+                        saved_url = current_settings.get("emby_url")
+                        if isinstance(saved_url, str) and saved_url.strip():
+                            try:
+                                saved_info = validate_emby_url(saved_url)
+                                skip_dns = (saved_info["normalized_url"] == url_info["normalized_url"])
+                            except EmbyValidationError:
+                                skip_dns = False
+                    if not skip_dns:
+                        resolve_and_validate_ips(
+                            url_info["host"],
+                            url_info["port"],
+                            is_ip_literal=url_info["is_ip_literal"],
+                            dns_timeout=DEFAULT_DNS_TIMEOUT,
+                        )
                     params["emby_url"] = url_info["normalized_url"]
                 except (EmbyValidationError, EmbyConnectionError) as exc:
                     return jsonify({"error": str(exc), "field": "emby_url"}), 400
+
+        # Strict boolean type validation MUST run before any http:// TLS reset
         for bool_key in ("emby_enabled", "emby_allow_self_signed"):
             if bool_key in params:
                 if not isinstance(params[bool_key], bool):
@@ -160,6 +214,24 @@ def handle_api_settings():
                         "error": f"Ungültiger Wert für '{bool_key}': Boolean (true/false) erwartet.",
                         "field": bool_key,
                     }), 400
+
+        # Force emby_allow_self_signed=False whenever the effective emby_url is empty or non-HTTPS
+        effective_emby_url = (
+            params["emby_url"]
+            if "emby_url" in params
+            else str(current_settings.get("emby_url") or "").strip()
+        )
+        if not effective_emby_url or not effective_emby_url.lower().startswith("https://"):
+            params["emby_allow_self_signed"] = False
+
+        # Reject forbidden system/config/app/persistence roots before persisting .env or settings.json
+        forbidden_hit = _find_forbidden_settings_path(params)
+        if forbidden_hit is not None:
+            bad_field, bad_path = forbidden_hit
+            return jsonify({
+                "error": f"Der Pfad '{bad_path}' ist als System-, App- oder Konfigurationsverzeichnis für '{bad_field}' nicht erlaubt.",
+                "field": bad_field,
+            }), 400
 
         # Extract env variables from params
         env_updates = {}
@@ -179,7 +251,7 @@ def handle_api_settings():
             if "TMDB_API_KEY" in env_updates or "TVDB_API_KEY" in env_updates:
                 mw_metadata.reload_metadata_keys()
 
-        old_inbox_dir = load_settings().get("inbox_dir")
+        old_inbox_dir = current_settings.get("inbox_dir")
 
         def mutate(data):
             for k, v in params.items():
@@ -1208,7 +1280,16 @@ def handle_api_collections():
 
     if request.method == 'GET':
         try:
-            return jsonify({"collections": list_collections()}), 200
+            from gui.core.emby_pending import list_pending_entries
+            settings = load_settings()
+            media_server = str(settings.get("media_server") or "").strip().lower()
+            emby_enabled = bool(media_server == "emby" and settings.get("emby_enabled"))
+            return jsonify({
+                "collections": list_collections(),
+                "emby_pending_count": len(list_pending_entries()),
+                "media_server": media_server,
+                "emby_enabled": emby_enabled,
+            }), 200
         except Exception as exc:
             log_message(f"⚠️ [Sammlungen] Auflisten fehlgeschlagen: {exc}")
             return jsonify({"status": "error", "error": str(exc), "message": str(exc)}), 500
@@ -1439,7 +1520,7 @@ def handle_api_collections_emby_test():
         return jsonify({"status": "error", "ok": False, "error": msg, "message": msg}), 429
 
     from gui.core.emby_client import EmbyError, EmbyValidationError, sanitize_emby_text, validate_emby_api_key, validate_emby_url
-    from gui.core.emby_connector import EmbyConnector
+    from gui.core.emby_connector import EmbyConnector, detect_emby_path_mapping
     from gui.core.persistence import is_masked, load_env_keys
 
     params = request.get_json(silent=True) or {}
@@ -1447,6 +1528,28 @@ def handle_api_collections_emby_test():
         params = {}
     settings = load_settings()
     env_keys = load_env_keys()
+
+    effective_settings = dict(settings)
+    has_nas_root_override = "nas_root" in params and isinstance(params.get("nas_root"), str)
+    has_targets_override = "storage_targets" in params and isinstance(params.get("storage_targets"), list)
+    if has_nas_root_override:
+        effective_settings["nas_root"] = params["nas_root"]
+    if has_targets_override:
+        effective_settings["storage_targets"] = [t for t in params["storage_targets"] if isinstance(t, dict)]
+    elif has_nas_root_override and isinstance(settings.get("storage_targets"), list):
+        copied_targets = []
+        for target in settings["storage_targets"]:
+            if not isinstance(target, dict):
+                continue
+            target_copy = dict(target)
+            t_id = str(target_copy.get("id") or "").strip().lower()
+            t_type = str(target_copy.get("type") or "").strip().lower()
+            if (t_id == "nas" or t_type == "nas") and target_copy.get("enabled") is not False:
+                target_copy["root_path"] = params["nas_root"]
+            copied_targets.append(target_copy)
+        effective_settings["storage_targets"] = copied_targets
+    if "sync_categories" in params and isinstance(params.get("sync_categories"), list):
+        effective_settings["sync_categories"] = [c for c in params["sync_categories"] if isinstance(c, dict)]
 
     raw_url = params.get("emby_url") if "emby_url" in params else settings.get("emby_url", "")
     if isinstance(raw_url, str):
@@ -1463,13 +1566,16 @@ def handle_api_collections_emby_test():
         allow_self_signed = bool(settings.get("emby_allow_self_signed", False))
 
     try:
-        validated_url = validate_emby_url(raw_url)["normalized_url"]
+        url_info = validate_emby_url(raw_url)
+        validated_url = url_info["normalized_url"]
+        effective_allow_self_signed = allow_self_signed if url_info["scheme"] == "https" else False
         validated_key = validate_emby_api_key(str(raw_key or ""), allow_empty=False)
-        connector = EmbyConnector(validated_url, validated_key, allow_self_signed=allow_self_signed)
+        connector = EmbyConnector(validated_url, validated_key, allow_self_signed=effective_allow_self_signed)
         info = connector.health_check()
         if not info.get("ok"):
             return jsonify({"status": "error", **info}), 502
-        return jsonify({"status": "success", **info}), 200
+        path_mapping = detect_emby_path_mapping(effective_settings, info.get("locations") or [])
+        return jsonify({"status": "success", **info, "path_mapping": path_mapping}), 200
     except EmbyValidationError as exc:
         msg = sanitize_emby_text(str(exc), str(raw_key or ""))
         return jsonify({"status": "error", "ok": False, "error": msg, "message": msg}), 400

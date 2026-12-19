@@ -87,6 +87,191 @@ def map_path_prefix(path: str, source_prefix: str, target_prefix: str) -> str:
     return (dst + norm[len(src):]) if norm.startswith(src + "/") else norm
 
 
+def _resolve_primary_nas_root(settings: dict) -> tuple[str, str]:
+    """Return ``(normalized_local_root, nas_target_id)`` from storage_targets or nas_root fallback."""
+    targets = settings.get("storage_targets")
+    if isinstance(targets, list):
+        nas_by_id = None
+        nas_by_type = None
+        for target in targets:
+            if not isinstance(target, dict) or target.get("enabled") is False:
+                continue
+            raw_root = str(target.get("root_path") or target.get("path") or "").strip()
+            if not raw_root:
+                continue
+            t_id = str(target.get("id") or "").strip()
+            t_type = str(target.get("type") or "").strip().lower()
+            if t_id.lower() == "nas" and nas_by_id is None:
+                nas_by_id = (_norm_slash(raw_root), t_id)
+            elif t_type == "nas" and nas_by_type is None:
+                nas_by_type = (_norm_slash(raw_root), t_id)
+        if nas_by_id is not None:
+            return nas_by_id
+        if nas_by_type is not None:
+            return nas_by_type
+    return _norm_slash(settings.get("nas_root") or ""), "nas"
+
+
+def detect_emby_path_mapping(settings: dict, emby_locations: list[str]) -> dict:
+    """Deterministically detect local->Emby root prefix mapping via leading category sub-prefixes."""
+    empty_result = {
+        "status": "no_match",
+        "local_prefix": "",
+        "remote_prefix": "",
+        "examples": [],
+        "candidates": [],
+        "unmatched_categories": [],
+    }
+    if not isinstance(settings, dict) or not isinstance(emby_locations, list):
+        return dict(empty_result)
+
+    local_root, nas_target_id = _resolve_primary_nas_root(settings)
+    if not local_root or local_root == "/":
+        return dict(empty_result)
+
+    clean_locs: list[str] = []
+    seen_locs: set[str] = set()
+    for raw_loc in emby_locations:
+        if not isinstance(raw_loc, str):
+            continue
+        loc = _norm_slash(raw_loc)
+        if not loc or loc == "/":
+            continue
+        loc_cf = loc.casefold()
+        if loc_cf not in seen_locs:
+            seen_locs.add(loc_cf)
+            clean_locs.append(loc)
+    if not clean_locs:
+        return dict(empty_result)
+
+    active_categories: list[tuple[str, str, list[str]]] = []
+    for cat in settings.get("sync_categories") or []:
+        if not isinstance(cat, dict) or cat.get("enabled") is False:
+            continue
+        cat_targets = cat.get("targets") if isinstance(cat.get("targets"), dict) else {}
+        raw_sub = (
+            cat_targets.get(nas_target_id)
+            or cat_targets.get("nas")
+            or cat.get("nas_sub")
+            or ""
+        )
+        sub_norm = _norm_slash(str(raw_sub)).strip("/")
+        if not sub_norm:
+            continue
+        sub_segs = [seg for seg in sub_norm.split("/") if seg and seg != "."]
+        if not sub_segs or ".." in sub_segs:
+            continue
+        cat_name = str(cat.get("name") or sub_norm).strip() or sub_norm
+        active_categories.append((cat_name, "/".join(sub_segs), sub_segs))
+    if not active_categories:
+        return dict(empty_result)
+
+    by_remote_cf: dict[str, str] = {}
+    examples_by_remote: dict[str, list[dict[str, str]]] = {}
+    seen_examples_by_remote: dict[str, set[tuple[str, str]]] = {}
+
+    for cat_name, _sub_norm, sub_segs in active_categories:
+        sub_segs_cf = [seg.casefold() for seg in sub_segs]
+        for loc in clean_locs:
+            is_abs_posix = loc.startswith("/")
+            loc_parts = [part for part in loc.split("/") if part]
+            loc_parts_cf = [part.casefold() for part in loc_parts]
+            for prefix_len in range(len(sub_segs), 0, -1):
+                if len(loc_parts) <= prefix_len:
+                    continue
+                if loc_parts_cf[-prefix_len:] != sub_segs_cf[:prefix_len]:
+                    continue
+                rem_parts = loc_parts[:-prefix_len]
+                rem_prefix = _norm_slash(("/" + "/".join(rem_parts)) if is_abs_posix else "/".join(rem_parts))
+                if not rem_prefix or rem_prefix == "/":
+                    continue
+                rem_cf = rem_prefix.casefold()
+                by_remote_cf.setdefault(rem_cf, rem_prefix)
+                local_ex = f"{local_root}/{'/'.join(sub_segs[:prefix_len])}"
+                ex_key = (local_ex.casefold(), loc.casefold())
+                seen_ex = seen_examples_by_remote.setdefault(rem_cf, set())
+                if ex_key not in seen_ex:
+                    seen_ex.add(ex_key)
+                    examples_by_remote.setdefault(rem_cf, []).append({
+                        "category": cat_name,
+                        "local_path": local_ex,
+                        "emby_path": loc,
+                    })
+                break
+
+    if not by_remote_cf:
+        return dict(empty_result)
+
+    if len(by_remote_cf) > 1:
+        candidates = [
+            {
+                "local_prefix": local_root,
+                "remote_prefix": rem_prefix,
+                "examples": examples_by_remote.get(rem_cf, [])[:3],
+            }
+            for rem_cf, rem_prefix in by_remote_cf.items()
+        ]
+        return {
+            "status": "ambiguous",
+            "local_prefix": "",
+            "remote_prefix": "",
+            "examples": [],
+            "candidates": candidates,
+            "unmatched_categories": [],
+        }
+
+    rem_cf, remote_prefix = next(iter(by_remote_cf.items()))
+    is_identical = local_root.casefold() == rem_cf
+    mapped_base = local_root if is_identical else remote_prefix
+    clean_locs_cf = [loc.casefold() for loc in clean_locs]
+
+    unmatched_categories: list[str] = []
+    seen_unmatched: set[str] = set()
+    for cat_name, sub_norm, _sub_segs in active_categories:
+        mapped_cat_cf = _norm_slash(f"{mapped_base}/{sub_norm}").casefold()
+        covered = any(
+            mapped_cat_cf == loc_cf or mapped_cat_cf.startswith(loc_cf + "/")
+            for loc_cf in clean_locs_cf
+        )
+        if not covered and cat_name not in seen_unmatched:
+            seen_unmatched.add(cat_name)
+            unmatched_categories.append(cat_name)
+
+    all_examples = examples_by_remote.get(rem_cf, [])
+    picked_examples: list[dict[str, str]] = []
+    seen_cats: set[str] = set()
+    for ex in all_examples:
+        if ex["category"] not in seen_cats:
+            seen_cats.add(ex["category"])
+            picked_examples.append(ex)
+            if len(picked_examples) >= 3:
+                break
+    if len(picked_examples) < 3:
+        for ex in all_examples:
+            if ex not in picked_examples:
+                picked_examples.append(ex)
+                if len(picked_examples) >= 3:
+                    break
+
+    if is_identical:
+        return {
+            "status": "identical",
+            "local_prefix": "",
+            "remote_prefix": "",
+            "examples": picked_examples,
+            "candidates": [],
+            "unmatched_categories": unmatched_categories,
+        }
+    return {
+        "status": "detected",
+        "local_prefix": local_root,
+        "remote_prefix": remote_prefix,
+        "examples": picked_examples,
+        "candidates": [],
+        "unmatched_categories": unmatched_categories,
+    }
+
+
 def _norm_pids(raw_pids) -> dict[str, str]:
     if not isinstance(raw_pids, dict):
         return {}
@@ -906,6 +1091,8 @@ class EmbyConnector:
                 "tmdb_collection_id": tmdb_id, "status": status,
                 "local_profile_id": local_match["id"] if local_match else None,
                 "local_profile_name": local_match["name"] if local_match else None,
+                "local_profile_emby_id": (local_match.get("emby_id") or None) if local_match else None,
+                "local_profile_item_count": len(local_match.get("items") or []) if local_match else 0,
                 "child_count": int(boxset.get("ChildCount") or len(matched) + len(unmatched)),
                 "matched_items": matched, "unmatched_items": unmatched,
                 "has_primary_image": bool(img_tags.get("Primary")), "has_backdrop_image": bool(bd_tags),
