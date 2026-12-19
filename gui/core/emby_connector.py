@@ -1,28 +1,36 @@
-"""Emby media-server connector, NullConnector, factory, sync & import (ROADMAP #113)."""
+"""Emby media-server connector, single two-way reconciler & background sync (ROADMAP #113/#117/#118)."""
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
+import threading
 import xml.etree.ElementTree as ET
 
 from gui.core.collection_artwork import (
     MAX_COLLECTION_ARTWORK_BYTES,
+    compute_collection_artwork_sha256,
     process_and_save_artwork_bytes,
     read_collection_artwork_bytes,
-    was_artwork_deleted,
+    sha256_bytes,
 )
 from gui.core.collections import (
     CollectionNotFoundError,
     CollectionValidationError,
     TMDB_COLLECTION_ID_RE,
     _collections_lock,
+    _is_under_outbox,
+    _utc_now_iso,
     create_collection,
+    delete_collection,
     get_collection,
-    get_collection_with_state_revision,
     get_profile_operation_lock,
     list_collections,
+    patch_nfo_collection_membership,
+    update_collection,
     update_collection_sync_metadata,
+    validate_collection_id,
 )
 from gui.core.emby_client import (
     EmbyAuthError,
@@ -30,31 +38,31 @@ from gui.core.emby_client import (
     EmbyConflictError,
     EmbyConnectionError,
     EmbyError,
-    EmbyHttpError,
     EmbyNotFoundError,
     EmbyValidationError,
     sanitize_emby_text,
 )
 from gui.core.emby_pending import (
     PendingStoreError,
-    clear_pending_and_mark_conflict,
+    add_delete_tombstone,
     clear_pending_for_profile,
-    enqueue_pending,
-    enqueue_pending_and_set_state,
-    get_pending_for_profile,
-    list_pending_entries,
-    pending_entry_key,
-    reconcile_pending_and_sync_state,
-    remove_pending_entry,
-    remove_pending_keys,
-    update_pending_attempt,
-    update_pending_attempt_and_set_state,
+    has_delete_tombstone,
+    list_delete_tombstones,
+    remove_delete_tombstone,
+    update_delete_tombstone_attempt,
 )
 from gui.core.helpers import log_message
 from gui.core.persistence import load_env_keys, load_settings
 
 _EMBY_DTO_LIST_FIELDS = ("Genres", "Tags", "TagItems", "LockedFields", "Studios", "People")
-_UNSET = object()
+_UNSANITIZABLE_EMBY_ERROR = "Emby-Vorgang fehlgeschlagen (Details aus Sicherheitsgründen unterdrückt)."
+
+# Fixed lock hierarchy: _reconcile_all_lock -> profile_op_lock(pid) -> _collections_lock -> _pending_lock.
+_reconcile_all_lock = threading.Lock()
+_bg_sync_lock = threading.Lock()
+_bg_sync_timer: threading.Timer | None = None
+_bg_sync_gen = 0
+_BG_SYNC_MAX_RETRIES = 4
 
 
 def _norm_slash(path: str) -> str:
@@ -69,12 +77,19 @@ def _path_stem(path: str) -> str:
     return os.path.splitext(os.path.basename(norm))[0].casefold() if norm else ""
 
 
-def _profile_canonical_item_paths(profile: dict) -> set[str]:
-    return {
-        os.path.realpath(os.path.expanduser(it.get("nfo_path") or ""))
-        for it in (profile.get("items") or [])
-        if it.get("nfo_path")
-    }
+def _canonical_path(path: str) -> str:
+    return os.path.realpath(os.path.expanduser(path)) if path else ""
+
+
+def _nas_items(profile: dict) -> list[dict]:
+    return [
+        it for it in (profile.get("items") or [])
+        if it.get("nfo_path") and not _is_under_outbox(it["nfo_path"])
+    ]
+
+
+def _canonical_nas_paths(profile: dict) -> list[str]:
+    return sorted({_canonical_path(it["nfo_path"]) for it in _nas_items(profile)})
 
 
 def map_path_prefix(path: str, source_prefix: str, target_prefix: str) -> str:
@@ -91,16 +106,14 @@ def _resolve_primary_nas_root(settings: dict) -> tuple[str, str]:
     """Return ``(normalized_local_root, nas_target_id)`` from storage_targets or nas_root fallback."""
     targets = settings.get("storage_targets")
     if isinstance(targets, list):
-        nas_by_id = None
-        nas_by_type = None
+        nas_by_id = nas_by_type = None
         for target in targets:
             if not isinstance(target, dict) or target.get("enabled") is False:
                 continue
             raw_root = str(target.get("root_path") or target.get("path") or "").strip()
             if not raw_root:
                 continue
-            t_id = str(target.get("id") or "").strip()
-            t_type = str(target.get("type") or "").strip().lower()
+            t_id, t_type = str(target.get("id") or "").strip(), str(target.get("type") or "").strip().lower()
             if t_id.lower() == "nas" and nas_by_id is None:
                 nas_by_id = (_norm_slash(raw_root), t_id)
             elif t_type == "nas" and nas_by_type is None:
@@ -114,72 +127,49 @@ def _resolve_primary_nas_root(settings: dict) -> tuple[str, str]:
 
 def detect_emby_path_mapping(settings: dict, emby_locations: list[str]) -> dict:
     """Deterministically detect local->Emby root prefix mapping via leading category sub-prefixes."""
-    empty_result = {
-        "status": "no_match",
-        "local_prefix": "",
-        "remote_prefix": "",
-        "examples": [],
-        "candidates": [],
-        "unmatched_categories": [],
-    }
+    empty = {"status": "no_match", "local_prefix": "", "remote_prefix": "", "examples": [], "candidates": [], "unmatched_categories": []}
     if not isinstance(settings, dict) or not isinstance(emby_locations, list):
-        return dict(empty_result)
-
+        return dict(empty)
     local_root, nas_target_id = _resolve_primary_nas_root(settings)
     if not local_root or local_root == "/":
-        return dict(empty_result)
+        return dict(empty)
 
-    clean_locs: list[str] = []
-    seen_locs: set[str] = set()
+    clean_locs, seen_locs = [], set()
     for raw_loc in emby_locations:
         if not isinstance(raw_loc, str):
             continue
         loc = _norm_slash(raw_loc)
-        if not loc or loc == "/":
-            continue
-        loc_cf = loc.casefold()
-        if loc_cf not in seen_locs:
-            seen_locs.add(loc_cf)
+        if loc and loc != "/" and loc.casefold() not in seen_locs:
+            seen_locs.add(loc.casefold())
             clean_locs.append(loc)
     if not clean_locs:
-        return dict(empty_result)
+        return dict(empty)
 
     active_categories: list[tuple[str, str, list[str]]] = []
     for cat in settings.get("sync_categories") or []:
         if not isinstance(cat, dict) or cat.get("enabled") is False:
             continue
         cat_targets = cat.get("targets") if isinstance(cat.get("targets"), dict) else {}
-        raw_sub = (
-            cat_targets.get(nas_target_id)
-            or cat_targets.get("nas")
-            or cat.get("nas_sub")
-            or ""
-        )
+        raw_sub = cat_targets.get(nas_target_id) or cat_targets.get("nas") or cat.get("nas_sub") or ""
         sub_norm = _norm_slash(str(raw_sub)).strip("/")
-        if not sub_norm:
-            continue
         sub_segs = [seg for seg in sub_norm.split("/") if seg and seg != "."]
         if not sub_segs or ".." in sub_segs:
             continue
-        cat_name = str(cat.get("name") or sub_norm).strip() or sub_norm
-        active_categories.append((cat_name, "/".join(sub_segs), sub_segs))
+        active_categories.append((str(cat.get("name") or sub_norm).strip() or sub_norm, "/".join(sub_segs), sub_segs))
     if not active_categories:
-        return dict(empty_result)
+        return dict(empty)
 
     by_remote_cf: dict[str, str] = {}
     examples_by_remote: dict[str, list[dict[str, str]]] = {}
-    seen_examples_by_remote: dict[str, set[tuple[str, str]]] = {}
-
+    seen_ex_by_remote: dict[str, set[tuple[str, str]]] = {}
     for cat_name, _sub_norm, sub_segs in active_categories:
-        sub_segs_cf = [seg.casefold() for seg in sub_segs]
+        sub_segs_cf = [s.casefold() for s in sub_segs]
         for loc in clean_locs:
             is_abs_posix = loc.startswith("/")
-            loc_parts = [part for part in loc.split("/") if part]
-            loc_parts_cf = [part.casefold() for part in loc_parts]
+            loc_parts = [p for p in loc.split("/") if p]
+            loc_parts_cf = [p.casefold() for p in loc_parts]
             for prefix_len in range(len(sub_segs), 0, -1):
-                if len(loc_parts) <= prefix_len:
-                    continue
-                if loc_parts_cf[-prefix_len:] != sub_segs_cf[:prefix_len]:
+                if len(loc_parts) <= prefix_len or loc_parts_cf[-prefix_len:] != sub_segs_cf[:prefix_len]:
                     continue
                 rem_parts = loc_parts[:-prefix_len]
                 rem_prefix = _norm_slash(("/" + "/".join(rem_parts)) if is_abs_posix else "/".join(rem_parts))
@@ -189,87 +179,47 @@ def detect_emby_path_mapping(settings: dict, emby_locations: list[str]) -> dict:
                 by_remote_cf.setdefault(rem_cf, rem_prefix)
                 local_ex = f"{local_root}/{'/'.join(sub_segs[:prefix_len])}"
                 ex_key = (local_ex.casefold(), loc.casefold())
-                seen_ex = seen_examples_by_remote.setdefault(rem_cf, set())
-                if ex_key not in seen_ex:
-                    seen_ex.add(ex_key)
-                    examples_by_remote.setdefault(rem_cf, []).append({
-                        "category": cat_name,
-                        "local_path": local_ex,
-                        "emby_path": loc,
-                    })
+                if ex_key not in seen_ex_by_remote.setdefault(rem_cf, set()):
+                    seen_ex_by_remote[rem_cf].add(ex_key)
+                    examples_by_remote.setdefault(rem_cf, []).append({"category": cat_name, "local_path": local_ex, "emby_path": loc})
                 break
 
     if not by_remote_cf:
-        return dict(empty_result)
-
+        return dict(empty)
     if len(by_remote_cf) > 1:
-        candidates = [
-            {
-                "local_prefix": local_root,
-                "remote_prefix": rem_prefix,
-                "examples": examples_by_remote.get(rem_cf, [])[:3],
-            }
-            for rem_cf, rem_prefix in by_remote_cf.items()
-        ]
         return {
+            **empty,
             "status": "ambiguous",
-            "local_prefix": "",
-            "remote_prefix": "",
-            "examples": [],
-            "candidates": candidates,
-            "unmatched_categories": [],
+            "candidates": [{"local_prefix": local_root, "remote_prefix": rp, "examples": examples_by_remote.get(rcf, [])[:3]} for rcf, rp in by_remote_cf.items()],
         }
 
     rem_cf, remote_prefix = next(iter(by_remote_cf.items()))
     is_identical = local_root.casefold() == rem_cf
     mapped_base = local_root if is_identical else remote_prefix
     clean_locs_cf = [loc.casefold() for loc in clean_locs]
-
-    unmatched_categories: list[str] = []
-    seen_unmatched: set[str] = set()
-    for cat_name, sub_norm, _sub_segs in active_categories:
+    unmatched: list[str] = []
+    for cat_name, sub_norm, _ in active_categories:
         mapped_cat_cf = _norm_slash(f"{mapped_base}/{sub_norm}").casefold()
-        covered = any(
-            mapped_cat_cf == loc_cf or mapped_cat_cf.startswith(loc_cf + "/")
-            for loc_cf in clean_locs_cf
-        )
-        if not covered and cat_name not in seen_unmatched:
-            seen_unmatched.add(cat_name)
-            unmatched_categories.append(cat_name)
+        if not any(mapped_cat_cf == lcf or mapped_cat_cf.startswith(lcf + "/") for lcf in clean_locs_cf) and cat_name not in unmatched:
+            unmatched.append(cat_name)
 
     all_examples = examples_by_remote.get(rem_cf, [])
-    picked_examples: list[dict[str, str]] = []
-    seen_cats: set[str] = set()
+    picked, seen_cats = [], set()
     for ex in all_examples:
         if ex["category"] not in seen_cats:
             seen_cats.add(ex["category"])
-            picked_examples.append(ex)
-            if len(picked_examples) >= 3:
+            picked.append(ex)
+            if len(picked) >= 3:
                 break
-    if len(picked_examples) < 3:
-        for ex in all_examples:
-            if ex not in picked_examples:
-                picked_examples.append(ex)
-                if len(picked_examples) >= 3:
-                    break
+    for ex in all_examples:
+        if len(picked) >= 3:
+            break
+        if ex not in picked:
+            picked.append(ex)
 
     if is_identical:
-        return {
-            "status": "identical",
-            "local_prefix": "",
-            "remote_prefix": "",
-            "examples": picked_examples,
-            "candidates": [],
-            "unmatched_categories": unmatched_categories,
-        }
-    return {
-        "status": "detected",
-        "local_prefix": local_root,
-        "remote_prefix": remote_prefix,
-        "examples": picked_examples,
-        "candidates": [],
-        "unmatched_categories": unmatched_categories,
-    }
+        return {"status": "identical", "local_prefix": "", "remote_prefix": "", "examples": picked, "candidates": [], "unmatched_categories": unmatched}
+    return {"status": "detected", "local_prefix": local_root, "remote_prefix": remote_prefix, "examples": picked, "candidates": [], "unmatched_categories": unmatched}
 
 
 def _norm_pids(raw_pids) -> dict[str, str]:
@@ -312,6 +262,43 @@ def _extract_nfo_match_hints(nfo_path: str) -> dict:
     return hints
 
 
+def _boxset_tmdb_id(boxset: dict) -> str | None:
+    tid = _norm_pids(boxset.get("ProviderIds")).get("tmdb")
+    return tid if tid and TMDB_COLLECTION_ID_RE.fullmatch(tid) else None
+
+
+def _merge_disk_items(
+    disk_items: list[dict],
+    start_paths: set[str],
+    emby_added: list[dict],
+    *,
+    removed_paths: set[str] | None = None,
+) -> tuple[list[dict], list[str]]:
+    """Merge Emby additions with fresh disk items, preserving ``doku``, Outbox & concurrent additions."""
+    rem = removed_paths or set()
+    merged: list[dict] = []
+    by_path: dict[str, dict] = {}
+    concurrent_nas_added: list[str] = []
+    for item in disk_items:
+        canon = _canonical_path(item.get("nfo_path") or "")
+        if not canon or canon in rem:
+            continue
+        if canon not in by_path:
+            entry = dict(item, nfo_path=canon)
+            by_path[canon] = entry
+            merged.append(entry)
+            if canon not in start_paths and not _is_under_outbox(canon):
+                concurrent_nas_added.append(canon)
+    for item in emby_added:
+        canon = _canonical_path(item.get("nfo_path") or "")
+        if not canon or canon in rem or canon in by_path:
+            continue
+        entry = {"nfo_path": canon, "media_type": item.get("media_type") or "movie", "title": item.get("title") or ""}
+        by_path[canon] = entry
+        merged.append(entry)
+    return merged, concurrent_nas_added
+
+
 class NullMediaServerConnector:
     """No-op connector when Emby is disabled or another unimplemented server is selected."""
 
@@ -327,9 +314,6 @@ class NullMediaServerConnector:
     def delete_collection(self, collection: dict) -> dict:
         return {"ok": False, "skipped": True, "reason": self.reason}
 
-    def import_collection(self, collection: dict) -> dict:
-        return {"ok": False, "skipped": True, "reason": self.reason}
-
     def push_artwork(self, collection: dict, artwork_type: str, jpeg_bytes: bytes) -> dict:
         return {"ok": False, "skipped": True, "reason": self.reason}
 
@@ -338,7 +322,7 @@ class NullMediaServerConnector:
 
 
 class EmbyConnector:
-    """Emby REST connector implementing ``CollectionMediaServerConnector``."""
+    """Emby REST connector implementing ``CollectionMediaServerConnector`` with a single two-way reconciler."""
 
     connector_id = "emby"
 
@@ -374,16 +358,13 @@ class EmbyConnector:
         info = self.client.request_json("GET", "/emby/System/Info")
         if not isinstance(info, dict):
             raise EmbyConnectionError("Ungültige Server-Info-Antwort vom Emby-Server.")
-        server_name = self._safe(info.get("ServerName"))
-        version = self._safe(info.get("Version"))
-        server_id = self._safe(info.get("Id"))
+        server_name, version, server_id = self._safe(info.get("ServerName")), self._safe(info.get("Version")), self._safe(info.get("Id"))
         hint = " · ".join(p for p in (f"Emby {version}" if version else "Emby", server_name) if p)
         return server_name, version, server_id, hint
 
     def health_check(self) -> dict:
         server_name, version, server_id, hint = self._fetch_server_info()
-        locations, seen = [], set()
-        locations_error: str | None = None
+        locations, seen, locations_error = [], set(), None
         try:
             vfolders = self.client.request_json("GET", "/emby/Library/VirtualFolders")
             if not isinstance(vfolders, list):
@@ -391,37 +372,20 @@ class EmbyConnector:
             else:
                 for folder in vfolders:
                     for loc in (folder.get("Locations") or []) if isinstance(folder, dict) else []:
-                        clean_loc = self._safe(loc)
-                        if clean_loc and clean_loc not in seen:
+                        if (clean_loc := self._safe(loc)) and clean_loc not in seen:
                             seen.add(clean_loc)
                             locations.append(clean_loc)
         except EmbyError as exc:
             locations_error = self._safe(exc) or "Bibliothekspfade konnten nicht von Emby geladen werden."
         if locations_error is not None:
             return {
-                "ok": False,
-                "partial": True,
-                "connector_id": "emby",
-                "server_name": server_name,
-                "version": version,
-                "server_id": server_id,
-                "locations": [],
-                "locations_ok": False,
-                "locations_error": locations_error,
-                "error": locations_error,
-                "message": locations_error,
-                "hint": hint,
+                "ok": False, "partial": True, "connector_id": "emby", "server_name": server_name,
+                "version": version, "server_id": server_id, "locations": [], "locations_ok": False,
+                "locations_error": locations_error, "error": locations_error, "message": locations_error, "hint": hint,
             }
         return {
-            "ok": True,
-            "connector_id": "emby",
-            "server_name": server_name,
-            "version": version,
-            "server_id": server_id,
-            "locations": locations,
-            "locations_ok": True,
-            "locations_error": None,
-            "hint": hint,
+            "ok": True, "connector_id": "emby", "server_name": server_name, "version": version,
+            "server_id": server_id, "locations": locations, "locations_ok": True, "locations_error": None, "hint": hint,
         }
 
     def _get_admin_user_id(self) -> str:
@@ -441,8 +405,7 @@ class EmbyConnector:
             if not raw_p:
                 continue
             target = os.path.dirname(raw_p) if str(raw_p).lower().endswith(".nfo") else raw_p
-            emby_p = self.map_local_to_emby_path(target)
-            if emby_p and emby_p not in seen:
+            if (emby_p := self.map_local_to_emby_path(target)) and emby_p not in seen:
                 seen.add(emby_p)
                 updates.append({"Path": emby_p, "UpdateType": update_type})
         if not updates:
@@ -458,6 +421,14 @@ class EmbyConnector:
         items = resp.get("Items") if isinstance(resp, dict) else []
         return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
 
+    def _fetch_boxset_members(self, boxset_id: str) -> list[dict]:
+        resp = self.client.request_json(
+            "GET", "/emby/Items",
+            params={"ParentId": str(boxset_id), "Fields": "Path,ProviderIds,ProductionYear"},
+        )
+        items = resp.get("Items") if isinstance(resp, dict) else []
+        return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+
     def resolve_item(self, local_path: str, *, media_type: str | None = None, title: str = "", cached_items: list[dict] | None = None) -> str | None:
         if not local_path:
             return None
@@ -465,8 +436,7 @@ class EmbyConnector:
         if not items:
             return None
         is_series = media_type == "tvshow" or os.path.basename(local_path).lower() == "tvshow.nfo"
-        expected = "Series" if is_series else "Movie"
-        candidates = [it for it in items if str(it.get("Type") or "") == expected]
+        candidates = [it for it in items if str(it.get("Type") or "") == ("Series" if is_series else "Movie")]
         if not candidates:
             return None
 
@@ -480,8 +450,7 @@ class EmbyConnector:
             exact_hits = [it for it in candidates if _norm_slash(it.get("Path") or "") == emby_target]
             if len(exact_hits) == 1:
                 return str(exact_hits[0]["Id"])
-            emby_dir = _norm_slash(os.path.dirname(emby_target))
-            target_stem = _path_stem(emby_target)
+            emby_dir, target_stem = _norm_slash(os.path.dirname(emby_target)), _path_stem(emby_target)
             same_dir = [it for it in candidates if _norm_slash(os.path.dirname(_norm_slash(it.get("Path") or ""))) == emby_dir]
             if target_stem and target_stem != "movie":
                 stem_hits = [it for it in same_dir if _path_stem(it.get("Path") or "") == target_stem]
@@ -491,12 +460,8 @@ class EmbyConnector:
                 return str(same_dir[0]["Id"])
 
         nfo_hints = _extract_nfo_match_hints(local_path)
-        local_pids = nfo_hints.get("provider_ids") or {}
-        if local_pids:
-            pid_hits = [
-                it for it in candidates
-                if any(_norm_pids(it.get("ProviderIds")).get(k) == v for k, v in local_pids.items())
-            ]
+        if local_pids := (nfo_hints.get("provider_ids") or {}):
+            pid_hits = [it for it in candidates if any(_norm_pids(it.get("ProviderIds")).get(k) == v for k, v in local_pids.items())]
             if len(pid_hits) == 1:
                 return str(pid_hits[0]["Id"])
 
@@ -514,7 +479,7 @@ class EmbyConnector:
 
     def _get_item_by_id(self, emby_id: str) -> dict | None:
         try:
-            resp = self.client.request_json("GET", "/emby/Items", params={"Ids": str(emby_id), "Fields": "Overview,ProviderIds,ImageTags"})
+            resp = self.client.request_json("GET", "/emby/Items", params={"Ids": str(emby_id), "Fields": "Overview,ProviderIds,ImageTags,BackdropImageTags,ChildCount"})
         except EmbyNotFoundError:
             return None
         if isinstance(resp, dict) and isinstance(resp.get("Items"), list):
@@ -524,55 +489,59 @@ class EmbyConnector:
     def _list_boxsets(self) -> list[dict]:
         resp = self.client.request_json(
             "GET", "/emby/Items",
-            params={"Recursive": "true", "IncludeItemTypes": "BoxSet", "Fields": "Overview,ProviderIds,ImageTags,ChildCount"},
+            params={"Recursive": "true", "IncludeItemTypes": "BoxSet", "Fields": "Overview,ProviderIds,ImageTags,BackdropImageTags,ChildCount"},
         )
         items = resp.get("Items") if isinstance(resp, dict) else []
         return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
 
-    def _find_boxset(self, *, emby_id: str | None = None, name: str | None = None) -> tuple[dict | None, bool]:
-        stale_id = False
-        if emby_id:
-            item = self._get_item_by_id(emby_id)
-            if item is not None:
-                if item.get("Type") != "BoxSet":
-                    raise EmbyConflictError(f"Emby-ID {emby_id} gehört zu keinem BoxSet (Typ: {item.get('Type')}).")
-                return item, False
-            stale_id = True
-        if name:
-            target = name.casefold()
-            for boxset in self._list_boxsets():
-                if str(boxset.get("Name") or "").strip().casefold() == target:
-                    return boxset, stale_id
-        return None, stale_id
-
-    def _ensure_boxset(self, collection: dict, initial_item_ids: list[str] | None = None) -> tuple[str, bool]:
-        """Always GET-check before POST /emby/Collections to prevent duplicate BoxSets (E1-AK4)."""
-        existing, stale_id = self._find_boxset(emby_id=collection.get("emby_id"), name=collection.get("name"))
-        if existing is not None:
-            return str(existing["Id"]), stale_id
-        params = {"Name": collection["name"]}
-        if initial_item_ids:
-            params["Ids"] = ",".join(initial_item_ids)
-        created = self.client.request_json("POST", "/emby/Collections", params=params) or {}
-        new_id = str(created.get("Id") or "").strip()
-        if not new_id:
-            raise EmbyConnectionError("Emby gab beim Anlegen der Sammlung keine ID zurück.")
-        return new_id, stale_id
-
-    def _update_boxset_metadata(self, boxset_id: str, collection: dict) -> None:
-        """Full GET -> Merge -> POST BaseItemDto update for BoxSet Name/Overview/ProviderIds."""
+    def _update_boxset_metadata(self, boxset_id: str, collection: dict) -> bool:
+        """Full GET -> Merge -> POST BaseItemDto update with ROADMAP #117 LockData & TMDb-ID protection."""
         dto = self.client.request_json("GET", f"/emby/Users/{self._get_admin_user_id()}/Items/{boxset_id}")
         if not isinstance(dto, dict) or dto.get("Type") != "BoxSet":
             raise EmbyConflictError(f"Emby-Ziel {boxset_id} ist kein gültiges BoxSet — Update abgebrochen.")
         dto["Name"] = collection["name"]
         dto["Overview"] = collection.get("description") or ""
-        dto["ProviderIds"] = dict(dto.get("ProviderIds")) if isinstance(dto.get("ProviderIds"), dict) else {}
-        if collection.get("tmdb_collection_id"):
-            dto["ProviderIds"]["Tmdb"] = str(collection["tmdb_collection_id"])
+        provider_ids = dict(dto.get("ProviderIds")) if isinstance(dto.get("ProviderIds"), dict) else {}
+        locked_fields = [f for f in (dto.get("LockedFields") or []) if isinstance(f, str)] if isinstance(dto.get("LockedFields"), list) else []
+        tmdb_id = str(collection.get("tmdb_collection_id") or "").strip()
+        removed_foreign_tmdb = False
+
+        if not tmdb_id:
+            # Free theme collection: strip any foreign TMDb ID case-insensitively & lock Name/Overview
+            for key in [k for k in list(provider_ids) if str(k).strip().lower() == "tmdb"]:
+                if str(provider_ids.pop(key, "") or "").strip():
+                    removed_foreign_tmdb = True
+            dto["LockData"] = True
+            existing_cf = {f.casefold() for f in locked_fields}
+            for req in ("Name", "Overview"):
+                if req.casefold() not in existing_cf:
+                    locked_fields.append(req)
+                    existing_cf.add(req.casefold())
+            mw_locked = True
+        else:
+            # True TMDb collection: preserve TMDb ID and only unlock Name/Overview if previously MW-locked
+            for key in [k for k in list(provider_ids) if str(k).strip().lower() == "tmdb"]:
+                provider_ids.pop(key, None)
+            provider_ids["Tmdb"] = tmdb_id
+            if (collection.get("last_synced") or {}).get("mw_locked") is True:
+                locked_fields = [f for f in locked_fields if f.casefold() not in ("name", "overview")]
+                dto["LockData"] = bool(locked_fields)
+            mw_locked = False
+
+        dto["ProviderIds"] = provider_ids
+        dto["LockedFields"] = locked_fields
         for field in _EMBY_DTO_LIST_FIELDS:
             if dto.get(field) is None:
                 dto[field] = []
         self.client.request_json("POST", f"/emby/Items/{boxset_id}", json_body=dto)
+
+        if removed_foreign_tmdb:
+            for img_kind in ("Logo", "Thumb"):
+                try:
+                    self.client.request("DELETE", f"/emby/Items/{boxset_id}/Images/{img_kind}", accept="*/*")
+                except EmbyNotFoundError:
+                    pass
+        return mw_locked
 
     def _mutate_items(self, method: str, boxset_id: str, item_ids: list[str]) -> None:
         clean_ids = [str(i).strip() for i in item_ids if str(i or "").strip()]
@@ -585,11 +554,20 @@ class EmbyConnector:
     def remove_items(self, boxset_id: str, item_ids: list[str]) -> None:
         self._mutate_items("DELETE", boxset_id, item_ids)
 
+    def _clear_backdrop_slots(self, emby_id: str) -> None:
+        for _ in range(5):
+            try:
+                self.client.request("DELETE", f"/emby/Items/{emby_id}/Images/Backdrop/0", accept="*/*")
+            except EmbyNotFoundError:
+                break
+
     def push_artwork(self, collection: dict, artwork_type: str, jpeg_bytes: bytes) -> dict:
         emby_id = str(collection.get("emby_id") or "").strip()
         if not emby_id:
             raise EmbyNotFoundError("Sammlung hat noch keine Emby-ID.")
         image_type = "Primary" if artwork_type == "cover" else "Backdrop"
+        if artwork_type == "backdrop":
+            self._clear_backdrop_slots(emby_id)
         self.client.request(
             "POST", f"/emby/Items/{emby_id}/Images/{image_type}",
             raw_body=base64.b64encode(jpeg_bytes), content_type="image/jpeg", accept="*/*",
@@ -600,23 +578,41 @@ class EmbyConnector:
         emby_id = str(collection.get("emby_id") or "").strip()
         if not emby_id:
             return {"ok": True, "skipped": True}
-        ep = f"/emby/Items/{emby_id}/Images/Primary" if artwork_type == "cover" else f"/emby/Items/{emby_id}/Images/Backdrop/0"
+        if artwork_type == "backdrop":
+            self._clear_backdrop_slots(emby_id)
+            return {"ok": True}
         try:
-            self.client.request("DELETE", ep, accept="*/*")
+            self.client.request("DELETE", f"/emby/Items/{emby_id}/Images/Primary", accept="*/*")
         except EmbyNotFoundError:
             return {"ok": True, "already_deleted": True}
         return {"ok": True}
 
-    def _mark_conflict(self, profile_id: str, hint: str) -> None:
+    def _download_and_save_emby_image(self, emby_id: str, profile_id: str, artwork_type: str) -> str:
+        ep = f"/emby/Items/{emby_id}/Images/Primary" if artwork_type == "cover" else f"/emby/Items/{emby_id}/Images/Backdrop/0"
+        _s, _h, raw = self.client.request("GET", ep, accept="image/*", max_response_bytes=MAX_COLLECTION_ARTWORK_BYTES)
+        return process_and_save_artwork_bytes(profile_id, artwork_type, raw)["artwork_id"]
+
+    def _mark_conflict(self, profile_id: str, hint: str, *, pending_conflict: dict | None = None) -> None:
         if not profile_id:
             return
         try:
-            update_collection_sync_metadata(profile_id, sync_state="conflict", connector_hint=self._safe(hint))
+            update_collection_sync_metadata(
+                profile_id, sync_state="conflict", connector_hint=self._safe(hint), pending_conflict=pending_conflict
+            )
         except (CollectionNotFoundError, CollectionValidationError):
             pass
 
+    def _mark_pending(self, profile_id: str, hint: str) -> bool:
+        if not profile_id:
+            return False
+        try:
+            update_collection_sync_metadata(profile_id, sync_state="pending", connector_hint=self._safe(hint))
+            return True
+        except (CollectionNotFoundError, CollectionValidationError):
+            return False
+
     def delete_collection(self, collection: dict) -> dict:
-        """Delete a BoxSet ONLY after mandatory GET verification that ``Type == 'BoxSet'`` (E1-AK5)."""
+        """Delete a BoxSet ONLY after mandatory GET verification that ``Type == 'BoxSet'``."""
         emby_id, profile_id = str(collection.get("emby_id") or "").strip(), str(collection.get("id") or "").strip()
         if not emby_id:
             return {"ok": True, "skipped": True, "deleted": False}
@@ -630,326 +626,24 @@ class EmbyConnector:
             hint = f"Emby-Ziel {emby_id} ist keine Sammlung (Type={item_type or 'unbekannt'}) — Löschung blockiert."
             self._mark_conflict(profile_id, hint)
             return {"ok": False, "conflict": True, "deleted": False, "reason": hint}
-        self.client.request("DELETE", f"/emby/Items/{verified_id}", accept="*/*")
-        return {"ok": True, "deleted": True, "emby_id": verified_id}
-
-    def _run_with_404_rebind(self, profile: dict, fn, *, initial_item_ids: list[str] | None = None) -> str:
-        """Run ``fn(boxset_id)``; on 404 invalidate cached ``emby_id``, re-resolve/recreate, and retry once."""
-        boxset_id, stale = self._ensure_boxset(profile, initial_item_ids=initial_item_ids)
-        if stale:
-            update_collection_sync_metadata(profile["id"], emby_id=boxset_id)
         try:
-            fn(boxset_id)
-            return boxset_id
+            self.client.request("DELETE", f"/emby/Items/{verified_id}", accept="*/*")
         except EmbyNotFoundError:
-            update_collection_sync_metadata(profile["id"], emby_id=None)
-            boxset_id, _ = self._ensure_boxset(dict(profile, emby_id=None), initial_item_ids=initial_item_ids)
-            fn(boxset_id)
-            return boxset_id
-
-    def sync_collection(self, collection: dict, *, cached_items: list[dict] | None = None, server_hint: str = "") -> dict:
-        """Push a local collection profile (metadata, items, artwork) to Emby."""
-        profile_id = collection["id"]
-        with get_profile_operation_lock(profile_id):
-            try:
-                with _collections_lock:
-                    profile, state_rev_before = get_collection_with_state_revision(profile_id)
-                    snap_revs = {pending_entry_key(e): e.get("revision") for e in get_pending_for_profile(profile_id)}
-            except (CollectionNotFoundError, CollectionValidationError):
-                return {"ok": False, "skipped": True, "reason": "Sammlung wurde lokal gelöscht."}
-            metadata_synced = False
-            synced_item_paths: set[str] = set()
-            synced_artwork_types: set[str] = set()
-            boxset_id: str | None = profile.get("emby_id")
-            try:
-                items_cache = cached_items if cached_items is not None else self._fetch_library_media_items()
-                resolved_ids, resolved_paths, unresolved_paths = [], [], []
-                for item in profile.get("items") or []:
-                    nfo_path = item.get("nfo_path") or ""
-                    eid = self.resolve_item(nfo_path, media_type=item.get("media_type"), title=item.get("title") or "", cached_items=items_cache)
-                    if eid:
-                        if eid not in resolved_ids:
-                            resolved_ids.append(eid)
-                        if nfo_path:
-                            resolved_paths.append(os.path.realpath(os.path.expanduser(nfo_path)))
-                    elif nfo_path:
-                        unresolved_paths.append(nfo_path)
-
-                boxset_id = self._run_with_404_rebind(
-                    profile, lambda bid: self._update_boxset_metadata(bid, profile), initial_item_ids=resolved_ids
-                )
-                metadata_synced = True
-                meta_key = (profile_id, "sync_metadata", "")
-                if meta_key in snap_revs:
-                    remove_pending_entry(meta_key, expected_revision=snap_revs[meta_key])
-                if resolved_ids:
-                    self.assign_items(boxset_id, resolved_ids)
-                    synced_item_paths.update(resolved_paths)
-                    keys_to_clear = []
-                    for rpath in resolved_paths:
-                        for op_name in ("assign_item", "remove_item"):
-                            k = (profile_id, op_name, rpath)
-                            if k in snap_revs:
-                                keys_to_clear.append(k)
-                    if keys_to_clear:
-                        remove_pending_keys(keys_to_clear, expected_revisions=snap_revs)
-                for art_type, field in (("cover", "cover_artwork_id"), ("backdrop", "backdrop_artwork_id")):
-                    if profile.get(field) and (art := read_collection_artwork_bytes(profile_id, art_type)) is not None:
-                        self.push_artwork(dict(profile, emby_id=boxset_id), art_type, art[0])
-                        synced_artwork_types.add(art_type)
-                        art_keys = [
-                            (profile_id, op_name, art_type)
-                            for op_name in ("push_artwork", "delete_artwork")
-                            if (profile_id, op_name, art_type) in snap_revs
-                        ]
-                        if art_keys:
-                            remove_pending_keys(art_keys, expected_revisions=snap_revs)
-
-                with _collections_lock:
-                    evicted_self = False
-                    for missing_path in unresolved_paths:
-                        _, evicted = enqueue_pending(
-                            "assign_item", profile_id, emby_id=boxset_id, item_path=missing_path,
-                            reason="Titel in Emby noch nicht indexiert", token=self.api_key,
-                        )
-                        if profile_id in evicted:
-                            evicted_self = True
-                    if evicted_self:
-                        return {"ok": False, "state": "conflict", "emby_id": boxset_id}
-                    _rem_any, remaining_count, final_state = reconcile_pending_and_sync_state(
-                        profile_id,
-                        emby_id=boxset_id,
-                        synced_hint=self._safe(server_hint or self._default_hint()),
-                        pending_hint_fn=lambda n: f"{n} Eintrag/Einträge ausstehend",
-                        expected_state_revision=state_rev_before,
-                    )
-                if final_state == "pending" or remaining_count > 0:
-                    return {"ok": True, "state": "pending", "emby_id": boxset_id, "pending": remaining_count}
-                return {"ok": True, "state": "synced", "emby_id": boxset_id}
-
-            except (EmbyAuthError, EmbyConflictError) as perm_err:
-                msg = self._safe(perm_err)
-                clear_pending_and_mark_conflict(profile_id, hint=msg, clear_all=True)
-                return {"ok": False, "state": "conflict", "error": msg}
-            except EmbyError as trans_err:
-                msg = self._safe(trans_err)
-                try:
-                    with _collections_lock:
-                        evicted_self = False
-                        if not metadata_synced:
-                            _, ev = enqueue_pending("sync_metadata", profile_id, emby_id=boxset_id, reason="Emby-Abgleich fehlgeschlagen", last_error=msg, token=self.api_key)
-                            evicted_self = evicted_self or (profile_id in ev)
-                        for item in profile.get("items") or []:
-                            raw_nfo = item.get("nfo_path") or ""
-                            if not raw_nfo:
-                                continue
-                            canon = os.path.realpath(os.path.expanduser(raw_nfo))
-                            if canon not in synced_item_paths:
-                                _, ev = enqueue_pending("assign_item", profile_id, emby_id=boxset_id, item_path=canon, reason="Emby-Abgleich fehlgeschlagen", last_error=msg, token=self.api_key)
-                                evicted_self = evicted_self or (profile_id in ev)
-                        for art_type, field in (("cover", "cover_artwork_id"), ("backdrop", "backdrop_artwork_id")):
-                            if profile.get(field) and art_type not in synced_artwork_types:
-                                _, ev = enqueue_pending("push_artwork", profile_id, emby_id=boxset_id, artwork_type=art_type, reason="Emby-Abgleich fehlgeschlagen", last_error=msg, token=self.api_key)
-                                evicted_self = evicted_self or (profile_id in ev)
-                        if not evicted_self:
-                            update_collection_sync_metadata(profile_id, sync_state="pending", connector_hint=msg)
-                except PendingStoreError as store_err:
-                    store_msg = self._safe(store_err)
-                    update_collection_sync_metadata(profile_id, sync_state="conflict", connector_hint=store_msg)
-                    return {"ok": False, "state": "conflict", "queued": False, "error": f"{msg} ({store_msg})"}
-                if evicted_self:
-                    return {"ok": False, "state": "conflict", "queued": False, "error": msg}
-                return {"ok": False, "state": "pending", "queued": True, "error": msg}
-            except PendingStoreError as store_err:
-                store_msg = self._safe(store_err)
-                update_collection_sync_metadata(profile_id, sync_state="conflict", connector_hint=store_msg)
-                return {"ok": False, "state": "conflict", "queued": False, "error": store_msg}
-
-    def _process_pending_entry(
-        self, entry: dict, *, cached_items: list[dict], server_hint: str, conflicted_profiles: set[str] | None = None
-    ) -> tuple[str, str]:
-        key, op, profile_id, rev = pending_entry_key(entry), entry["op"], entry["profile_id"], entry.get("revision")
-        conflicted = conflicted_profiles if conflicted_profiles is not None else set()
-        with get_profile_operation_lock(profile_id):
-            if op == "delete_collection":
-                try:
-                    res = self.delete_collection({"id": profile_id, "emby_id": entry.get("emby_id")})
-                    if res.get("ok") or res.get("not_found") or res.get("skipped"):
-                        remove_pending_entry(key, expected_revision=rev)
-                        return ("done", "")
-                    if res.get("conflict"):
-                        remove_pending_entry(key, expected_revision=rev)
-                        return ("conflict", res.get("reason") or "Emby-Löschkonflikt")
-                    return ("pending", res.get("reason") or "Löschung ausstehend")
-                except (EmbyAuthError, EmbyConflictError) as perm_err:
-                    msg = self._safe(perm_err)
-                    try:
-                        remove_pending_entry(key, expected_revision=rev)
-                    except PendingStoreError:
-                        pass
-                    return ("conflict", msg)
-                except EmbyError as trans_err:
-                    msg = self._safe(trans_err)
-                    try:
-                        update_pending_attempt(key, last_error=msg, token=self.api_key, expected_revision=rev)
-                    except PendingStoreError as store_err:
-                        return ("conflict", f"{msg} ({self._safe(store_err)})")
-                    return ("pending", msg)
-                except PendingStoreError as store_err:
-                    return ("conflict", self._safe(store_err))
-            try:
-                profile, state_rev_before = get_collection_with_state_revision(profile_id)
-            except (CollectionNotFoundError, CollectionValidationError):
-                try:
-                    remove_pending_entry(key, expected_revision=rev)
-                except PendingStoreError as store_err:
-                    return ("conflict", self._safe(store_err))
-                return ("done", "")
-            updated_boxset_id = _UNSET
-            try:
-                if op == "sync_metadata":
-                    updated_boxset_id = self._run_with_404_rebind(profile, lambda bid: self._update_boxset_metadata(bid, profile))
-                elif op in ("assign_item", "remove_item"):
-                    item_path = entry.get("item_path") or ""
-                    canon_item = os.path.realpath(os.path.expanduser(item_path)) if item_path else ""
-                    local_paths = _profile_canonical_item_paths(profile)
-                    # Reconcile pending op against current local desired state
-                    if (op == "assign_item" and canon_item not in local_paths) or (
-                        op == "remove_item" and (canon_item in local_paths or not profile.get("emby_id"))
-                    ):
-                        reconcile_pending_and_sync_state(
-                            profile_id,
-                            remove_entry_key=key,
-                            remove_entry_revision=rev,
-                            synced_hint=self._safe(server_hint),
-                            only_if_removed=True,
-                            conflicted=(profile_id in conflicted),
-                            expected_state_revision=state_rev_before,
-                        )
-                        return ("done", "")
-                    item_id = self.resolve_item(item_path, cached_items=cached_items)
-                    if not item_id:
-                        update_pending_attempt_and_set_state(
-                            key, profile_id, last_error="Titel in Emby noch nicht indexiert",
-                            token=self.api_key, expected_revision=rev,
-                        )
-                        return ("pending", "Titel in Emby noch nicht indexiert")
-                    mutate = (lambda bid: self.assign_items(bid, [item_id])) if op == "assign_item" else (lambda bid: self.remove_items(bid, [item_id]))
-                    try:
-                        updated_boxset_id = self._run_with_404_rebind(profile, mutate, initial_item_ids=[item_id] if op == "assign_item" else None)
-                    except EmbyNotFoundError:
-                        # Re-resolve item via fresh library scan (path/ProviderIds) if item ID itself was stale
-                        fresh_item_id = self.resolve_item(item_path, cached_items=self._fetch_library_media_items())
-                        if not fresh_item_id:
-                            update_pending_attempt_and_set_state(
-                                key, profile_id, last_error="Titel in Emby nicht mehr gefunden (404)",
-                                clear_emby_id=True, token=self.api_key, expected_revision=rev,
-                            )
-                            return ("pending", "Titel in Emby nicht mehr gefunden (404)")
-                        fresh_mutate = (lambda bid: self.assign_items(bid, [fresh_item_id])) if op == "assign_item" else (lambda bid: self.remove_items(bid, [fresh_item_id]))
-                        updated_boxset_id = self._run_with_404_rebind(dict(profile, emby_id=None), fresh_mutate, initial_item_ids=[fresh_item_id] if op == "assign_item" else None)
-                elif op == "push_artwork":
-                    art_type = entry.get("artwork_type") or "cover"
-                    art_field = "cover_artwork_id" if art_type == "cover" else "backdrop_artwork_id"
-                    if profile.get(art_field) and (art := read_collection_artwork_bytes(profile_id, art_type)) is not None:
-                        updated_boxset_id = self._run_with_404_rebind(profile, lambda bid: self.push_artwork(dict(profile, emby_id=bid), art_type, art[0]))
-                elif op == "delete_artwork":
-                    art_type = entry.get("artwork_type") or "cover"
-                    art_field = "cover_artwork_id" if art_type == "cover" else "backdrop_artwork_id"
-                    if not profile.get(art_field):
-                        self.delete_artwork(profile, art_type)
-
-                reconcile_kwargs: dict = {
-                    "remove_entry_key": key,
-                    "remove_entry_revision": rev,
-                    "synced_hint": self._safe(server_hint),
-                    "only_if_removed": True,
-                    "conflicted": (profile_id in conflicted),
-                    "expected_state_revision": state_rev_before,
-                }
-                if updated_boxset_id is not _UNSET:
-                    reconcile_kwargs["emby_id"] = updated_boxset_id
-                reconcile_pending_and_sync_state(profile_id, **reconcile_kwargs)
-                return ("done", "")
-            except (EmbyAuthError, EmbyConflictError) as perm_err:
-                msg = self._safe(perm_err)
-                clear_pending_and_mark_conflict(profile_id, hint=msg, remove_entry_key=key, remove_entry_revision=rev)
-                return ("conflict", msg)
-            except EmbyError as trans_err:
-                msg = self._safe(trans_err)
-                try:
-                    update_pending_attempt_and_set_state(
-                        key, profile_id, last_error=msg, token=self.api_key, expected_revision=rev, hint=msg,
-                    )
-                except PendingStoreError as store_err:
-                    store_msg = self._safe(store_err)
-                    update_collection_sync_metadata(profile_id, sync_state="conflict", connector_hint=store_msg)
-                    return ("conflict", f"{msg} ({store_msg})")
-                return ("pending", msg)
-            except PendingStoreError as store_err:
-                msg = self._safe(store_err)
-                update_collection_sync_metadata(profile_id, sync_state="conflict", connector_hint=msg)
-                return ("conflict", msg)
-
-    def sync_all(self) -> dict:
-        """Process all pending operations in creation order and sync remaining profiles."""
-        failed: list[dict] = []
-        try:
-            _sn, _ver, _sid, hint = self._fetch_server_info()
-            server_hint = hint or self._default_hint()
-            cached_items = self._fetch_library_media_items()
-        except (EmbyAuthError, EmbyConflictError) as perm_err:
-            msg = self._safe(perm_err)
-            affected = sorted({e["profile_id"] for e in list_pending_entries()})
-            for pid in affected:
-                with get_profile_operation_lock(pid):
-                    clear_pending_and_mark_conflict(pid, hint=msg, clear_all=True)
-                failed.append({"profile_id": pid, "error": msg})
-            return {"synced": 0, "pending": 0, "conflict": len(affected), "failed": failed}
-        except EmbyError as conn_err:
-            return {"synced": 0, "pending": len(list_pending_entries()), "conflict": 0, "failed": [{"profile_id": None, "error": self._safe(conn_err)}]}
-
-        conflicted_profiles: set[str] = set()
-        for entry in list_pending_entries():
-            outcome, err = self._process_pending_entry(
-                entry, cached_items=cached_items, server_hint=server_hint, conflicted_profiles=conflicted_profiles
-            )
-            if outcome == "conflict":
-                conflicted_profiles.add(entry["profile_id"])
-            if outcome != "done" and err:
-                failed.append({"profile_id": entry["profile_id"], "op": entry["op"], "error": err})
-
-        counts = {"synced": 0, "pending": 0, "conflict": 0}
-        for profile in list_collections():
-            pid = profile["id"]
-            with get_profile_operation_lock(pid):
-                try:
-                    with _collections_lock:
-                        fresh_profile = get_collection(pid)
-                        has_pending = bool(get_pending_for_profile(pid))
-                except (CollectionNotFoundError, CollectionValidationError):
-                    continue
-                if (fresh_profile.get("sync_state") in ("local", "pending", "conflict") or not fresh_profile.get("emby_id")) and not has_pending and pid not in conflicted_profiles:
-                    res = self.sync_collection(fresh_profile, cached_items=cached_items, server_hint=server_hint)
-                    if not res.get("ok") and res.get("error"):
-                        failed.append({"profile_id": pid, "name": fresh_profile["name"], "error": res["error"]})
-                try:
-                    state = get_collection(pid).get("sync_state")
-                except (CollectionNotFoundError, CollectionValidationError):
-                    state = None
-                if state in counts:
-                    counts[state] += 1
-        return {**counts, "failed": failed}
+            return {"ok": True, "not_found": True, "deleted": False, "emby_id": verified_id}
+        return {"ok": True, "deleted": True, "emby_id": verified_id}
 
     def _build_local_nfo_index(self) -> list[dict]:
         settings = load_settings()
-        nas_root = str(settings.get("nas_root") or "").strip()
+        nas_root, nas_target_id = _resolve_primary_nas_root(settings)
         if not nas_root or os.path.islink(nas_root) or not os.path.isdir(nas_root):
             return []
         nas_real = os.path.realpath(nas_root)
         roots = []
         for cat in settings.get("sync_categories") or []:
-            sub = str((cat.get("targets") or {}).get("nas") or cat.get("nas_sub") or "").strip().lstrip("/")
+            if not isinstance(cat, dict):
+                continue
+            cat_targets = cat.get("targets") if isinstance(cat.get("targets"), dict) else {}
+            sub = str(cat_targets.get(nas_target_id) or cat_targets.get("nas") or cat.get("nas_sub") or "").strip().lstrip("/")
             cand = os.path.join(nas_root, sub) if sub else nas_root
             if os.path.islink(cand) or not os.path.isdir(cand):
                 continue
@@ -966,11 +660,7 @@ class EmbyConnector:
         for root_dir in roots:
             for walk_root, dirs, files in os.walk(root_dir, followlinks=False):
                 dirs[:] = [d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(walk_root, d))]
-                has_tvshow_nfo = any(
-                    f.lower() == "tvshow.nfo" and not os.path.islink(os.path.join(walk_root, f))
-                    for f in files
-                )
-                if has_tvshow_nfo:
+                if any(f.lower() == "tvshow.nfo" and not os.path.islink(os.path.join(walk_root, f)) for f in files):
                     dirs[:] = []
                 for fname in files:
                     low_name = fname.lower()
@@ -989,11 +679,7 @@ class EmbyConnector:
                         continue
                     hints = _extract_nfo_match_hints(full_p)
                     root_tag = hints["root_tag"]
-                    if root_tag not in ("movie", "tvshow"):
-                        continue
-                    if low_name == "tvshow.nfo" and root_tag != "tvshow":
-                        continue
-                    if low_name != "tvshow.nfo" and root_tag == "tvshow":
+                    if root_tag not in ("movie", "tvshow") or (low_name == "tvshow.nfo") != (root_tag == "tvshow"):
                         continue
                     seen.add(full_p)
                     indexed.append({
@@ -1007,166 +693,594 @@ class EmbyConnector:
 
     def _match_emby_member_to_local(self, member: dict, local_index: list[dict]) -> dict | None:
         is_series = str(member.get("Type") or "") == "Series"
-        candidates = [entry for entry in local_index if (entry["media_type"] == "tvshow") == is_series]
+        candidates = [e for e in local_index if (e["media_type"] == "tvshow") == is_series]
         if not candidates:
             return None
         m_path = self.map_emby_to_local_path(str(member.get("Path") or ""))
         if is_series:
-            m_dir = _norm_slash(m_path)
-            if m_dir:
-                dir_hits = [entry for entry in candidates if entry["dir_path"] == m_dir]
-                if len(dir_hits) == 1:
-                    return dir_hits[0]
+            if (m_dir := _norm_slash(m_path)) and len(hits := [e for e in candidates if e["dir_path"] == m_dir]) == 1:
+                return hits[0]
         else:
             m_dir = _norm_slash(os.path.dirname(m_path)) if m_path else ""
             m_stem = _path_stem(m_path) if m_path else ""
             if m_dir:
-                same_dir = [entry for entry in candidates if entry["dir_path"] == m_dir]
-                if m_stem:
-                    stem_hits = [entry for entry in same_dir if entry.get("stem") == m_stem]
-                    if len(stem_hits) == 1:
-                        return stem_hits[0]
+                same_dir = [e for e in candidates if e["dir_path"] == m_dir]
+                if m_stem and len(hits := [e for e in same_dir if e.get("stem") == m_stem]) == 1:
+                    return hits[0]
                 if len(same_dir) == 1 and same_dir[0].get("stem") == "movie":
                     return same_dir[0]
 
-        m_pids = _norm_pids(member.get("ProviderIds"))
-        if m_pids:
-            pid_hits = [
-                entry for entry in candidates
-                if any(entry["provider_ids"].get(k) == v for k, v in m_pids.items())
-            ]
-            if len(pid_hits) == 1:
-                return pid_hits[0]
+        if m_pids := _norm_pids(member.get("ProviderIds")):
+            if len(hits := [e for e in candidates if any(e["provider_ids"].get(k) == v for k, v in m_pids.items())]) == 1:
+                return hits[0]
         m_name, m_year = str(member.get("Name") or "").strip().casefold(), str(member.get("ProductionYear") or "").strip()
         if m_name:
-            title_hits = [
-                entry for entry in candidates
-                if entry["title"].strip().casefold() == m_name and (not m_year or not entry["year"] or entry["year"] == m_year)
-            ]
-            if len(title_hits) == 1:
-                return title_hits[0]
+            hits = [e for e in candidates if e["title"].strip().casefold() == m_name and (not m_year or not e["year"] or e["year"] == m_year)]
+            if len(hits) == 1:
+                return hits[0]
         return None
 
-    def preview_import(self) -> dict:
-        """Read-only preview of Emby BoxSets classified as ``new``, ``linked``, or ``conflict``."""
-        local_profiles, local_index = list_collections(), self._build_local_nfo_index()
-        by_emby = {p["emby_id"]: p for p in local_profiles if p.get("emby_id")}
-        by_name = {p["name"].casefold(): p for p in local_profiles}
-        by_tmdb = {p["tmdb_collection_id"]: p for p in local_profiles if p.get("tmdb_collection_id")}
-        rows, summary = [], {"total": 0, "new": 0, "linked": 0, "conflict": 0}
+    def _record_conflict(self, profile_id: str, kind: str, summary: str, *, resp_emby_id: str | None = None, **kw) -> dict:
+        conflict = {
+            "kind": kind, "summary": self._safe(summary),
+            "emby_id": str(kw["emby_id"]).strip() if kw.get("emby_id") else None,
+            "emby_name": self._safe(kw["emby_name"]) if kw.get("emby_name") is not None else None,
+            "emby_description": self._safe(kw["emby_description"]) if kw.get("emby_description") is not None else None,
+            "emby_tmdb_collection_id": kw.get("emby_tmdb_collection_id"),
+            "removed_items": list(kw.get("removed_items") or []),
+            "local_profile_emby_id": str(kw["local_profile_emby_id"]).strip() if kw.get("local_profile_emby_id") else None,
+            "emby_child_count": kw.get("emby_child_count"),
+            "detected_at": _utc_now_iso(),
+        }
+        self._mark_conflict(profile_id, conflict["summary"], pending_conflict=conflict)
+        out = {"ok": False, "state": "conflict", "conflict_kind": kind}
+        if resp_emby_id:
+            out["emby_id"] = resp_emby_id
+        return out
 
-        for boxset in self._list_boxsets():
-            emby_id, name = str(boxset.get("Id") or "").strip(), str(boxset.get("Name") or "").strip()
-            if not emby_id or not name:
+    def _record_unlinked_collision(self, profile_id: str, bs: dict, summary: str, *, local_emby_id: str | None = None, resp_emby_id: str | None = None) -> dict:
+        return self._record_conflict(
+            profile_id, "unlinked_collision", summary, resp_emby_id=resp_emby_id,
+            emby_id=str(bs["Id"]), emby_name=str(bs.get("Name") or ""),
+            emby_description=str(bs.get("Overview") or "").strip(),
+            emby_tmdb_collection_id=_boxset_tmdb_id(bs),
+            local_profile_emby_id=local_emby_id, emby_child_count=int(bs.get("ChildCount") or 0),
+        )
+
+    def _sync_artwork_pair(
+        self, profile: dict, boxset_id: str, *, cover_data: bytes | None, backdrop_data: bytes | None,
+        cover_sha: str | None, backdrop_sha: str | None,
+        base_cover_sha: str | None = None, base_backdrop_sha: str | None = None,
+        has_remote_cover: bool | None = None, has_remote_backdrop: bool | None = None,
+        force_push: bool = False, forced_types: set[str] | None = None, initial_mode: bool = False,
+    ) -> None:
+        forced = forced_types or set()
+        target = dict(profile, emby_id=boxset_id)
+        for art_type, art_data, art_sha, base_sha, has_remote in (
+            ("cover", cover_data, cover_sha, base_cover_sha, has_remote_cover),
+            ("backdrop", backdrop_data, backdrop_sha, base_backdrop_sha, has_remote_backdrop),
+        ):
+            if initial_mode:
+                if art_data and (force_push or not has_remote or art_type in forced):
+                    self.push_artwork(target, art_type, art_data)
+                elif not art_data and art_type in forced and has_remote:
+                    self.delete_artwork(target, art_type)
+            elif art_sha != base_sha or art_type in forced or (force_push and art_data):
+                if art_data:
+                    self.push_artwork(target, art_type, art_data)
+                elif base_sha is not None or art_type in forced:
+                    self.delete_artwork(target, art_type)
+
+    def _find_unlinked_collision(self, boxsets: list[dict], profile: dict) -> dict | None:
+        other_emby_ids = {p["emby_id"] for p in list_collections() if p["id"] != profile["id"] and p.get("emby_id")}
+        name_cf = profile["name"].casefold()
+        tmdb_id = profile.get("tmdb_collection_id")
+        for bs in boxsets:
+            bs_id = str(bs.get("Id") or "").strip()
+            if not bs_id or bs_id in other_emby_ids or bs_id == profile.get("emby_id"):
                 continue
-            tmdb_id = _norm_pids(boxset.get("ProviderIds")).get("tmdb")
-            if tmdb_id and not TMDB_COLLECTION_ID_RE.fullmatch(tmdb_id):
-                tmdb_id = None
-            m_resp = self.client.request_json("GET", "/emby/Items", params={"ParentId": emby_id, "Fields": "Path,ProviderIds,ProductionYear"})
-            matched, unmatched = [], []
-            for member in (m_resp.get("Items") if isinstance(m_resp, dict) else []) or []:
-                if not isinstance(member, dict):
-                    continue
-                hit = self._match_emby_member_to_local(member, local_index)
-                if hit:
-                    matched.append({"emby_id": str(member.get("Id") or ""), "name": str(member.get("Name") or ""), "nfo_path": hit["nfo_path"], "media_type": hit["media_type"], "title": hit["title"]})
-                else:
-                    unmatched.append({"emby_id": str(member.get("Id") or ""), "name": str(member.get("Name") or ""), "type": str(member.get("Type") or ""), "emby_path": str(member.get("Path") or ""), "reason": "Kein passender lokaler Titel/NFO-Pfad gefunden"})
+            bs_name = str(bs.get("Name") or "").strip()
+            if bs_name.casefold() == name_cf or (tmdb_id and _boxset_tmdb_id(bs) == tmdb_id):
+                return bs
+        return None
 
-            if emby_id in by_emby:
-                status, local_match = "linked", by_emby[emby_id]
-            elif name.casefold() in by_name:
-                status, local_match = "conflict", by_name[name.casefold()]
-            elif tmdb_id and tmdb_id in by_tmdb:
-                status, local_match = "conflict", by_tmdb[tmdb_id]
-            else:
-                status, local_match = "new", None
+    def _handle_vanished_boxset(self, profile: dict, emby_id: str, all_boxsets: list[dict]) -> dict:
+        if (col_bs := self._find_unlinked_collision(all_boxsets, profile)) is not None:
+            return self._record_unlinked_collision(
+                profile["id"], col_bs,
+                f"Verknüpfte Emby-Sammlung fehlt, aber „{col_bs.get('Name')}“ existiert unverknüpft in Emby.",
+                local_emby_id=emby_id, resp_emby_id=emby_id,
+            )
+        return self._record_conflict(
+            profile["id"], "emby_deleted", f"Die Sammlung „{profile['name']}“ wurde in Emby entfernt.",
+            resp_emby_id=emby_id, emby_id=emby_id, emby_name=profile["name"], local_profile_emby_id=emby_id,
+        )
 
-            summary["total"] += 1
-            summary[status] += 1
-            img_tags = boxset.get("ImageTags") if isinstance(boxset.get("ImageTags"), dict) else {}
-            bd_tags = boxset.get("BackdropImageTags") if isinstance(boxset.get("BackdropImageTags"), list) else []
-            rows.append({
-                "emby_id": emby_id, "name": name, "description": str(boxset.get("Overview") or "").strip(),
-                "tmdb_collection_id": tmdb_id, "status": status,
-                "local_profile_id": local_match["id"] if local_match else None,
-                "local_profile_name": local_match["name"] if local_match else None,
-                "local_profile_emby_id": (local_match.get("emby_id") or None) if local_match else None,
-                "local_profile_item_count": len(local_match.get("items") or []) if local_match else 0,
-                "child_count": int(boxset.get("ChildCount") or len(matched) + len(unmatched)),
-                "matched_items": matched, "unmatched_items": unmatched,
-                "has_primary_image": bool(img_tags.get("Primary")), "has_backdrop_image": bool(bd_tags),
-            })
-        return {"collections": rows, "summary": summary}
+    def _backfill_nfos(self, col_name: str, tmdb_id: str | None, items: list[dict]) -> None:
+        for item in items:
+            ok, msg = patch_nfo_collection_membership(
+                item["nfo_path"], add_entry={"name": col_name, "tmdb_collection_id": tmdb_id}
+            )
+            if not ok:
+                log_message(f"⚠️ [Emby] NFO-Rückschrieb fehlgeschlagen ({item['nfo_path']}): {self._safe(msg)}")
 
-    def _download_and_save_emby_image(self, emby_id: str, profile_id: str, artwork_type: str) -> str:
-        ep = f"/emby/Items/{emby_id}/Images/Primary" if artwork_type == "cover" else f"/emby/Items/{emby_id}/Images/Backdrop/0"
-        _s, _h, raw = self.client.request("GET", ep, accept="image/*", max_response_bytes=MAX_COLLECTION_ARTWORK_BYTES)
-        return process_and_save_artwork_bytes(profile_id, artwork_type, raw)["artwork_id"]
+    def _resolve_local_nas_items(self, profile: dict, items_cache: list[dict]) -> tuple[dict[str, str], list[str]]:
+        resolved: dict[str, str] = {}
+        unresolved: list[str] = []
+        for it in _nas_items(profile):
+            canon = _canonical_path(it["nfo_path"])
+            eid = self.resolve_item(canon, media_type=it.get("media_type"), title=it.get("title") or "", cached_items=items_cache)
+            if eid:
+                resolved[canon] = eid
+            elif os.path.exists(canon):
+                unresolved.append(canon)
+        return resolved, unresolved
 
-    def import_collection(self, collection: dict) -> dict:
-        return self.apply_import([collection])
+    def _build_last_synced(self, profile: dict, *, boxset_id: str, mw_locked: bool, cover_sha: str | None, backdrop_sha: str | None, item_paths: list[str]) -> dict:
+        return {
+            "emby_id": str(boxset_id),
+            "name": profile["name"],
+            "description": profile.get("description") or "",
+            "tmdb_collection_id": profile.get("tmdb_collection_id"),
+            "cover_sha256": cover_sha,
+            "backdrop_sha256": backdrop_sha,
+            "item_paths": sorted(set(item_paths)),
+            "mw_locked": bool(mw_locked),
+            "synced_at": _utc_now_iso(),
+        }
 
-    def apply_import(self, selections: list[dict]) -> dict:
-        """Import or link selected Emby BoxSets without silently overwriting local fields."""
-        if not isinstance(selections, list):
-            raise EmbyValidationError("selections muss eine Liste sein.")
-        _sn, _ver, _sid, hint = self._fetch_server_info()
-        server_hint = hint or self._default_hint()
-        by_emby = {row["emby_id"]: row for row in self.preview_import()["collections"]}
-        report = {"imported": 0, "linked": 0, "skipped": 0, "artwork_imported": 0, "errors": []}
+    def _commit_reconciled_profile(
+        self, profile_snapshot: dict, *, start_paths: set[str], boxset_id: str, emby_added: list[dict],
+        synced_paths: set[str], unresolved_paths: list[str], mw_locked: bool,
+        cover_sha: str | None, backdrop_sha: str | None, server_hint: str,
+    ) -> dict:
+        profile_id = profile_snapshot["id"]
+        with _collections_lock:
+            fresh = get_collection(profile_id)
+            fresh_paths = {_canonical_path(it.get("nfo_path") or "") for it in (fresh.get("items") or []) if it.get("nfo_path")}
+            concurrent_removed = any(not _is_under_outbox(p) for p in (start_paths - fresh_paths))
+            merged_items, concurrent_nas = _merge_disk_items(fresh["items"], start_paths, emby_added)
+            open_unresolved = list(unresolved_paths)
+            for p in concurrent_nas:
+                if p not in synced_paths and os.path.exists(p) and p not in open_unresolved:
+                    open_unresolved.append(p)
+            if open_unresolved:
+                hint = f"Wartet auf Emby-Bibliotheksscan ({len(open_unresolved)} Titel offen)"
+                update_collection_sync_metadata(
+                    profile_id, emby_id=boxset_id, items=merged_items,
+                    sync_state="pending", connector_hint=hint, pending_conflict=None,
+                )
+                return {"ok": True, "state": "pending", "emby_id": boxset_id, "unresolved": len(open_unresolved)}
+            fresh_cover = compute_collection_artwork_sha256(profile_id, "cover") if fresh.get("cover_artwork_id") else None
+            fresh_backdrop = compute_collection_artwork_sha256(profile_id, "backdrop") if fresh.get("backdrop_artwork_id") else None
+            concurrent_changed = (
+                concurrent_removed
+                or bool(concurrent_nas)
+                or fresh["name"] != profile_snapshot["name"]
+                or (fresh.get("description") or "") != (profile_snapshot.get("description") or "")
+                or fresh.get("tmdb_collection_id") != profile_snapshot.get("tmdb_collection_id")
+                or fresh_cover != cover_sha
+                or fresh_backdrop != backdrop_sha
+            )
+            pushed_candidates = (
+                (start_paths | {_canonical_path(it["nfo_path"]) for it in emby_added})
+                if concurrent_changed
+                else {_canonical_path(it["nfo_path"]) for it in merged_items}
+            )
+            pushed_nas = sorted(p for p in pushed_candidates if p and not _is_under_outbox(p) and p in synced_paths)
+            baseline = self._build_last_synced(
+                profile_snapshot if concurrent_changed else fresh,
+                boxset_id=boxset_id, mw_locked=mw_locked, cover_sha=cover_sha, backdrop_sha=backdrop_sha, item_paths=pushed_nas,
+            )
+            if concurrent_changed:
+                update_collection_sync_metadata(
+                    profile_id, emby_id=boxset_id, items=merged_items, sync_state="pending",
+                    connector_hint="Lokale Änderungen ausstehend", last_synced=baseline, pending_conflict=None,
+                )
+                return {"ok": True, "state": "pending", "emby_id": boxset_id}
+            update_collection_sync_metadata(
+                profile_id, emby_id=boxset_id, items=merged_items, sync_state="synced",
+                connector_hint=server_hint, last_synced=baseline, pending_conflict=None,
+            )
+            return {"ok": True, "state": "synced", "emby_id": boxset_id}
 
-        for sel in selections:
-            if not isinstance(sel, dict):
-                continue
-            emby_id, action = str(sel.get("emby_id") or "").strip(), str(sel.get("action") or "import").strip().lower()
-            if action == "skip" or not emby_id:
-                report["skipped"] += 1
-                continue
-            row = by_emby.get(emby_id)
-            if row is None:
-                report["errors"].append({"emby_id": emby_id, "error": "Emby-Sammlung nicht mehr gefunden."})
-                continue
-            new_items = [{"nfo_path": it["nfo_path"], "media_type": it["media_type"], "title": it["title"]} for it in row["matched_items"]]
+    def reconcile_collection(
+        self,
+        collection_or_id: dict | str,
+        *,
+        cached_items: list[dict] | None = None,
+        boxsets: list[dict] | None = None,
+        local_index: list[dict] | None = None,
+        server_hint: str = "",
+        force_push_local: bool = False,
+        force_artwork_types: set[str] | None = None,
+    ) -> dict:
+        """Idempotently reconcile a single local profile with Emby (never acquires ``_reconcile_all_lock``)."""
+        profile_id = collection_or_id["id"] if isinstance(collection_or_id, dict) else str(collection_or_id or "").strip()
+        eff_hint = self._safe(server_hint or self._default_hint())
+        forced_art = set(force_artwork_types or ())
+
+        with get_profile_operation_lock(profile_id):
+            with _collections_lock:
+                try:
+                    profile = get_collection(profile_id)
+                except (CollectionNotFoundError, CollectionValidationError):
+                    return {"ok": False, "skipped": True, "reason": "Sammlung wurde lokal gelöscht."}
+                start_paths = {_canonical_path(it.get("nfo_path") or "") for it in (profile.get("items") or []) if it.get("nfo_path")}
+                cov_art = read_collection_artwork_bytes(profile_id, "cover") if profile.get("cover_artwork_id") else None
+                bd_art = read_collection_artwork_bytes(profile_id, "backdrop") if profile.get("backdrop_artwork_id") else None
+            cover_data = cov_art[0] if cov_art else None
+            backdrop_data = bd_art[0] if bd_art else None
+            cover_sha, backdrop_sha = sha256_bytes(cover_data), sha256_bytes(backdrop_data)
+
+            all_boxsets: list[dict] | None = boxsets
             try:
-                if action == "link" or row["status"] in ("linked", "conflict"):
-                    target_id = str(sel.get("local_profile_id") or row.get("local_profile_id") or "").strip()
-                    if not target_id:
-                        report["skipped"] += 1
-                        continue
-                    with get_profile_operation_lock(target_id):
-                        local = get_collection(target_id)
-                        profile = update_collection_sync_metadata(
-                            target_id, emby_id=emby_id, sync_state="synced", connector_hint=server_hint,
-                            description=local["description"] or row["description"],
-                            tmdb_collection_id=local["tmdb_collection_id"] or row["tmdb_collection_id"],
-                            items=list(local["items"]) + new_items,
+                items_cache = cached_items if cached_items is not None else self._fetch_library_media_items()
+                all_boxsets = boxsets if boxsets is not None else self._list_boxsets()
+                resolved_map, unresolved_paths = self._resolve_local_nas_items(profile, items_cache)
+
+                # --- Step 2: New local profile without emby_id ---
+                if not profile.get("emby_id"):
+                    if not force_push_local and (col_bs := self._find_unlinked_collision(all_boxsets, profile)) is not None:
+                        return self._record_unlinked_collision(
+                            profile_id, col_bs, f"In Emby existiert bereits eine unverknüpfte Sammlung „{col_bs.get('Name')}“."
                         )
-                        report["linked"] += 1
-                        for flag, art_type, field in (("import_cover", "cover", "cover_artwork_id"), ("import_backdrop", "backdrop", "backdrop_artwork_id")):
-                            if sel.get(flag) is True:
-                                try:
-                                    art_id = self._download_and_save_emby_image(emby_id, profile["id"], art_type)
-                                    update_collection_sync_metadata(profile["id"], **{field: art_id})
-                                    report["artwork_imported"] += 1
-                                except Exception as art_exc:
-                                    report["errors"].append({"emby_id": emby_id, "artwork_type": art_type, "error": self._safe(art_exc)})
+
+                    resolved_ids = list(dict.fromkeys(resolved_map.values()))
+                    params = {"Name": profile["name"], **({"Ids": ",".join(resolved_ids)} if resolved_ids else {})}
+                    created = self.client.request_json("POST", "/emby/Collections", params=params) or {}
+                    boxset_id = str(created.get("Id") or "").strip()
+                    if not boxset_id:
+                        raise EmbyConnectionError("Emby gab beim Anlegen der Sammlung keine ID zurück.")
+                    update_collection_sync_metadata(profile_id, emby_id=boxset_id)
+                    mw_locked = self._update_boxset_metadata(boxset_id, profile)
+                    if resolved_ids:
+                        self.assign_items(boxset_id, resolved_ids)
+                    self._sync_artwork_pair(
+                        profile, boxset_id, cover_data=cover_data, backdrop_data=backdrop_data,
+                        cover_sha=cover_sha, backdrop_sha=backdrop_sha, force_push=True, initial_mode=True,
+                    )
+                    return self._commit_reconciled_profile(
+                        profile, start_paths=start_paths, boxset_id=boxset_id, emby_added=[],
+                        synced_paths=set(resolved_map), unresolved_paths=unresolved_paths,
+                        mw_locked=mw_locked, cover_sha=cover_sha, backdrop_sha=backdrop_sha, server_hint=eff_hint,
+                    )
+
+                # --- Step 5: Linked profile with emby_id ---
+                emby_id = profile["emby_id"]
+                boxset = self._get_item_by_id(emby_id)
+                if boxset is not None and boxset.get("Type") != "BoxSet":
+                    raise EmbyConflictError(f"Emby-ID {emby_id} gehört zu keinem BoxSet (Typ: {boxset.get('Type')}).")
+                if boxset is None:
+                    return self._handle_vanished_boxset(profile, emby_id, all_boxsets)
+
+                emby_name = str(boxset.get("Name") or "").strip()
+                emby_desc = str(boxset.get("Overview") or "").strip()
+                emby_tmdb = _boxset_tmdb_id(boxset)
+                emby_img_tags = boxset.get("ImageTags") if isinstance(boxset.get("ImageTags"), dict) else {}
+                emby_bd_tags = boxset.get("BackdropImageTags") if isinstance(boxset.get("BackdropImageTags"), list) else []
+                emby_members = self._fetch_boxset_members(emby_id)
+                local_idx = local_index if local_index is not None else self._build_local_nfo_index()
+
+                local_nas_by_path = {_canonical_path(it["nfo_path"]): it for it in _nas_items(profile)}
+                emby_member_ids = {str(m.get("Id") or "") for m in emby_members if m.get("Id")}
+                emby_matched: dict[str, dict] = {
+                    path: {**local_nas_by_path[path], "emby_item_id": eid}
+                    for path, eid in resolved_map.items() if eid in emby_member_ids
+                }
+                for member in emby_members:
+                    hit = self._match_emby_member_to_local(member, local_idx)
+                    if hit and hit["nfo_path"] not in emby_matched:
+                        emby_matched[hit["nfo_path"]] = {
+                            "nfo_path": hit["nfo_path"], "media_type": hit["media_type"],
+                            "title": hit["title"], "emby_item_id": str(member.get("Id") or ""),
+                        }
+
+                local_paths_set, emby_paths_set = set(local_nas_by_path), set(emby_matched)
+                baseline = profile.get("last_synced")
+                bs_meta_kw = dict(resp_emby_id=emby_id, emby_id=emby_id, emby_name=emby_name, emby_description=emby_desc, emby_tmdb_collection_id=emby_tmdb, local_profile_emby_id=emby_id, emby_child_count=len(emby_members))
+
+                if baseline is None:
+                    # Step 5b: Initial Baseline (last_synced is None) — additive union, never deletes Emby members
+                    if not force_push_local and emby_name and emby_name.casefold() != profile["name"].casefold():
+                        return self._record_conflict(profile_id, "name_drift", f"Sammlungsname weicht ab (Lokal: „{profile['name']}“, Emby: „{emby_name}“).", **bs_meta_kw)
+                    mw_locked = self._update_boxset_metadata(emby_id, profile)
+                    to_add_local = [emby_matched[p] for p in sorted(emby_paths_set - local_paths_set)]
+                    to_add_emby = [resolved_map[p] for p in sorted(local_paths_set - emby_paths_set) if p in resolved_map]
+                    to_rem_emby: list[str] = []
+                    art_kw = dict(has_remote_cover=bool(emby_img_tags.get("Primary")), has_remote_backdrop=bool(emby_bd_tags), force_push=force_push_local, initial_mode=True)
                 else:
-                    created, _ = create_collection({"name": row["name"], "description": row["description"], "tmdb_collection_id": row["tmdb_collection_id"]})
-                    with get_profile_operation_lock(created["id"]):
-                        profile = update_collection_sync_metadata(created["id"], emby_id=emby_id, sync_state="synced", connector_hint=server_hint, items=new_items)
-                        report["imported"] += 1
-                        for flag, art_type, field in (("import_cover", "cover", "cover_artwork_id"), ("import_backdrop", "backdrop", "backdrop_artwork_id")):
-                            if sel.get(flag) is True:
+                    # Step 5c: Regular Baseline Diff (force_push_local overrides conflicts non-destructively)
+                    base_paths = set(baseline.get("item_paths") or [])
+                    base_name, base_desc = baseline.get("name") or "", baseline.get("description") or ""
+                    base_tmdb, base_mw_locked = baseline.get("tmdb_collection_id"), bool(baseline.get("mw_locked", False))
+
+                    if not force_push_local:
+                        if len(emby_members) == 0 and len(base_paths) >= 2 and len(local_paths_set) >= 2:
+                            missing = [{"nfo_path": p, "title": local_nas_by_path[p].get("title") or "", "media_type": local_nas_by_path[p].get("media_type") or "movie"} for p in sorted(base_paths & local_paths_set)]
+                            return self._record_conflict(profile_id, "emby_members_missing", f"Emby meldet 0 Titel für „{profile['name']}“ (erwartet: {len(base_paths)}).", resp_emby_id=emby_id, emby_id=emby_id, emby_name=emby_name, removed_items=missing, local_profile_emby_id=emby_id, emby_child_count=0)
+
+                        local_name_changed, emby_name_changed = profile["name"] != base_name, bool(emby_name) and emby_name != base_name
+                        if local_name_changed and emby_name_changed and profile["name"].casefold() != emby_name.casefold():
+                            return self._record_conflict(profile_id, "name_drift", f"Beidseitige Umbenennung (Lokal: „{profile['name']}“, Emby: „{emby_name}“).", **bs_meta_kw)
+                        if not local_name_changed and emby_name_changed:
+                            return self._record_conflict(profile_id, "emby_renamed", f"Sammlung wurde in Emby umbenannt („{base_name}“ → „{emby_name}“).", **bs_meta_kw)
+
+                        if emby_removed := (base_paths - emby_paths_set) & local_paths_set:
+                            rem_items = [{"nfo_path": p, "title": local_nas_by_path[p].get("title") or "", "media_type": local_nas_by_path[p].get("media_type") or "movie"} for p in sorted(emby_removed)]
+                            return self._record_conflict(profile_id, "emby_removed_items", f"{len(rem_items)} Titel wurden in Emby aus „{profile['name']}“ entfernt.", resp_emby_id=emby_id, emby_id=emby_id, emby_name=emby_name, removed_items=rem_items, local_profile_emby_id=emby_id, emby_child_count=len(emby_members))
+
+                    meta_dirty = (
+                        force_push_local
+                        or profile["name"] != base_name or (profile.get("description") or "") != base_desc
+                        or profile.get("tmdb_collection_id") != base_tmdb
+                        or (not profile.get("tmdb_collection_id") and (not base_mw_locked or bool(emby_tmdb)))
+                        or (bool(profile.get("tmdb_collection_id")) and base_mw_locked)
+                    )
+                    mw_locked = self._update_boxset_metadata(emby_id, profile) if meta_dirty else base_mw_locked
+                    to_add_emby = [resolved_map[p] for p in sorted(local_paths_set - emby_paths_set) if p in resolved_map]
+                    to_rem_emby = list(dict.fromkeys(
+                        eid for p in sorted(base_paths - local_paths_set)
+                        if (eid := (emby_matched.get(p) or {}).get("emby_item_id") or self.resolve_item(p, cached_items=items_cache)) and eid in emby_member_ids
+                    ))
+                    to_add_local = [emby_matched[p] for p in sorted(emby_paths_set - base_paths - local_paths_set)]
+                    art_kw = dict(base_cover_sha=baseline.get("cover_sha256"), base_backdrop_sha=baseline.get("backdrop_sha256"), force_push=force_push_local, initial_mode=False)
+
+                if to_add_emby:
+                    self.assign_items(emby_id, to_add_emby)
+                if to_rem_emby:
+                    self.remove_items(emby_id, to_rem_emby)
+                self._sync_artwork_pair(
+                    profile, emby_id, cover_data=cover_data, backdrop_data=backdrop_data,
+                    cover_sha=cover_sha, backdrop_sha=backdrop_sha, forced_types=forced_art, **art_kw,
+                )
+                if to_add_local:
+                    self._backfill_nfos(profile["name"], profile.get("tmdb_collection_id"), to_add_local)
+                return self._commit_reconciled_profile(
+                    profile, start_paths=start_paths, boxset_id=emby_id, emby_added=to_add_local,
+                    synced_paths=set(resolved_map) | emby_paths_set, unresolved_paths=unresolved_paths,
+                    mw_locked=mw_locked, cover_sha=cover_sha, backdrop_sha=backdrop_sha, server_hint=eff_hint,
+                )
+
+            except EmbyNotFoundError as nf_err:
+                if profile.get("emby_id"):
+                    try:
+                        if self._get_item_by_id(profile["emby_id"]) is None:
+                            return self._handle_vanished_boxset(profile, profile["emby_id"], all_boxsets or [])
+                    except EmbyError:
+                        pass
+                msg = self._safe(nf_err)
+                self._mark_pending(profile_id, msg)
+                return {"ok": False, "state": "pending", "error": msg}
+            except (EmbyAuthError, EmbyConflictError) as perm_err:
+                msg = self._safe(perm_err)
+                self._mark_conflict(profile_id, msg)
+                return {"ok": False, "state": "conflict", "error": msg}
+            except EmbyError as trans_err:
+                msg = self._safe(trans_err)
+                self._mark_pending(profile_id, msg)
+                return {"ok": False, "state": "pending", "error": msg}
+
+    sync_collection = reconcile_collection
+
+    def _process_delete_tombstones(self, boxsets: list[dict], failed: list[dict]) -> set[str]:
+        """Step 1: Execute open Emby BoxSet delete tombstones; 404 or missing name clears cleanly."""
+        deleted_emby_ids: set[str] = set()
+        for entry in list_delete_tombstones():
+            pid, eid, fname = entry["profile_id"], entry.get("emby_id"), entry.get("folded_name") or ""
+            with get_profile_operation_lock(pid):
+                target_eid = eid
+                if not target_eid and fname:
+                    match = next((bs for bs in boxsets if str(bs.get("Name") or "").strip().casefold() == fname), None)
+                    if match is None:
+                        remove_delete_tombstone(profile_id=pid)
+                        continue
+                    target_eid = str(match.get("Id") or "").strip()
+                try:
+                    res = self.delete_collection({"id": pid, "emby_id": target_eid})
+                    if res.get("ok") or res.get("not_found") or res.get("skipped"):
+                        remove_delete_tombstone(profile_id=pid)
+                        if target_eid:
+                            deleted_emby_ids.add(target_eid)
+                    elif res.get("conflict"):
+                        remove_delete_tombstone(profile_id=pid)
+                        failed.append({"profile_id": pid, "op": "delete_collection", "error": res.get("reason") or "Emby-Löschkonflikt"})
+                except EmbyNotFoundError:
+                    remove_delete_tombstone(profile_id=pid)
+                    if target_eid:
+                        deleted_emby_ids.add(target_eid)
+                except (EmbyAuthError, EmbyConflictError) as perm_err:
+                    msg = self._safe(perm_err)
+                    remove_delete_tombstone(profile_id=pid)
+                    failed.append({"profile_id": pid, "op": "delete_collection", "error": msg})
+                except EmbyError as trans_err:
+                    msg = self._safe(trans_err)
+                    try:
+                        update_delete_tombstone_attempt(pid, last_error=msg, token=self.api_key)
+                    except PendingStoreError as store_err:
+                        failed.append({"profile_id": pid, "op": "delete_collection", "error": self._safe(store_err)})
+                    else:
+                        failed.append({"profile_id": pid, "op": "delete_collection", "error": msg})
+                except PendingStoreError as store_err:
+                    failed.append({"profile_id": pid, "op": "delete_collection", "error": self._safe(store_err)})
+        return deleted_emby_ids
+
+    @staticmethod
+    def _count_sync_states() -> dict[str, int]:
+        counts = {"synced": 0, "pending": 0, "conflict": 0}
+        for col in list_collections():
+            if (st := col.get("sync_state")) in counts:
+                counts[st] += 1
+        return counts
+
+    def reconcile_all(self, *, blocking: bool = True) -> dict:
+        """Full idempotent two-way reconciliation (tombstones -> local profiles -> new Emby BoxSets)."""
+        if not _reconcile_all_lock.acquire(blocking=blocking):
+            return {"skipped": True, "busy": True, "synced": 0, "pending": 0, "conflict": 0, "imported": 0, "failed": []}
+        try:
+            failed: list[dict] = []
+            try:
+                _sn, _ver, _sid, hint = self._fetch_server_info()
+                server_hint = hint or self._default_hint()
+                cached_items = self._fetch_library_media_items()
+                boxsets = self._list_boxsets()
+            except (EmbyAuthError, EmbyConflictError) as perm_err:
+                msg = self._safe(perm_err)
+                for col in list_collections():
+                    if col.get("sync_state") == "pending" and not col.get("pending_conflict"):
+                        with get_profile_operation_lock(col["id"]):
+                            self._mark_conflict(col["id"], msg, pending_conflict=None)
+                return {**self._count_sync_states(), "imported": 0, "failed": [{"profile_id": None, "error": msg}]}
+            except EmbyError as conn_err:
+                pending_n = len(list_delete_tombstones()) + sum(1 for c in list_collections() if c.get("sync_state") == "pending")
+                return {"synced": 0, "pending": pending_n, "conflict": 0, "imported": 0, "failed": [{"profile_id": None, "error": self._safe(conn_err)}]}
+
+            # Step 1: Process delete tombstones first
+            deleted_ids = self._process_delete_tombstones(boxsets, failed)
+            if deleted_ids:
+                boxsets = [bs for bs in boxsets if str(bs.get("Id") or "").strip() not in deleted_ids]
+            open_tombstones = list_delete_tombstones()
+            local_index = self._build_local_nfo_index()
+
+            # Step 2 & 5: Reconcile all existing local profiles
+            for profile in list_collections():
+                res = self.reconcile_collection(
+                    profile["id"], cached_items=cached_items, boxsets=boxsets,
+                    local_index=local_index, server_hint=server_hint,
+                )
+                if not res.get("ok") and res.get("error"):
+                    failed.append({"profile_id": profile["id"], "name": profile["name"], "error": res["error"]})
+
+            # Step 3 & 4: Discover unlinked Emby BoxSets (auto-import clearly new; flag collisions)
+            fresh_profiles = list_collections()
+            by_emby = {p["emby_id"]: p for p in fresh_profiles if p.get("emby_id")}
+            by_name = {p["name"].casefold(): p for p in fresh_profiles}
+            by_tmdb = {p["tmdb_collection_id"]: p for p in fresh_profiles if p.get("tmdb_collection_id")}
+            imported = 0
+
+            for bs in boxsets:
+                bs_id, bs_name = str(bs.get("Id") or "").strip(), str(bs.get("Name") or "").strip()
+                if not bs_id or not bs_name or bs_id in by_emby:
+                    continue
+                if has_delete_tombstone(emby_id=bs_id, name=bs_name, tombstones=open_tombstones):
+                    continue
+                bs_tmdb = _boxset_tmdb_id(bs)
+                bs_desc = str(bs.get("Overview") or "").strip()
+                colliding = by_name.get(bs_name.casefold()) or (by_tmdb.get(bs_tmdb) if bs_tmdb else None)
+                if colliding is not None:
+                    with get_profile_operation_lock(colliding["id"]):
+                        self._record_unlinked_collision(
+                            colliding["id"], bs,
+                            f"In Emby existiert eine unverknüpfte Sammlung „{bs_name}“ mit demselben Namen oder derselben TMDb-ID.",
+                            local_emby_id=colliding.get("emby_id"),
+                        )
+                    continue
+
+                try:
+                    members = self._fetch_boxset_members(bs_id)
+                    matched_items: list[dict] = []
+                    for member in members:
+                        if (hit := self._match_emby_member_to_local(member, local_index)) is not None:
+                            matched_items.append({"nfo_path": hit["nfo_path"], "media_type": hit["media_type"], "title": hit["title"]})
+                    created, _ = create_collection({"name": bs_name, "description": bs_desc, "tmdb_collection_id": bs_tmdb})
+                    cid = created["id"]
+                    with get_profile_operation_lock(cid):
+                        img_tags = bs.get("ImageTags") if isinstance(bs.get("ImageTags"), dict) else {}
+                        bd_tags = bs.get("BackdropImageTags") if isinstance(bs.get("BackdropImageTags"), list) else []
+                        art_ids = {"cover_artwork_id": None, "backdrop_artwork_id": None}
+                        for art_type, has_img, field in (("cover", bool(img_tags.get("Primary")), "cover_artwork_id"), ("backdrop", bool(bd_tags), "backdrop_artwork_id")):
+                            if has_img:
                                 try:
-                                    art_id = self._download_and_save_emby_image(emby_id, profile["id"], art_type)
-                                    update_collection_sync_metadata(profile["id"], **{field: art_id})
-                                    report["artwork_imported"] += 1
+                                    art_ids[field] = self._download_and_save_emby_image(bs_id, cid, art_type)
                                 except Exception as art_exc:
-                                    report["errors"].append({"emby_id": emby_id, "artwork_type": art_type, "error": self._safe(art_exc)})
-            except Exception as exc:
-                report["errors"].append({"emby_id": emby_id, "error": self._safe(exc)})
-        return report
+                                    log_message(f"⚠️ [Emby] Artwork-Import ({art_type}) für „{bs_name}“ übersprungen: {self._safe(art_exc)}")
+                        if matched_items:
+                            self._backfill_nfos(bs_name, bs_tmdb, matched_items)
+                        mw_locked = self._update_boxset_metadata(bs_id, created) if not bs_tmdb else False
+                        c_sha = compute_collection_artwork_sha256(cid, "cover") if art_ids["cover_artwork_id"] else None
+                        b_sha = compute_collection_artwork_sha256(cid, "backdrop") if art_ids["backdrop_artwork_id"] else None
+                        baseline = self._build_last_synced(
+                            created, boxset_id=bs_id, mw_locked=mw_locked, cover_sha=c_sha, backdrop_sha=b_sha,
+                            item_paths=[it["nfo_path"] for it in matched_items],
+                        )
+                        saved = update_collection_sync_metadata(
+                            cid, emby_id=bs_id, sync_state="synced", connector_hint=server_hint,
+                            items=matched_items, last_synced=baseline, pending_conflict=None, **art_ids,
+                        )
+                    by_emby[bs_id] = saved
+                    by_name[bs_name.casefold()] = saved
+                    if bs_tmdb:
+                        by_tmdb[bs_tmdb] = saved
+                    imported += 1
+                except Exception as exc:
+                    failed.append({"emby_id": bs_id, "name": bs_name, "error": self._safe(exc)})
+
+            return {**self._count_sync_states(), "imported": imported, "failed": failed}
+        finally:
+            _reconcile_all_lock.release()
+
+    def resolve_conflict(self, collection_id: str, action: str) -> dict:
+        """Resolve an open ``pending_conflict`` via 1-click ``accept_emby`` or ``keep_local``."""
+        clean_id = validate_collection_id(collection_id)
+        clean_action = str(action or "").strip().lower()
+        if clean_action not in ("accept_emby", "keep_local"):
+            raise EmbyValidationError("Ungültige Aktion (erwartet: 'accept_emby' oder 'keep_local').")
+
+        with get_profile_operation_lock(clean_id):
+            profile = get_collection(clean_id)
+            conflict = profile.get("pending_conflict")
+            if not isinstance(conflict, dict) or not conflict.get("kind"):
+                raise EmbyValidationError("Für diese Sammlung liegt kein offener Konflikt vor.")
+            kind = conflict["kind"]
+            force_local = clean_action == "keep_local"
+
+            if clean_action == "accept_emby":
+                if kind == "emby_deleted":
+                    return {"deleted_local": True, **delete_collection(clean_id, cleanup_nfos=True, delete_emby=False)}
+                if kind in ("emby_renamed", "name_drift"):
+                    new_name = str(conflict.get("emby_name") or "").strip()
+                    if not new_name:
+                        raise EmbyValidationError("Kein Emby-Sammlungsname im Konflikt vorhanden.")
+                    update_collection(clean_id, {"name": new_name})
+                    cur = get_collection(clean_id)
+                    new_base = dict(cur["last_synced"], name=new_name) if cur.get("last_synced") else None
+                    update_collection_sync_metadata(clean_id, pending_conflict=None, last_synced=new_base)
+                elif kind in ("emby_removed_items", "emby_members_missing"):
+                    rem_paths = {_canonical_path(it["nfo_path"]) for it in (conflict.get("removed_items") or []) if it.get("nfo_path")}
+                    if kind == "emby_members_missing" and not rem_paths:
+                        rem_paths = set(_canonical_nas_paths(profile))
+                    for p in sorted(rem_paths):
+                        if os.path.exists(p):
+                            patch_nfo_collection_membership(p, remove_name=profile["name"])
+                    kept_items = [it for it in profile["items"] if _canonical_path(it.get("nfo_path") or "") not in rem_paths]
+                    new_base = (
+                        dict(profile["last_synced"], item_paths=[p for p in profile["last_synced"]["item_paths"] if p not in rem_paths])
+                        if profile.get("last_synced") else None
+                    )
+                    update_collection_sync_metadata(clean_id, items=kept_items, pending_conflict=None, last_synced=new_base)
+                elif kind == "unlinked_collision":
+                    target_eid = str(conflict.get("emby_id") or "").strip()
+                    if not target_eid:
+                        raise EmbyValidationError("Keine Emby-ID im Konflikt vorhanden.")
+                    emby_name = str(conflict.get("emby_name") or "").strip()
+                    if emby_name and emby_name.casefold() != profile["name"].casefold():
+                        update_collection(clean_id, {"name": emby_name})
+                    update_collection_sync_metadata(clean_id, emby_id=target_eid, pending_conflict=None, last_synced=None)
+            elif kind == "emby_deleted":
+                update_collection_sync_metadata(clean_id, emby_id=None, last_synced=None, pending_conflict=None, sync_state="pending")
+                force_local = False
+            elif kind == "unlinked_collision":
+                existing_eid = profile.get("emby_id")
+                if existing_eid and conflict.get("local_profile_emby_id") and self._get_item_by_id(existing_eid) is not None:
+                    update_collection_sync_metadata(clean_id, pending_conflict=None)
+                else:
+                    target_eid = str(conflict.get("emby_id") or "").strip() or None
+                    update_collection_sync_metadata(clean_id, emby_id=target_eid, last_synced=None, pending_conflict=None)
+            else:
+                update_collection_sync_metadata(clean_id, pending_conflict=None)
+
+            rec = self.reconcile_collection(clean_id, force_push_local=force_local)
+            return {"deleted_local": False, "collection": get_collection(clean_id), "reconcile": rec}
 
 
 def _resolve_emby_key(api_key: str | None = None) -> str:
@@ -1203,27 +1317,19 @@ def get_media_server_connector(settings: dict | None = None, *, api_key: str | N
     )
 
 
-_UNSANITIZABLE_EMBY_ERROR = "Emby-Vorgang fehlgeschlagen (Details aus Sicherheitsgründen unterdrückt)."
-
-
-def sanitize_emby_error_safe(
-    text, explicit_key: str | None = None, *, fallback: str = _UNSANITIZABLE_EMBY_ERROR
-) -> str:
+def sanitize_emby_error_safe(text, explicit_key: str | None = None, *, fallback: str = _UNSANITIZABLE_EMBY_ERROR) -> str:
     """Sanitize Emby error text; return a fixed fallback without exception text if key lookup fails."""
     keys: list[str] = []
     if explicit_key is not None:
-        clean_explicit = str(explicit_key).strip()
-        if clean_explicit:
+        if clean_explicit := str(explicit_key).strip():
             keys.append(clean_explicit)
     else:
         try:
-            env_key = str(load_env_keys().get("EMBY_API_KEY") or "").strip()
-            if env_key:
+            if env_key := str(load_env_keys().get("EMBY_API_KEY") or "").strip():
                 keys.append(env_key)
         except Exception:
             return fallback
-        proc_key = str(os.environ.get("EMBY_API_KEY") or "").strip()
-        if proc_key and proc_key not in keys:
+        if (proc_key := str(os.environ.get("EMBY_API_KEY") or "").strip()) and proc_key not in keys:
             keys.append(proc_key)
     try:
         cleaned = sanitize_emby_text(str(text or ""), keys[0] if keys else None)
@@ -1234,7 +1340,66 @@ def sanitize_emby_error_safe(
         return fallback
 
 
-_safe_sanitize = sanitize_emby_error_safe
+def cancel_emby_background_sync() -> None:
+    """Cancel any scheduled coalescing Emby background-sync timer (e.g. for clean test tearDown)."""
+    global _bg_sync_timer, _bg_sync_gen
+    with _bg_sync_lock:
+        _bg_sync_gen += 1
+        if _bg_sync_timer is not None:
+            _bg_sync_timer.cancel()
+            _bg_sync_timer = None
+
+
+def _arm_bg_timer_unlocked(delay: float, gen: int, attempt: int, base_delay: float) -> None:
+    global _bg_sync_timer
+    if _bg_sync_timer is not None:
+        _bg_sync_timer.cancel()
+    timer = threading.Timer(delay, _run_emby_background_sync, args=(gen, attempt, base_delay))
+    timer.daemon = True
+    timer.start()
+    _bg_sync_timer = timer
+
+
+def _run_emby_background_sync(gen: int = 0, attempt: int = 0, base_delay: float = 25.0) -> None:
+    global _bg_sync_timer
+    with _bg_sync_lock:
+        if gen != _bg_sync_gen:
+            return
+        _bg_sync_timer = None
+    try:
+        cfg = load_settings()
+        if not is_emby_connector_active(cfg) or not bool(cfg.get("emby_auto_sync", True)):
+            return
+        connector = get_media_server_connector(cfg)
+        if not isinstance(connector, EmbyConnector):
+            return
+        report = connector.reconcile_all(blocking=False) or {}
+        still_open = bool(report.get("busy")) or int(report.get("pending") or 0) > 0
+        if still_open and attempt < _BG_SYNC_MAX_RETRIES:
+            next_delay = min(300.0, max(0.0, base_delay) * (2 ** (attempt + 1)))
+            with _bg_sync_lock:
+                if gen == _bg_sync_gen:
+                    _arm_bg_timer_unlocked(next_delay, gen, attempt + 1, base_delay)
+        elif int(report.get("pending") or 0) > 0:
+            log_message(
+                f"⚠️ [Emby] {int(report.get('pending') or 0)} Sammlung(en) auch nach automatischem "
+                "Nachlauf noch ausstehend — Emby-Bibliotheksscan oder Pfad-Mapping prüfen."
+            )
+    except Exception as exc:
+        log_message(f"⚠️ [Emby] Hintergrund-Abgleich fehlgeschlagen: {sanitize_emby_error_safe(exc)}")
+
+
+def schedule_emby_background_sync(delay_seconds: float = 25.0) -> bool:
+    """Schedule a coalescing daemon timer with bounded backoff to reconcile pending transfers."""
+    global _bg_sync_gen
+    cfg = load_settings()
+    if not is_emby_connector_active(cfg) or not bool(cfg.get("emby_auto_sync", True)):
+        return False
+    delay = max(0.0, float(delay_seconds))
+    with _bg_sync_lock:
+        _bg_sync_gen += 1
+        _arm_bg_timer_unlocked(delay, _bg_sync_gen, 0, delay)
+    return True
 
 
 def snapshot_profile_ids_for_nfo(nfo_path: str, *, log_fn=None) -> set[str]:
@@ -1242,18 +1407,17 @@ def snapshot_profile_ids_for_nfo(nfo_path: str, *, log_fn=None) -> set[str]:
     try:
         if not nfo_path or not is_emby_connector_active():
             return set()
-        canonical = os.path.realpath(os.path.expanduser(nfo_path))
-        return {p["id"] for p in list_collections() if any(os.path.realpath(it.get("nfo_path") or "") == canonical for it in (p.get("items") or []))}
+        canonical = _canonical_path(nfo_path)
+        return {p["id"] for p in list_collections() if any(_canonical_path(it.get("nfo_path") or "") == canonical for it in (p.get("items") or []))}
     except Exception as exc:
-        effective_log = log_fn or log_message
-        effective_log(f"⚠️ [Emby] Sammlungs-Snapshot fehlgeschlagen (übersprungen): {_safe_sanitize(exc)}")
+        (log_fn or log_message)(f"⚠️ [Emby] Sammlungs-Snapshot fehlgeschlagen (übersprungen): {sanitize_emby_error_safe(exc)}")
         return set()
 
 
 def sync_media_item_with_emby_safe(
     nfo_path: str, *, media_type: str = "movie", title: str = "", previous_profile_ids: set[str] | None = None, log_fn=None
 ) -> dict:
-    """Best-effort hook after NAS transfer / NFO-Agent update. Never raises into worker jobs."""
+    """Best-effort hook after NAS transfer / NFO-Agent update using the single reconciler core."""
     effective_log = log_fn or log_message
     try:
         if not nfo_path or not is_emby_connector_active():
@@ -1261,300 +1425,90 @@ def sync_media_item_with_emby_safe(
         connector = get_media_server_connector()
         if not isinstance(connector, EmbyConnector):
             return {"skipped": True}
-        canonical = os.path.realpath(os.path.expanduser(nfo_path))
-        by_id = {p["id"]: p for p in list_collections()}
-        current_ids = {pid for pid, p in by_id.items() if any(os.path.realpath(it.get("nfo_path") or "") == canonical for it in (p.get("items") or []))}
-        removed_ids = set(previous_profile_ids or ()) - current_ids
-        if not current_ids and not removed_ids:
+        canonical = _canonical_path(nfo_path)
+        current_ids = {p["id"] for p in list_collections() if any(_canonical_path(it.get("nfo_path") or "") == canonical for it in (p.get("items") or []))}
+        affected_ids = sorted(current_ids | set(previous_profile_ids or ()))
+        if not affected_ids:
             return {"skipped": True}
 
-        emby_item_id, notify_err = None, ""
+        cached_items = boxsets = None
+        notify_err = ""
         try:
             connector.notify_media_updated([canonical])
-            emby_item_id = connector.resolve_item(canonical, media_type=media_type, title=title, cached_items=connector._fetch_library_media_items())
+            cached_items = connector._fetch_library_media_items()
+            boxsets = connector._list_boxsets()
         except (EmbyAuthError, EmbyConflictError) as perm_err:
             msg = connector._safe(perm_err)
-            for pid in sorted(current_ids | removed_ids):
+            for pid in affected_ids:
                 with get_profile_operation_lock(pid):
-                    try:
-                        update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=msg)
-                    except (CollectionNotFoundError, CollectionValidationError):
-                        pass
+                    connector._mark_conflict(pid, msg)
             effective_log(f"⚠️ [Emby] Sammlungs-Abgleich abgelehnt: {msg}")
             return {"ok": False, "conflict": True, "error": msg}
         except EmbyError as exc:
             notify_err = connector._safe(exc)
 
-        synced, queued = 0, 0
-        for op, target_ids in (("assign_item", sorted(current_ids)), ("remove_item", sorted(removed_ids))):
-            for pid in target_ids:
+        synced = pending = 0
+        for pid in affected_ids:
+            if notify_err:
                 with get_profile_operation_lock(pid):
-                    try:
-                        with _collections_lock:
-                            profile, state_rev_before = get_collection_with_state_revision(pid)
-                            pid_snap_revs = {pending_entry_key(e): e.get("revision") for e in get_pending_for_profile(pid)}
-                    except (CollectionNotFoundError, CollectionValidationError):
-                        continue
-                    local_paths = _profile_canonical_item_paths(profile)
-                    # Skip stale hook if local desired state already flipped before we acquired the lock
-                    if (op == "assign_item" and canonical not in local_paths) or (
-                        op == "remove_item" and canonical in local_paths
-                    ):
-                        continue
-                    if op == "remove_item" and not profile.get("emby_id"):
-                        try:
-                            remove_pending_keys(
-                                [(pid, "assign_item", canonical), (pid, "remove_item", canonical)],
-                                expected_revisions=pid_snap_revs,
-                            )
-                        except PendingStoreError as store_err:
-                            effective_log(f"⚠️ [Emby] Pending-Bereinigung fehlgeschlagen: {connector._safe(store_err)}")
-                        continue
-                    if notify_err or not emby_item_id:
-                        reason = notify_err or "Titel in Emby noch nicht indexiert"
-                        try:
-                            enqueue_pending_and_set_state(
-                                op, pid, emby_id=profile.get("emby_id"), item_path=canonical,
-                                reason=reason, last_error=notify_err, token=connector.api_key, hint=reason,
-                            )
-                            queued += 1
-                        except PendingStoreError as store_err:
-                            store_msg = connector._safe(store_err)
-                            update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=store_msg)
-                            effective_log(f"⚠️ [Emby] Nachreich-Eintrag konnte nicht gespeichert werden: {store_msg}")
-                        continue
-                    try:
-                        if op == "assign_item":
-                            boxset_id = connector._run_with_404_rebind(profile, lambda bid: connector.assign_items(bid, [emby_item_id]), initial_item_ids=[emby_item_id])
-                        else:
-                            boxset_id = profile["emby_id"]
-                            connector.remove_items(boxset_id, [emby_item_id])
-                        try:
-                            reconcile_pending_and_sync_state(
-                                pid,
-                                remove_keys=[(pid, "assign_item", canonical), (pid, "remove_item", canonical)],
-                                expected_revisions=pid_snap_revs,
-                                emby_id=boxset_id,
-                                synced_hint=connector._default_hint(),
-                                expected_state_revision=state_rev_before,
-                            )
-                        except PendingStoreError as store_err:
-                            store_msg = connector._safe(store_err)
-                            update_collection_sync_metadata(pid, emby_id=boxset_id, sync_state="conflict", connector_hint=store_msg)
-                            effective_log(f"⚠️ [Emby] Pending-Bereinigung nach {op} fehlgeschlagen: {store_msg}")
-                            continue
-                        synced += 1
-                    except (EmbyAuthError, EmbyConflictError) as perm_err:
-                        update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=connector._safe(perm_err))
-                    except EmbyError as exc:
-                        msg = connector._safe(exc)
-                        try:
-                            enqueue_pending_and_set_state(
-                                op, pid,
-                                emby_id=None if isinstance(exc, EmbyNotFoundError) else profile.get("emby_id"),
-                                item_path=canonical, reason=f"Emby-{op} ausstehend", last_error=msg,
-                                token=connector.api_key, hint=msg,
-                                clear_profile_emby_id=isinstance(exc, EmbyNotFoundError),
-                            )
-                            queued += 1
-                        except PendingStoreError as store_err:
-                            store_msg = connector._safe(store_err)
-                            update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=store_msg)
-                            effective_log(f"⚠️ [Emby] Nachreich-Eintrag konnte nicht gespeichert werden: {store_msg}")
-        return {"ok": True, "synced": synced, "queued": queued}
+                    if connector._mark_pending(pid, notify_err):
+                        pending += 1
+                continue
+            res = connector.reconcile_collection(pid, cached_items=cached_items, boxsets=boxsets)
+            if res.get("state") == "synced":
+                synced += 1
+            elif res.get("state") == "pending":
+                pending += 1
+
+        if pending > 0:
+            schedule_emby_background_sync()
+        return {"ok": True, "synced": synced, "queued": pending}
     except Exception as exc:
-        safe = _safe_sanitize(exc)
+        safe = sanitize_emby_error_safe(exc)
         effective_log(f"⚠️ [Emby] Nicht-blockierender Sammlungs-Hook fehlgeschlagen: {safe}")
         return {"ok": False, "error": safe}
 
 
-def sync_profile_update_best_effort(collection: dict) -> dict:
+def reconcile_profile_best_effort(
+    collection_or_id: dict | str, *, only_if_linked: bool = False, force_artwork_types: set[str] | None = None
+) -> dict:
+    """Single best-effort entry point for API profile/artwork updates (delegates to ``reconcile_collection``)."""
     try:
-        pid = str((collection or {}).get("id") or "").strip()
+        pid = collection_or_id["id"] if isinstance(collection_or_id, dict) else str(collection_or_id or "").strip()
         if not pid:
             return {"skipped": True}
         with get_profile_operation_lock(pid):
             if not is_emby_connector_active():
                 return {"skipped": True}
             try:
-                current_profile = get_collection(pid)
+                current = get_collection(pid)
             except (CollectionNotFoundError, CollectionValidationError):
                 return {"skipped": True}
-            if not current_profile.get("emby_id"):
-                return {"skipped": True}
-            connector = get_media_server_connector()
-            return connector.sync_collection(current_profile) if isinstance(connector, EmbyConnector) else {"skipped": True}
-    except Exception as exc:
-        safe = sanitize_emby_error_safe(exc)
-        log_message(f"⚠️ [Emby] Best-Effort-Profil-Sync fehlgeschlagen: {safe}")
-        return {"ok": False, "queued": False, "error": safe}
-
-
-def push_collection_artwork_best_effort(
-    collection: dict, artwork_type: str, jpeg_bytes: bytes, *, expected_state_revision: int | None = None
-) -> dict:
-    try:
-        pid = str((collection or {}).get("id") or "").strip()
-        if not pid:
-            return {"skipped": True}
-        with get_profile_operation_lock(pid):
-            if not is_emby_connector_active():
+            if only_if_linked and not current.get("emby_id"):
                 return {"skipped": True}
             connector = get_media_server_connector()
             if not isinstance(connector, EmbyConnector):
                 return {"skipped": True}
-            try:
-                with _collections_lock:
-                    current_profile, state_rev_before = get_collection_with_state_revision(pid)
-                    pending_for_pid = get_pending_for_profile(pid)
-                    snap_revs = {pending_entry_key(e): e.get("revision") for e in pending_for_pid}
-                    disk_art = read_collection_artwork_bytes(pid, artwork_type)
-                    art_deleted = was_artwork_deleted(pid, artwork_type)
-            except (CollectionNotFoundError, CollectionValidationError):
-                return {"ok": False, "skipped": True, "reason": "Sammlung wurde lokal gelöscht."}
-
-            art_field = "cover_artwork_id" if artwork_type == "cover" else "backdrop_artwork_id"
-            has_profile_art = bool(current_profile.get(art_field))
-            rev_stale = expected_state_revision is not None and expected_state_revision != state_rev_before
-
-            if not has_profile_art:
-                if bool(collection.get(art_field)) or art_deleted or rev_stale:
-                    return {"ok": True, "skipped": True, "stale": True}
-                if disk_art is not None:
-                    if jpeg_bytes != disk_art[0] and current_profile.get("sync_state") == "synced" and not pending_for_pid:
-                        return {"ok": True, "skipped": True, "stale": True, "emby_id": current_profile.get("emby_id")}
-                    effective_bytes = disk_art[0]
-                else:
-                    effective_bytes = jpeg_bytes
-            elif disk_art is not None:
-                disk_bytes = disk_art[0]
-                if (jpeg_bytes != disk_bytes or rev_stale) and current_profile.get("sync_state") == "synced" and not pending_for_pid:
-                    return {"ok": True, "skipped": True, "stale": True, "emby_id": current_profile.get("emby_id")}
-                # Always push the authoritative current local disk artwork — never stale caller bytes.
-                effective_bytes = disk_bytes
-            else:
-                if rev_stale or art_deleted:
-                    return {"ok": True, "skipped": True, "stale": True}
-                effective_bytes = jpeg_bytes
-            try:
-                boxset_id = connector._run_with_404_rebind(
-                    current_profile, lambda bid: connector.push_artwork(dict(current_profile, emby_id=bid), artwork_type, effective_bytes)
-                )
-                reconcile_pending_and_sync_state(
-                    pid,
-                    remove_keys=[(pid, "push_artwork", artwork_type), (pid, "delete_artwork", artwork_type)],
-                    expected_revisions=snap_revs,
-                    emby_id=boxset_id,
-                    synced_hint=connector._default_hint(),
-                    expected_state_revision=state_rev_before,
-                )
-                return {"ok": True, "emby_id": boxset_id}
-            except (EmbyAuthError, EmbyConflictError) as perm_err:
-                msg = connector._safe(perm_err)
-                update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=msg)
-                return {"ok": False, "conflict": True, "queued": False, "error": msg}
-            except EmbyError as trans_err:
-                msg = connector._safe(trans_err)
-                try:
-                    enqueue_pending_and_set_state(
-                        "push_artwork", pid, emby_id=current_profile.get("emby_id"), artwork_type=artwork_type,
-                        reason="Artwork-Push ausstehend", last_error=msg, token=connector.api_key, hint=msg,
-                    )
-                except PendingStoreError as store_err:
-                    store_msg = connector._safe(store_err)
-                    update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=store_msg)
-                    return {"ok": False, "conflict": True, "queued": False, "error": f"{msg} ({store_msg})"}
-                return {"ok": False, "queued": True, "error": msg}
-            except PendingStoreError as store_err:
-                store_msg = connector._safe(store_err)
-                update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=store_msg)
-                return {"ok": False, "conflict": True, "queued": False, "error": store_msg}
+            return connector.reconcile_collection(pid, force_artwork_types=force_artwork_types)
     except Exception as exc:
         safe = sanitize_emby_error_safe(exc)
-        log_message(f"⚠️ [Emby] Best-Effort-Artwork-Push fehlgeschlagen: {safe}")
-        return {"ok": False, "queued": False, "error": safe}
-
-
-def delete_collection_artwork_best_effort(
-    collection: dict, artwork_type: str, *, expected_state_revision: int | None = None
-) -> dict:
-    try:
-        pid = str((collection or {}).get("id") or "").strip()
-        if not pid:
-            return {"skipped": True}
-        with get_profile_operation_lock(pid):
-            try:
-                with _collections_lock:
-                    current_profile, state_rev_before = get_collection_with_state_revision(pid)
-                    snap_revs = {pending_entry_key(e): e.get("revision") for e in get_pending_for_profile(pid)}
-            except (CollectionNotFoundError, CollectionValidationError):
-                return {"skipped": True}
-            art_field = "cover_artwork_id" if artwork_type == "cover" else "backdrop_artwork_id"
-            if (
-                (expected_state_revision is not None and expected_state_revision != state_rev_before)
-                or (collection.get(art_field) is None and current_profile.get(art_field) is not None)
-            ):
-                return {"ok": True, "skipped": True, "stale": True}
-            if not is_emby_connector_active() or not current_profile.get("emby_id"):
-                try:
-                    remove_pending_keys(
-                        [(pid, "push_artwork", artwork_type), (pid, "delete_artwork", artwork_type)],
-                        expected_revisions=snap_revs,
-                    )
-                except PendingStoreError as store_err:
-                    log_message(f"⚠️ [Emby] Pending-Artwork-Bereinigung fehlgeschlagen: {_safe_sanitize(store_err)}")
-                return {"skipped": True}
-            connector = get_media_server_connector()
-            if not isinstance(connector, EmbyConnector):
-                return {"skipped": True}
-            try:
-                connector.delete_artwork(current_profile, artwork_type)
-                reconcile_pending_and_sync_state(
-                    pid,
-                    remove_keys=[(pid, "delete_artwork", artwork_type), (pid, "push_artwork", artwork_type)],
-                    expected_revisions=snap_revs,
-                    synced_hint=connector._default_hint(),
-                    only_if_currently_pending=True,
-                    expected_state_revision=state_rev_before,
-                )
-                return {"ok": True}
-            except (EmbyAuthError, EmbyConflictError) as perm_err:
-                msg = connector._safe(perm_err)
-                update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=msg)
-                return {"ok": False, "conflict": True, "queued": False, "error": msg}
-            except EmbyError as trans_err:
-                msg = connector._safe(trans_err)
-                try:
-                    enqueue_pending_and_set_state(
-                        "delete_artwork", pid, emby_id=current_profile.get("emby_id"), artwork_type=artwork_type,
-                        reason="Artwork-Löschung ausstehend", last_error=msg, token=connector.api_key, hint=msg,
-                    )
-                except PendingStoreError as store_err:
-                    store_msg = connector._safe(store_err)
-                    update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=store_msg)
-                    return {"ok": False, "conflict": True, "queued": False, "error": f"{msg} ({store_msg})"}
-                return {"ok": False, "queued": True, "error": msg}
-            except PendingStoreError as store_err:
-                store_msg = connector._safe(store_err)
-                update_collection_sync_metadata(pid, sync_state="conflict", connector_hint=store_msg)
-                return {"ok": False, "conflict": True, "queued": False, "error": store_msg}
-    except Exception as exc:
-        safe = sanitize_emby_error_safe(exc)
-        log_message(f"⚠️ [Emby] Best-Effort-Artwork-Löschung fehlgeschlagen: {safe}")
+        log_message(f"⚠️ [Emby] Best-Effort-Reconcile fehlgeschlagen: {safe}")
         return {"ok": False, "queued": False, "error": safe}
 
 
 def delete_collection_in_emby_best_effort(profile: dict) -> dict:
+    """Delete BoxSet in Emby or persist a delete tombstone (also when Emby is temporarily disabled, K1)."""
     try:
         if not isinstance(profile, dict) or not profile.get("emby_id"):
             return {"ok": True, "skipped": True}
         pid = str(profile.get("id") or "").strip()
-        lock = get_profile_operation_lock(pid) if pid else None
-        if lock is not None:
-            lock.acquire()
-        try:
+        with (get_profile_operation_lock(pid) if pid else contextlib.nullcontext()):
             if not is_emby_connector_active():
-                return {"ok": False, "skipped": True}
+                try:
+                    add_delete_tombstone(pid, emby_id=profile.get("emby_id"), name=profile.get("name") or "", reason="Emby bei Löschung deaktiviert")
+                    return {"ok": False, "queued": True, "reason": "Emby deaktiviert — Löschung vorgemerkt."}
+                except PendingStoreError as store_err:
+                    return {"ok": False, "queued": False, "error": sanitize_emby_error_safe(store_err)}
             connector = get_media_server_connector()
             if not isinstance(connector, EmbyConnector):
                 return {"ok": False, "skipped": True, "reason": connector.reason}
@@ -1562,28 +1516,23 @@ def delete_collection_in_emby_best_effort(profile: dict) -> dict:
                 res = connector.delete_collection(profile)
                 if res.get("ok") or res.get("not_found") or res.get("conflict"):
                     try:
-                        clear_pending_for_profile(profile["id"])
+                        clear_pending_for_profile(pid)
                     except PendingStoreError as store_err:
-                        log_message(f"⚠️ [Emby] Pending-Bereinigung nach Löschung fehlgeschlagen: {connector._safe(store_err)}")
+                        log_message(f"⚠️ [Emby] Tombstone-Bereinigung nach Löschung fehlgeschlagen: {connector._safe(store_err)}")
                 return res
             except (EmbyAuthError, EmbyConflictError) as perm_err:
-                try:
-                    clear_pending_for_profile(profile["id"])
-                except PendingStoreError:
-                    pass
+                with contextlib.suppress(PendingStoreError):
+                    clear_pending_for_profile(pid)
                 return {"ok": False, "conflict": True, "queued": False, "error": connector._safe(perm_err)}
             except EmbyError as trans_err:
                 msg = connector._safe(trans_err)
                 try:
-                    enqueue_pending("delete_collection", profile["id"], emby_id=profile.get("emby_id"), reason="Emby-Löschung ausstehend", last_error=msg, token=connector.api_key)
+                    add_delete_tombstone(pid, emby_id=profile.get("emby_id"), name=profile.get("name") or "", reason="Emby-Löschung ausstehend", last_error=msg, token=connector.api_key)
                 except PendingStoreError as store_err:
                     return {"ok": False, "queued": False, "error": f"{msg} ({connector._safe(store_err)})"}
                 return {"ok": False, "queued": True, "error": msg}
             except PendingStoreError as store_err:
                 return {"ok": False, "queued": False, "error": connector._safe(store_err)}
-        finally:
-            if lock is not None:
-                lock.release()
     except Exception as exc:
         safe = sanitize_emby_error_safe(exc)
         log_message(f"⚠️ [Emby] Best-Effort-Sammlungs-Löschung fehlgeschlagen: {safe}")

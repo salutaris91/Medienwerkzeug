@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { openCollectionsManageDialog, openCollectionsImportDialog, ensureCollectionsLoaded, resetCollectionsCache } from '../../gui/static/js/nfo_editor.js';
+import * as nfoMod from '../../gui/static/js/nfo_editor.js';
+import { openCollectionsManageDialog, ensureCollectionsLoaded, resetCollectionsCache } from '../../gui/static/js/nfo_editor.js';
 import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from '../../gui/static/js/masked_input.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -32,7 +33,9 @@ function mockDom(html = '') {
       addEventListener(ev, f) { (ls[ev] = ls[ev] || []).push(f); },
       dispatchEvent(ev) { const e = typeof ev === 'string' ? { type: ev } : ev; e.target ||= el; e.preventDefault ||= () => {}; (ls[e.type] || []).forEach((f) => f(e)); },
       click() { if (!el.disabled) { el.onclick?.({ type: 'click', target: el, preventDefault() {} }); el.dispatchEvent('click'); } },
-      showModal() { el.open = true; at.set('open', ''); }, close() { el.open = false; at.delete('open'); el.dispatchEvent('close'); },
+      focus() { if (el.ownerDocument) el.ownerDocument.activeElement = el; },
+      showModal() { el.open = true; at.set('open', ''); },
+      close(rv) { if (rv !== undefined) el.returnValue = String(rv); el.open = false; at.delete('open'); el.dispatchEvent('close'); },
       closest(s) { for (let c = el; c; c = c.parentNode) if (hit(c, s)) return c; return null; },
       querySelector: (s) => find(el, s.trim().split(/\s+/))[0] || null, querySelectorAll: (s) => find(el, s.trim().split(/\s+/)),
       get textContent() { return txt(el); }, set textContent(v) { el.children.length = 0; el._t = [String(v ?? '')]; }, set innerHTML(v) { parse(el, String(v || '')); },
@@ -79,71 +82,230 @@ function bootApp({ settings, caps, testResponder }) {
   return { doc, sb, posts, tests, alerts, picks, cleanup: () => { globalThis.document = prevDoc; } };
 }
 
-test('E2-AK1: manage dialog direction UX, server labels, W5 counter & DOM parity', async () => {
-  const html = readRepo('gui/static/index.html'), ds = html.indexOf('<dialog id="collections-manage-dialog"'), B = 'btn-collections-emby-';
+test('E2-AK1 (#118): 4->3 dialogs, unified toolbar, 6 honest status-chip states, b21 empty sync, returnValue reset & throttled auto-sync', async () => {
+  const html = readRepo('gui/static/index.html'), css = readRepo('gui/static/style.css'), ds = html.indexOf('<dialog id="collections-manage-dialog"');
+  assert.equal('openCollectionsImportDialog' in nfoMod, false);
+  assert.equal(html.includes('collections-import-dialog'), false);
+  assert.equal(html.includes('btn-collections-emby-import'), false);
+  assert.ok(html.includes('id="collections-new-dialog"') && html.includes('id="collections-manage-dialog"') && html.includes('id="collections-keywords-dialog"'));
+  assert.doesNotMatch(css, /\.mw-collections?-import-/);
+
   const hDoc = mockDom(html.slice(ds, html.indexOf('</dialog>', ds) + 9)), fDoc = mockDom();
   const bar = (d) => d.querySelector('.mw-collections-manage-toolbar-actions').children.map((b) => [b.id, b.classList.contains('btn-primary')]);
   const col = (s) => [{ id: 'c1', name: 'X', sync_state: s, items: [] }];
 
   resetCollectionsCache();
   await openCollectionsManageDialog({ document: fDoc, fetch: async () => ok({ collections: col('pending') }) });
-  assert.deepEqual(bar(hDoc), [[`${B}import`, false], [`${B}sync`, false], ['btn-collections-manage-new', true]]);
+  assert.deepEqual(bar(hDoc), [['collections-emby-status-chip', false], ['btn-collections-emby-sync', false], ['btn-collections-manage-new', true]]);
   assert.deepEqual(bar(fDoc), bar(hDoc));
-  assert.ok(hDoc.getElementById('collections-manage-direction-hint') && fDoc.getElementById('collections-manage-direction-hint'));
-  assert.deepEqual([fDoc.getElementById(`${B}import`).textContent, fDoc.getElementById(`${B}sync`).textContent], ['Emby-Sammlungen abrufen…', 'An Emby senden (1)']);
+  const chip0 = fDoc.getElementById('collections-emby-status-chip');
+  assert.deepEqual([chip0.getAttribute('role'), chip0.getAttribute('aria-live')], ['status', 'polite']);
 
-  const S = '-Sammlungen abrufen…', AE = 'An Emby senden';
-  for (const [collections, emby_pending_count, media_server, emby_enabled, sTxt, sDis, sCls, iTxt, iDis] of [
-    [[], 1, 'emby', true, `${AE} (1)`, false, false, `Emby${S}`, false],
-    [[], 0, 'emby', true, AE, true, false, `Emby${S}`, false],
-    [col('local'), 0, 'emby', true, AE, false, false, `Emby${S}`, false],
-    [col('synced'), 0, 'emby', true, '✓ Vollständig synchronisiert', false, true, `Emby${S}`, false],
-    [col('synced'), 0, 'plex', false, 'An Plex senden', true, false, `Plex${S}`, true],
-    [col('synced'), 0, 'jellyfin', false, 'An Jellyfin senden', true, false, `Jellyfin${S}`, true],
-    [[], 0, '', false, AE, true, false, `Server${S}`, true],
-    [col('local'), 0, 'emby', false, AE, true, false, `Emby${S}`, true],
-  ]) {
+  // 6 honest status-chip states + b21 empty sync always clickable when Emby active
+  const cases = [
+    [[], 0, 'emby', true, 'ready', '○ Bereit zum Abgleich mit Emby', false],
+    [col('local'), 0, 'emby', true, 'ready', '○ Bereit zum Abgleich mit Emby', false],
+    [col('synced'), 0, 'emby', true, 'synced', '✓ Mit Emby synchron', false],
+    [[], 2, 'emby', true, 'pending', '⏳ Wartet auf Emby (2 offen) — wird automatisch nachgereicht', false],
+    [col('conflict'), 0, 'emby', true, 'conflict', '⚠ 1 Rückfrage beim Abgleich', false],
+    [[{ id: 'a', name: 'A', sync_state: 'conflict', items: [] }, { id: 'b', name: 'B', sync_state: 'conflict', items: [] }], 0, 'emby', true, 'conflict', '⚠ 2 Rückfragen beim Abgleich', false],
+    [col('synced'), 0, 'plex', false, 'inactive', '○ Lokal als NFO gespeichert', true],
+    [col('synced'), 0, 'jellyfin', false, 'inactive', '○ Lokal als NFO gespeichert', true],
+    [col('local'), 0, 'emby', false, 'inactive', '○ Lokal als NFO gespeichert', true],
+  ];
+  for (const [collections, emby_pending_count, media_server, emby_enabled, expState, expText, expDis] of cases) {
     resetCollectionsCache();
     await openCollectionsManageDialog({ document: hDoc, fetch: async () => ok({ collections, emby_pending_count, media_server, emby_enabled }) });
-    const sB = hDoc.getElementById(`${B}sync`), iB = hDoc.getElementById(`${B}import`);
-    assert.deepEqual([sB.textContent, sB.disabled, sB.classList.contains('is-synced'), iB.textContent, iB.disabled], [sTxt, sDis, sCls, iTxt, iDis]);
+    const chip = hDoc.getElementById('collections-emby-status-chip'), sB = hDoc.getElementById('btn-collections-emby-sync');
+    assert.deepEqual([chip.getAttribute('data-status-state'), chip.textContent, sB.textContent, sB.disabled], [expState, expText, 'Jetzt abgleichen', expDis]);
     if (media_server === 'plex' || media_server === 'jellyfin') assert.match(sB.title, /nur für Emby verfügbar/);
-    if (!collections.length && emby_enabled && !emby_pending_count) assert.match(sB.title, /Noch keine lokalen Sammlungen/);
   }
 
+  // Syncing state + confirmed empty sync transitions ready -> synced + returnValue reset on all close paths
   resetCollectionsCache();
   let doneSync;
   const syncP = new Promise((r) => { doneSync = r; });
-  await openCollectionsManageDialog({ document: hDoc, fetch: async (u) => (String(u).includes('/sync') ? syncP : ok({ collections: col('pending'), emby_pending_count: 2, media_server: 'emby', emby_enabled: true })) });
-  const sb = hDoc.getElementById(`${B}sync`); sb.click();
-  assert.deepEqual([sb.disabled, sb.textContent], [true, 'Sende an Emby…']);
-  doneSync(ok({ status: 'success', synced: 1, pending: 0, conflict: 0 }));
+  const dlg = await openCollectionsManageDialog({ document: hDoc, fetch: async (u) => (String(u).includes('/sync') ? syncP : ok({ collections: [], emby_pending_count: 0, media_server: 'emby', emby_enabled: true })) });
+  const sb = hDoc.getElementById('btn-collections-emby-sync'), chip = hDoc.getElementById('collections-emby-status-chip');
+  assert.equal(sb.disabled, false);
+  sb.click();
+  assert.deepEqual([sb.disabled, sb.textContent, chip.getAttribute('data-status-state'), chip.textContent], [true, 'Gleiche ab…', 'syncing', '↻ Abgleich mit Emby läuft…']);
+  doneSync(ok({ status: 'success', synced: 0, pending: 0, conflict: 0, imported: 0, failed: [] }));
   await flush(); await flush();
-  assert.equal((await ensureCollectionsLoaded()).media_server, 'emby');
+  assert.deepEqual([sb.disabled, sb.textContent, chip.getAttribute('data-status-state'), chip.textContent], [false, 'Jetzt abgleichen', 'synced', '✓ Mit Emby synchron']);
+
+  dlg.returnValue = 'stale-close'; hDoc.getElementById('btn-collections-manage-close').click();
+  assert.equal(dlg.returnValue, '');
+  await openCollectionsManageDialog({ document: hDoc, fetch: async () => ok({ collections: [], media_server: 'emby', emby_enabled: true }) });
+  dlg.returnValue = 'stale-done'; hDoc.getElementById('btn-collections-manage-done').click();
+  assert.equal(dlg.returnValue, '');
+  await openCollectionsManageDialog({ document: hDoc, fetch: async () => ok({ collections: [], media_server: 'emby', emby_enabled: true }) });
+  dlg.close('stale-esc');
+  assert.equal(dlg.returnValue, '');
+
+  // Throttled CSRF-safe background POST auto-sync (strict data contract: emby_enabled===true && emby_auto_sync===true)
+  resetCollectionsCache();
+  let clock = 10_000;
+  const syncCalls = [];
+  const makeFetch = (meta) => async (u, o = {}) => {
+    const url = String(u), m = (o.method || 'GET').toUpperCase();
+    if (url === '/api/collections/emby/sync') { syncCalls.push(m); return ok({ status: 'success', synced: 1, pending: 0, conflict: 0, imported: 0, failed: [] }); }
+    return ok({ collections: col('synced'), ...meta });
+  };
+  await ensureCollectionsLoaded(makeFetch({ media_server: 'emby', emby_enabled: true }), { force: true, now: () => clock });
+  await flush();
+  assert.equal(syncCalls.length, 0); // emby_auto_sync missing -> default false, no POST!
+
+  resetCollectionsCache();
+  // Failed lazy auto-sync still honors 120s cooldown, then retries once after >= 120s and marks session done on success
+  let failLazy = true;
+  const lazyFetch = async (u, o = {}) => {
+    const url = String(u), m = (o.method || 'GET').toUpperCase();
+    if (url === '/api/collections/emby/sync') {
+      syncCalls.push(m);
+      if (failLazy) { failLazy = false; return ok({ status: 'error', error: 'Emby nicht erreichbar' }, 503); }
+      return ok({ status: 'success', synced: 1, pending: 0, conflict: 0, imported: 0, failed: [] });
+    }
+    return ok({ collections: col('synced'), media_server: 'emby', emby_enabled: true, emby_auto_sync: true });
+  };
+  await ensureCollectionsLoaded(lazyFetch, { force: true, now: () => clock });
+  await flush(); await flush();
+  assert.deepEqual(syncCalls, ['POST']);
+  clock += 50_000;
+  await ensureCollectionsLoaded(lazyFetch, { force: true, now: () => clock });
+  await flush();
+  assert.equal(syncCalls.length, 1); // cooldown < 120s blocks immediate retry
+  clock += 75_000;
+  await ensureCollectionsLoaded(lazyFetch, { force: true, now: () => clock });
+  await flush(); await flush();
+  assert.equal(syncCalls.length, 2); // retry after >= 120s succeeds
+  clock += 130_000;
+  await ensureCollectionsLoaded(lazyFetch, { force: true, now: () => clock });
+  await flush();
+  assert.equal(syncCalls.length, 2); // succeeded once -> no further lazy repeats in session
+
+  // Opening manage dialog after >= 30s triggers throttled POST; reopening within 30s does not
+  const aDoc = mockDom();
+  await openCollectionsManageDialog({ document: aDoc, fetch: makeFetch({ media_server: 'emby', emby_enabled: true, emby_auto_sync: true }), now: () => clock });
+  await flush(); await flush();
+  assert.equal(syncCalls.length, 3);
+  clock += 10_000;
+  await openCollectionsManageDialog({ document: aDoc, fetch: makeFetch({ media_server: 'emby', emby_enabled: true, emby_auto_sync: true }), now: () => clock });
+  await flush();
+  assert.equal(syncCalls.length, 3);
+  // Open edit draft must survive background refresh without losing draft input
+  clock += 35_000;
+  let resolveBg;
+  const bgPromise = new Promise((r) => { resolveBg = r; });
+  await openCollectionsManageDialog({ document: aDoc, fetch: async (u) => (String(u).includes('/sync') ? bgPromise : ok({ collections: col('synced'), media_server: 'emby', emby_enabled: true, emby_auto_sync: true })), now: () => clock });
+  assert.equal(aDoc.getElementById('collections-emby-status-chip').getAttribute('data-status-state'), 'syncing');
+  aDoc.querySelector('[data-collection-id="c1"]').querySelector('.mw-collection-edit-btn').click();
+  aDoc.getElementById('mw-col-edit-name-c1').value = 'Mein Entwurf';
+  aDoc.getElementById('mw-col-edit-name-c1').dispatchEvent('input');
+  resolveBg(ok({ status: 'success', synced: 1, pending: 0, conflict: 0, failed: [] }));
+  await flush(); await flush();
+  assert.equal(aDoc.getElementById('mw-col-edit-name-c1').value, 'Mein Entwurf');
+
+  // Focus preservation in activeManageDialogRefresh + manage -> close during running auto-sync
+  clock += 35_000;
+  let resolveFocusBg;
+  const focusBgP = new Promise((r) => { resolveFocusBg = r; });
+  await openCollectionsManageDialog({ document: aDoc, fetch: async (u) => (String(u).includes('/sync') ? focusBgP : ok({ collections: col('synced'), media_server: 'emby', emby_enabled: true, emby_auto_sync: true })), now: () => clock });
+  const editBtnBefore = aDoc.querySelector('[data-collection-id="c1"] [data-action="edit"]');
+  editBtnBefore.focus();
+  resolveFocusBg(ok({ status: 'success', synced: 1, pending: 0, conflict: 0, failed: [] }));
+  await flush(); await flush();
+  assert.notEqual(aDoc.activeElement, editBtnBefore); // re-rendered node replaced the old button
+  assert.deepEqual([aDoc.activeElement?.getAttribute?.('data-collection-id'), aDoc.activeElement?.getAttribute?.('data-action')], ['c1', 'edit']);
+
+  clock += 35_000;
+  let resolveCloseBg, refreshed = false;
+  const closeBgP = new Promise((r) => { resolveCloseBg = r; });
+  const closeDlg = await openCollectionsManageDialog({
+    document: aDoc,
+    fetch: async (u) => (String(u).includes('/sync') ? closeBgP : ok({ collections: refreshed ? [{ id: 'c2', name: 'Neu aus Emby', sync_state: 'synced', items: [] }] : col('synced'), media_server: 'emby', emby_enabled: true, emby_auto_sync: true })),
+    now: () => clock,
+  });
+  assert.equal(aDoc.getElementById('collections-emby-status-chip').getAttribute('data-status-state'), 'syncing');
+  closeDlg.returnValue = 'mid-sync';
+  aDoc.getElementById('btn-collections-manage-close').click();
+  assert.deepEqual([closeDlg.open, closeDlg.returnValue], [false, '']);
+  refreshed = true;
+  resolveCloseBg(ok({ status: 'success', synced: 1, pending: 0, conflict: 0, imported: 1, failed: [] }));
+  await flush(); await flush();
+  assert.equal(closeDlg.open, false);
+  assert.deepEqual(nfoMod.getCachedCollections().map((c) => c.id), ['c2']);
   resetCollectionsCache();
 });
 
-test('E2-AK2: import dialog closes at 0 selections & warns on foreign emby_id', async () => {
+test('E2-AK2 (#118): Inline 1-click conflict cards (all 6 kinds, sorting, >=5 compact, resolve actions & errors)', async () => {
   resetCollectionsCache();
-  assert.match(readRepo('gui/static/index.html'), /id="collections-import-hint"/);
-  const doc = mockDom(), row = (id, name, bound, locN, childN) => ({ emby_id: id, name, status: 'conflict', local_profile_id: `p-${id}`, local_profile_name: name, local_profile_emby_id: bound, local_profile_item_count: locN, child_count: childN, matched_items: [], unmatched_items: [] });
-  let applyCalls = 0, impCalls = 0;
-  const dlg = await openCollectionsImportDialog({ document: doc, onImported: () => { impCalls += 1; }, fetch: async (u) => (String(u).includes('/apply') ? (++applyCalls, ok({ status: 'success' })) : ok({ status: 'success', collections: [row('dup-2', 'James Bond', 'main-1', 25, 1), row('free-3', 'Dokus Afrika', null, 4, 2)] })) });
-  const $ = (id) => doc.getElementById(id), cB = $('btn-collections-import-confirm'), xB = $('btn-collections-import-cancel');
-  assert.match($('collections-import-hint').textContent, /einmalig hierher übernommen/);
+  const mkCol = (id, name, conflict, items = []) => ({ id, name, sync_state: conflict ? 'conflict' : 'synced', connector_hint: conflict?.summary || '', pending_conflict: conflict, items });
+  const store = [
+    mkCol('ok1', 'Normal Synced', null),
+    mkCol('k1', 'Bond', { kind: 'emby_renamed', emby_name: '007 Reihe' }),
+    mkCol('k2', 'Sci-Fi', { kind: 'name_drift', emby_name: 'Science Fiction' }),
+    mkCol('k3', 'Classics', { kind: 'emby_removed_items', removed_items: [{ title: 'Matrix', nfo_path: '/nas/m.nfo' }] }),
+    mkCol('k4', 'Kids', { kind: 'emby_members_missing' }, [{ title: 'A', nfo_path: '/nas/a.nfo' }, { title: 'B', nfo_path: '/nas/b.nfo' }]),
+    mkCol('k5', 'OldSet', { kind: 'emby_deleted' }),
+    mkCol('k6', 'Dokus', { kind: 'unlinked_collision', emby_id: 'dup-2', emby_name: 'Dokus', local_profile_emby_id: 'main-1', emby_child_count: 1 }, [{ title: 'D1', nfo_path: '/nas/d1.nfo' }]),
+  ];
+  const resolves = [];
+  let failNext = false;
+  const fetch = async (u, o = {}) => {
+    const url = String(u);
+    if (url === '/api/collections') return ok({ collections: store, media_server: 'emby', emby_enabled: true });
+    if (url.endsWith('/resolve')) {
+      const body = JSON.parse(o.body), id = decodeURIComponent(url.split('/')[3]);
+      resolves.push({ id, action: body.action });
+      if (failNext) { failNext = false; return ok({ status: 'error', error: 'Namenskonflikt mit anderer Sammlung.' }, 409); }
+      const idx = store.findIndex((c) => c.id === id);
+      if (id === 'k5' && body.action === 'accept_emby') { store.splice(idx, 1); return ok({ status: 'success', deleted_local: true }); }
+      store[idx] = { ...store[idx], sync_state: 'synced', pending_conflict: null, connector_hint: 'Emby', name: body.action === 'accept_emby' && store[idx].pending_conflict?.emby_name ? store[idx].pending_conflict.emby_name : store[idx].name };
+      return ok({ status: 'success', deleted_local: false, collection: store[idx] });
+    }
+    return ok({});
+  };
 
-  const warn = doc.querySelector('[data-emby-id="dup-2"]').querySelector('.mw-collection-import-rebind-warning');
-  assert.ok(warn && /James Bond.*25 Medien.*ID main-1.*1 Titel.*Überspringen/.test(warn.textContent));
-  assert.equal(doc.querySelector('[data-emby-id="free-3"]').querySelector('.mw-collection-import-rebind-warning'), null);
-  assert.deepEqual([cB.disabled, cB.textContent, xB.classList.contains('hidden')], [false, 'Schließen', true]);
+  const doc = mockDom();
+  await openCollectionsManageDialog({ document: doc, fetch });
+  const cards = doc.querySelectorAll('.mw-collection-card');
+  // Conflict cards must be sorted before non-conflict cards, and >=5 switches to compact layout
+  assert.equal(cards.at(-1).getAttribute('data-collection-id'), 'ok1');
+  assert.equal(doc.getElementById('collections-manage-list').classList.contains('has-compact-conflicts'), true);
+  assert.equal(doc.querySelectorAll('.mw-collection-conflict-card').filter((el) => el.classList.contains('is-compact')).length, 6);
 
-  const sR = $('mw-import-skip-free-3'), lR = $('mw-import-link-free-3');
-  sR.checked = false; lR.checked = true; lR.dispatchEvent('change');
-  assert.deepEqual([cB.disabled, cB.textContent, xB.classList.contains('hidden')], [false, 'Auswahl übernehmen (1)', false]);
-  lR.checked = false; sR.checked = true; sR.dispatchEvent('change');
-  assert.deepEqual([cB.disabled, cB.textContent, xB.classList.contains('hidden')], [false, 'Schließen', true]);
-  cB.click(); await flush();
-  assert.deepEqual([dlg.open, applyCalls, impCalls], [false, 0, 0]);
+  const cText = (id) => doc.querySelector(`[data-collection-id="${id}"]`).querySelector('.mw-collection-conflict-card').textContent;
+  assert.match(cText('k1'), /007 Reihe.*Deine Wahl aktualisiert Emby und die lokalen \.nfo-Dateien/);
+  assert.match(cText('k2'), /Science Fiction/);
+  assert.match(cText('k3'), /Matrix/);
+  assert.match(cText('k4'), /0 zugeordnete Titel.*2 Titel/);
+  assert.match(cText('k5'), /existiert in Emby nicht mehr/);
+  const warnEl = doc.querySelector('[data-collection-id="k6"]').querySelector('.mw-collection-conflict-warning');
+  assert.ok(warnEl && /ID main-1.*1 Titel.*Lokalen Stand behalten/.test(warnEl.textContent));
+
+  // Two equal-weight, position-stable buttons
+  const btns = doc.querySelector('[data-collection-id="k1"]').querySelectorAll('.mw-collection-conflict-btn');
+  assert.deepEqual(btns.map((b) => [b.type, b.textContent, b.getAttribute('data-conflict-action'), b.classList.contains('btn-primary')]), [
+    ['button', 'Emby-Stand übernehmen', 'accept_emby', false],
+    ['button', 'Lokalen Stand behalten', 'keep_local', false],
+  ]);
+
+  // 409 error feedback keeps conflict card intact
+  failNext = true;
+  btns[0].click(); await flush(); await flush();
+  assert.match(doc.getElementById('collections-manage-status').textContent, /Namenskonflikt/);
+  assert.ok(doc.querySelector('[data-collection-id="k1"]').querySelector('.mw-collection-conflict-card'));
+
+  // accept_emby on emby_deleted removes card locally; keep_local on k6 keeps local profile; dropping below 5 exits compact mode
+  doc.querySelector('[data-collection-id="k5"]').querySelector('.mw-collection-conflict-accept-btn').click(); await flush(); await flush();
+  assert.equal(doc.querySelector('[data-collection-id="k5"]'), null);
+  doc.querySelector('[data-collection-id="k6"]').querySelector('.mw-collection-conflict-keep-btn').click(); await flush(); await flush();
+  assert.equal(doc.querySelector('[data-collection-id="k6"]').querySelector('.mw-collection-conflict-card'), null);
+  assert.equal(doc.getElementById('collections-manage-list').classList.contains('has-compact-conflicts'), false);
+  assert.equal(doc.querySelectorAll('.mw-collection-conflict-card').filter((el) => el.classList.contains('is-compact')).length, 0);
+  assert.deepEqual(resolves, [{ id: 'k1', action: 'accept_emby' }, { id: 'k5', action: 'accept_emby' }, { id: 'k6', action: 'keep_local' }]);
+  resetCollectionsCache();
 });
 
 test('E2-AK3: Guided Emby block (http TLS hide/reset, auto path mapping, no overwrite/Auto-Save leak)', async () => {
@@ -183,9 +345,15 @@ test('E2-AK3: Guided Emby block (http TLS hide/reset, auto path mapping, no over
     tBtn.click(); await flush();
     assert.deepEqual([lp.value, rp.value, panel.classList.contains('hidden')], ['', '', false]);
     const locBtn = res.querySelector('.mw-emby-location-apply-btn');
-    assert.equal(locBtn.disabled, false);
+    const autoSyncCb = $(`${E}auto-sync`);
+    assert.deepEqual([locBtn.disabled, autoSyncCb.checked, autoSyncCb.disabled], [false, true, false]);
+    autoSyncCb.checked = false;
+    $('settings-app-theme').value = 'deep-space'; $('settings-app-theme').dispatchEvent('change'); await flush();
+    assert.equal(env.posts.at(-1).emby_auto_sync, undefined); // unsaved toggle must not leak into theme auto-save
+    $('btn-save-settings').click(); await flush();
+    assert.equal(env.posts.at(-1).emby_auto_sync, false);
     $(`${E}enabled`).checked = false; $(`${E}enabled`).dispatchEvent('change');
-    assert.equal(locBtn.disabled, true);
+    assert.deepEqual([locBtn.disabled, autoSyncCb.disabled], [true, true]);
   } finally { env.cleanup(); }
 });
 
@@ -220,14 +388,14 @@ test('E2-AK4: Storage & Sync labels (Docker/Desktop, NAS/Cloud), .nas-guided-set
   } finally { macEnv.cleanup(); }
 });
 
-test('E2-AK5: 5-theme WCAG AA contrast for #116 CSS, parser safety, sync ?v=152 & ROADMAP #116/#120', () => {
+test('E2-AK5 (#116/#118): 5-theme WCAG AA contrast, parser safety, sync ?v=153 & ROADMAP #116/#120', () => {
   const html = readRepo('gui/static/index.html'), app = readRepo('gui/static/app.js'), wiz = readRepo('gui/static/js/film_wizard.js'), css = readRepo('gui/static/style.css'), rm = readRepo('ROADMAP.md');
   const styleV = html.match(/href="style\.css\?v=(\d+)"/)?.[1], appV = html.match(/src="app\.js\?v=(\d+)"/)?.[1];
   const av = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]), wv = [...wiz.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.ok(Number(styleV) >= 152 && styleV === appV && html.includes('href="utilities.css?v=1"') && av.length === 12 && av.every((v) => v === appV) && wv.length === 3 && wv.every((v) => v === appV));
+  assert.ok(Number(styleV) >= 153 && styleV === appV && html.includes('href="utilities.css?v=1"') && av.length === 12 && av.every((v) => v === appV) && wv.length === 3 && wv.every((v) => v === appV));
 
-  const i112 = css.indexOf('ROADMAP #112 E2:'), i116 = css.indexOf('ROADMAP #116 E2:');
-  assert.ok(i112 > 0 && i116 > i112 && !/\bin\s+oklch\b|color-mix\s*\(/i.test(css.slice(i112)) && !/color:\s*var\(--accent\)/i.test(css.slice(i116)));
+  const i112 = css.indexOf('ROADMAP #112 E2:'), i116 = css.indexOf('ROADMAP #116 E2:'), i118 = css.indexOf('ROADMAP #118 E2:');
+  assert.ok(i112 > 0 && i116 > i112 && i118 > i116 && !/\bin\s+oklch\b|color-mix\s*\(/i.test(css.slice(i112)) && !/color:\s*var\(--accent\)/i.test(css.slice(i116)));
 
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}@]+)\{([^{}]+)\}/g)].map((m) => ({
     sels: m[1].split(',').map((s) => s.trim().replace(/\s+/g, ' ')),
@@ -244,13 +412,34 @@ test('E2-AK5: 5-theme WCAG AA contrast for #116 CSS, parser safety, sync ?v=152 
   for (const tn of ['deep-space', 'nordic-slate', 'amber-warmth', 'apple-black', 'superfood-light']) {
     const th = `theme-${tn}`, vs = Object.assign({}, ...[':root', `body.${th}`].flatMap((s) => rules.filter((r) => r.sels.includes(s)).map((r) => r.decls)));
     const bg = (s, b) => cmp(col(pOf(s, 'background', th), vs), b);
-    const base = col('var(--bg-base)', vs), dlg = bg('dialog.mw-collections-dialog', base), card = bg(`${P}collection-card`, dlg), emb = bg(`${P}emby-settings-block`, base), res = bg(`${P}emby-test-result`, emb), hlp = bg(`${P}emby-help-details`, emb), note = bg(`${P}docker-info-note`, base);
-    for (const [k, b, self] of [['collections-direction-hint', dlg], ['collections-sync-btn.is-synced', dlg, 1], ['collection-import-rebind-warning', card, 1], ['emby-help-summary', hlp], ['emby-help-steps', hlp], ['emby-mapping-note', res], ['emby-mapping-examples', res], ['emby-mapping-unmatched', res, 1], ['docker-info-note', note], ['folder-picker-hint', base]]) {
+    const base = col('var(--bg-base)', vs), dlg = bg('dialog.mw-collections-dialog', base), card = bg(`${P}collection-card`, dlg), cCard = bg(`${P}collection-conflict-card`, card), emb = bg(`${P}emby-settings-block`, base), res = bg(`${P}emby-test-result`, emb), hlp = bg(`${P}emby-help-details`, emb), note = bg(`${P}docker-info-note`, base);
+    for (const [k, b, self] of [
+      ['collections-direction-hint', dlg],
+      ['collections-emby-status-chip--syncing', dlg, 1],
+      ['collections-emby-status-chip--conflict', dlg, 1],
+      ['collections-emby-status-chip--pending', dlg, 1],
+      ['collections-emby-status-chip--ready', dlg, 1],
+      ['collections-emby-status-chip--synced', dlg, 1],
+      ['collections-emby-status-chip--inactive', dlg, 1],
+      ['collection-conflict-card', card, 1],
+      ['collection-conflict-title', cCard],
+      ['collection-conflict-desc', cCard],
+      ['collection-conflict-warning', cCard, 1],
+      ['collection-conflict-note', cCard],
+      ['collection-conflict-btn', cCard, 1],
+      ['emby-help-summary', hlp],
+      ['emby-help-steps', hlp],
+      ['emby-mapping-note', res],
+      ['emby-mapping-examples', res],
+      ['emby-mapping-unmatched', res, 1],
+      ['docker-info-note', note],
+      ['folder-picker-hint', base],
+    ]) {
       const s = `${P}${k}`; assert.ok(cr(col(pOf(s, 'color', th), vs), self ? bg(s, b) : b) >= 4.5, `${th} ${s}`);
     }
-    for (const k of ['emby-help-summary', 'collections-import-ghost-btn', 'collections-sync-btn']) {
+    for (const k of ['emby-help-summary', 'collections-sync-btn', 'collection-conflict-btn']) {
       const m = rv(pOf(`${P}${k}:focus-visible`, 'outline', th), vs).match(/(#[0-9a-f]{6}|rgba?\([^)]+\))\s*$/i);
-      assert.ok(m && cr(col(m[1], vs), emb) >= 3.0 && cr(col(m[1], vs), dlg) >= 3.0, `${th} ${k}`);
+      assert.ok(m && cr(col(m[1], vs), emb) >= 3.0 && cr(col(m[1], vs), dlg) >= 3.0 && cr(col(m[1], vs), cCard) >= 3.0, `${th} ${k}`);
     }
   }
 

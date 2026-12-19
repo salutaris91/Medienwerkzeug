@@ -2872,7 +2872,7 @@ Klein bis mittel (überwiegend Frontend-Texte, progressive Ein-/Ausblendung, Aut
 
 ## 117. Emby-BoxSet-Metadaten-Schutz (`LockData`) für freie Themen-Sammlungen & reihenfolgesicherer Artwork-Ersatz
 
-- [ ] **Status:** Offen (Live-Praxisbefund am 2026-12-17 auf `AlexNas91`, Emby `4.9.5.0`, beim Einspielen von 11 medienneutralen Themen- & Klassiker-Sammlungen inkl. Cover/Backdrop)
+- [x] **Status:** erledigt (2026-12-19 — umgesetzt im Rahmen der ganzheitlichen Sammlungs-Vereinfachung: `LockData`/`LockedFields`- & `ProviderIds.Tmdb`-Schutz in `_update_boxset_metadata()`, `404`-tolerante Logo-/Thumb-Bereinigung bei entfernter TMDb-ID, deterministischer `Backdrop/0`-Slot-Ersatz in `push_artwork()` sowie `assign_items()` → `push_artwork()`-Reihenfolge im zentralen Reconciler)
 
 **Einordnung / Priorität:** Mittel bis hoch — verhindert, dass Embys Hintergrund-BoxSet-Scraper freie Themen- und Stimmungs-Sammlungen (auch künftige Vorschläge aus `ROADMAP #114`) ungefragt mit zufällig namensähnlichen TMDb-Filmreihen-IDs, fremden `fanart.tv`-Logos, falschen Beschreibungen oder überschriebenen Covern verfälscht; ideal gemeinsam mit den `#113`-Connector-Nachzügen in `ROADMAP #116` umsetzbar.
 
@@ -2899,7 +2899,7 @@ Klein (`gui/core/emby_connector.py`, optional 1 Feld in `gui/core/collections.py
 
 ## 118. Automatischer Hintergrund-Abgleich neuer Emby-Sammlungen beim Start
 
-- [ ] **Status:** Offen (Wunsch von Alex am 2026-12-17 im Rahmen der Konzeption zu `ROADMAP #114`; sachlich eng verwandt mit `ROADMAP #116` und `#117`)
+- [x] **Status:** erledigt (2026-12-19 — umgesetzt als Ein-Kern-Zwei-Wege-Reconciler mit `last_synced`-Baseline, Fingerprint-gesichertem `.nfo`/`tvshow.nfo`-Backfill, koaleszierendem Hintergrund-Nachlauf `emby_auto_sync`, 1-Klick-Konfliktkarten in `#collections-manage-dialog` unter Rückbau von `#collections-import-dialog` sowie Modul-Entflechtung `nfo_editor.js` → `collections_ui.js`)
 
 **Einordnung / Priorität:** Mittel — Komfort-Abrundung für die Emby-Sammlungs-Anbindung (`#113`), damit direkt in Emby neu angelegte Sammlungen ohne manuellen Klick auf „Aus Emby importieren…“ im Medienwerkzeug zur Verfügung stehen.
 
@@ -2943,7 +2943,7 @@ Klein bis mittel (Hintergrund-Sync-Helfer mit TTL & Lösch-Tombstone-Schutz in `
 
 **Beobachtungen & geplante Nachzüge:**
 1. **`gui/api/project_api.py` (`_scan_inbox_suggestions`, ab Z. 2022):** Direkter Profil-JSON-Read im älteren Inbox-Fuzzy-Fallback erfolgt noch ohne `profiles_lock` / `resolve_confined_profile_path` — analog zur Härtung aus `ROADMAP #115` angleichen.
-2. **`tests/test_roadmap_113_e1_emby_connector.py` (`_BaseEmbyTestCase.setUp`, Z. 61):** `os.path.realpath(self.temp_dir.name)` nutzen, damit Pfadvergleiche auf macOS auch ohne gesetztes `TMPDIR=/private/tmp` (`/var` → `/private/var`-Symlink) direkt grün laufen.
+2. [x] erledigt (2026-12-19) — **`tests/test_roadmap_113_e1_emby_connector.py` (`_BaseEmbyTestCase.setUp`, Z. 61):** `os.path.realpath(self.temp_dir.name)` nutzen, damit Pfadvergleiche auf macOS auch ohne gesetztes `TMPDIR=/private/tmp` (`/var` → `/private/var`-Symlink) direkt grün laufen.
 
 ### Aufwand (grob)
 Sehr klein (2 punktuelle Anpassungen + bestehende Tests verifizieren).

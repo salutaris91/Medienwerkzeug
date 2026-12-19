@@ -59,7 +59,7 @@ class _FakeHttpResp:
 class _BaseEmbyTestCase(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        d = self.temp_dir.name
+        d = os.path.realpath(self.temp_dir.name)
         env_map = {"MW_SETTINGS_FILE": f"{d}/settings.json", "MW_JOBS_STATE_FILE": f"{d}/jobs_state.json", "MW_ENV_FILE": f"{d}/.env", "MW_DATA_DIR": d, "MW_ACTION_LOG_FILE": f"{d}/action_log.jsonl", "FLASK_SECRET_KEY": "test-secret-113"}
         self.orig_env = {k: os.environ.get(k) for k in (*env_map, "EMBY_API_KEY")}
         os.environ.update(env_map)
@@ -80,6 +80,7 @@ class _BaseEmbyTestCase(unittest.TestCase):
         self.client = app.test_client()
 
     def tearDown(self):
+        ek.cancel_emby_background_sync()
         for k, v in self.orig_env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         ps._cached_settings = ps._cached_settings_path = None
@@ -133,15 +134,30 @@ class _BaseEmbyTestCase(unittest.TestCase):
         return os.path.join(self.nas_root, *parts)
 
     def _emby_stub(self, bs_id: str, bs_name: str, items: list[dict], calls: list | None = None):
+        members: list[str] = []
+        by_id = {str(it.get("Id") or ""): it for it in items if it.get("Id")}
         def _fn(m, ep_, *, params=None, json_body=None):
             if calls is not None:
                 calls.append((m, ep_))
             if ep_ == "/emby/System/Info":
                 return {"ServerName": "nas-ts", "Version": "4.8"}
+            if ep_ == f"/emby/Collections/{bs_id}/Items":
+                ids = [x for x in str((params or {}).get("Ids") or "").split(",") if x]
+                if m == "POST":
+                    for i in ids:
+                        if i not in members:
+                            members.append(i)
+                elif m == "DELETE":
+                    for i in ids:
+                        if i in members:
+                            members.remove(i)
+                return None
             if ep_ == "/emby/Items":
                 p = params or {}
                 if p.get("Ids") == bs_id:
-                    return {"Items": [{"Id": bs_id, "Type": "BoxSet"}]}
+                    return {"Items": [{"Id": bs_id, "Name": bs_name, "Type": "BoxSet"}]}
+                if p.get("ParentId") == bs_id:
+                    return {"Items": [by_id[i] for i in members if i in by_id]}
                 if p.get("IncludeItemTypes") == "BoxSet":
                     return {"Items": [{"Id": bs_id, "Name": bs_name, "Type": "BoxSet"}]}
                 return {"Items": items}
@@ -232,7 +248,10 @@ class TestEmbyClientSecurity(_BaseEmbyTestCase):
         def fake_json(m, ep_, *, params=None, json_body=None):
             calls.append((m, ep_))
             if m == "GET" and ep_ == "/emby/Items":
-                return {"Items": list(server_bs)} if (params or {}).get("IncludeItemTypes") == "BoxSet" else {"Items": []}
+                p = params or {}
+                if p.get("Ids") == "bs-77":
+                    return {"Items": list(server_bs)}
+                return {"Items": list(server_bs)} if p.get("IncludeItemTypes") == "BoxSet" else {"Items": []}
             if m == "POST" and ep_ == "/emby/Collections":
                 server_bs.append({"Id": "bs-77", "Name": "Doku - Afrika", "Type": "BoxSet"})
                 raise ec.EmbyConnectionError("Read timed out")
@@ -244,8 +263,11 @@ class TestEmbyClientSecurity(_BaseEmbyTestCase):
 
         conn, _ = self._mk_conn(req_json=fake_json)
         self.assertEqual(conn.sync_collection(col)["state"], "pending")
+        # Second reconcile detects existing BoxSet as unlinked_collision without duplicate POST
         res2 = conn.sync_collection(self._get(col["id"]))
-        self.assertEqual((res2["state"], res2["emby_id"], calls.count(("POST", "/emby/Collections"))), ("synced", "bs-77", 1))
+        self.assertEqual((res2["state"], res2["conflict_kind"], calls.count(("POST", "/emby/Collections"))), ("conflict", "unlinked_collision", 1))
+        res3 = conn.resolve_conflict(col["id"], "keep_local")
+        self.assertEqual((res3["collection"]["sync_state"], res3["collection"]["emby_id"], calls.count(("POST", "/emby/Collections"))), ("synced", "bs-77", 1))
 
 
 class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
@@ -276,57 +298,48 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
             m_del.assert_not_called()
         with patch.object(ec.EmbyClient, "request_json", side_effect=ec.EmbyConnectionError("offline")):
             r_del = self.client.delete(f"/api/collections/{c_emby}?delete_emby=1")
-        self.assertEqual((r_del.get_json()["emby_delete"]["queued"], [e["op"] for e in ep.get_pending_for_profile(c_emby)]), (True, ["delete_collection"]))
+        self.assertEqual((r_del.get_json()["emby_delete"]["queued"], [e["op"] for e in ep.list_delete_tombstones() if e["profile_id"] == c_emby]), (True, ["delete_collection"]))
 
-    def test_e1_ak6_pending_store_dedup_delete_override_eviction_and_404_rebind(self):
-        p1, p2 = self._col("Alpha")["id"], self._col("Beta")["id"]
-        ep.enqueue_pending("assign_item", p1, item_path="/tmp/a.nfo", reason="r1", token="secret-tok")
-        ep.enqueue_pending("assign_item", p1, item_path="/tmp/a.nfo", reason="r2 secret-tok", token="secret-tok")
-        ep.enqueue_pending("push_artwork", p1, artwork_type="cover", reason="art")
-        self.assertEqual(len(ep.list_pending_entries()), 2)
+    def test_e1_ak6_tombstone_store_dedup_capacity_and_vanished_404_conflict(self):
+        p1 = self._col("Alpha")["id"]
+        ep.add_delete_tombstone(p1, emby_id="bs-1", name="Alpha", reason="r1", token="secret-tok")
+        ep.add_delete_tombstone(p1, emby_id="bs-1", name="Alpha", reason="r2 secret-tok", token="secret-tok")
+        self.assertEqual(len(ep.list_delete_tombstones()), 1)
         self.assertNotIn("secret-tok", self._rt(ep.get_emby_pending_file_path()))
 
-        ep.enqueue_pending("delete_collection", p1, emby_id="bs-1", reason="del")
-        ep.enqueue_pending("sync_metadata", p1, reason="stale")
-        self.assertEqual([e["op"] for e in ep.get_pending_for_profile(p1)], ["delete_collection"])
+        # Legacy non-delete entries in emby_pending.json are dropped cleanly on load
+        legacy_payload = {
+            "version": 1,
+            "entries": [
+                {"op": "assign_item", "profile_id": p1, "item_path": "/tmp/a.nfo"},
+                {"op": "delete_collection", "profile_id": p1, "emby_id": "bs-1", "folded_name": "alpha"},
+            ],
+        }
+        ps.write_json_file(ep.get_emby_pending_file_path(), ep._pending_lock, legacy_payload)
+        self.assertEqual([e["op"] for e in ep.list_delete_tombstones()], ["delete_collection"])
 
-        ep.clear_pending_for_profile(p1)
-        ep.enqueue_pending("delete_collection", p1, emby_id="bs-1", reason="keep")
-        ep.enqueue_pending("assign_item", p2, item_path="/tmp/evict.nfo", reason="oldest")
-        for i in range(499):
-            ep.enqueue_pending("assign_item", str(uuid.uuid4()), item_path=f"/tmp/f_{i}.nfo", reason="fill")
-        self.assertEqual((len(ep.list_pending_entries()), len(ep.get_pending_for_profile(p1)), self._get(p2)["sync_state"]), (500, 1, "conflict"))
-        self.assertIn("500", self._get(p2)["connector_hint"])
-
-        c_cap = self._col("OverCap")["id"]
-        del_500 = [{"op": "delete_collection", "profile_id": str(uuid.uuid4()), "emby_id": f"d{i}", "reason": "d", "attempts": 0, "created_at": "2026-01-01T00:00:00Z", "last_error": "", "revision": f"r{i}"} for i in range(500)]
-        ps.write_json_file(ep.get_emby_pending_file_path(), ep._pending_lock, {"version": 1, "entries": del_500})
+        del_500 = [{"op": "delete_collection", "profile_id": str(uuid.uuid4()), "emby_id": f"d{i}", "folded_name": f"n{i}", "reason": "d", "attempts": 0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z", "last_error": ""} for i in range(500)]
+        ps.write_json_file(ep.get_emby_pending_file_path(), ep._pending_lock, {"version": 2, "entries": del_500})
         with self.assertRaises(ep.PendingCapacityError):
-            ep.enqueue_pending("assign_item", c_cap, item_path="/tmp/x.nfo", reason="full")
-        self.assertEqual((len(ep.list_pending_entries()), self._get(c_cap)["sync_state"]), (500, "conflict"))
-        with self.assertRaises(ep.PendingCapacityError):
-            ep.enqueue_pending("delete_collection", str(uuid.uuid4()), emby_id="d501", reason="full")
-        self.assertEqual([e["emby_id"] for e in ep.list_pending_entries()][:2], ["d0", "d1"])
+            ep.add_delete_tombstone(str(uuid.uuid4()), emby_id="d501", name="Over", reason="full")
+        self.assertEqual([e["emby_id"] for e in ep.list_delete_tombstones()][:2], ["d0", "d1"])
 
-        # Emby 404 invalidates emby_id cache and re-resolves via ProviderIds
-        ep._save_entries_unlocked([])
+        # Vanished linked BoxSet (404) never silently recreates -> sets unlinked_collision or emby_deleted (b16)
+        ep._save_tombstones_unlocked([])
         c3 = self._col("RebindTest")["id"]
         nfo = self._wf(self._p("Filme", "FilmA", "FilmA.nfo"), "<movie><title>FilmA</title><uniqueid type='tmdb'>555</uniqueid></movie>")
         self._upd(c3, emby_id="stale-404", sync_state="pending", items=[{"nfo_path": nfo, "media_type": "movie", "title": "FilmA"}])
-        ep.enqueue_pending("assign_item", c3, emby_id="stale-404", item_path=nfo, reason="wait")
-        first = {"on": True}
         base_stub = self._emby_stub("fresh-bs", "RebindTest", [{"Id": "m-555", "Type": "Movie", "Path": "/other/FilmA.mkv", "ProviderIds": {"Tmdb": "555"}}])
 
         def fake_404(m, ep_, *, params=None, json_body=None):
             if ep_ == "/emby/Items" and (params or {}).get("Ids") == "stale-404":
-                return {"Items": [{"Id": "stale-404", "Type": "BoxSet"}]}
-            if m == "POST" and ep_ == "/emby/Collections/stale-404/Items" and first["on"]:
-                first["on"] = False
-                raise ec.EmbyNotFoundError("404")
+                return {"Items": []}
             return base_stub(m, ep_, params=params, json_body=json_body)
 
         conn, _ = self._mk_conn(req_json=fake_404)
-        self.assertGreaterEqual(conn.sync_all()["synced"], 1)
+        conn.reconcile_all()
+        self.assertEqual((self._get(c3)["sync_state"], self._get(c3)["pending_conflict"]["kind"], self._get(c3)["pending_conflict"]["emby_id"]), ("conflict", "unlinked_collision", "fresh-bs"))
+        conn.resolve_conflict(c3, "accept_emby")
         self.assertEqual((self._get(c3)["emby_id"], self._get(c3)["sync_state"]), ("fresh-bs", "synced"))
 
     def test_e1_ak7_sync_state_transitions_write_failures_and_full_recovery(self):
@@ -341,12 +354,12 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
         self.assertEqual(self._get(cid)["sync_state"], "pending")
 
         conn, mc = self._mk_conn(req_json=self._emby_stub("bs-10", "StateTest", []), host="nas-ts")
-        self.assertEqual(conn.sync_collection(self._get(cid), server_hint="Emby 4.8 · nas-ts")["state"], "synced")
+        self.assertEqual(conn.reconcile_collection(self._get(cid), server_hint="Emby 4.8 · nas-ts")["state"], "synced")
         self.assertEqual(self._get(cid)["connector_hint"], "Emby 4.8 · nas-ts")
         cs.update_collection(cid, {"description": "V2"})
         self.assertEqual(self._get(cid)["sync_state"], "pending")
         mc.request_json.side_effect = ec.EmbyAuthError("HTTP 401")
-        self.assertEqual((conn.sync_collection(self._get(cid))["state"], self._get(cid)["sync_state"]), ("conflict", "conflict"))
+        self.assertEqual((conn.reconcile_collection(self._get(cid))["state"], self._get(cid)["sync_state"]), ("conflict", "conflict"))
 
         # write_json_file=False must raise PendingStoreError and never claim queued=True
         self._enable_emby()
@@ -354,31 +367,48 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
         self._upd(c_wf, emby_id="bs-wf")
         with patch("gui.core.emby_pending.write_json_file", return_value=False):
             with self.assertRaises(ep.PendingStoreError):
-                ep.enqueue_pending("sync_metadata", c_wf, reason="fail")
+                ep.add_delete_tombstone(c_wf, emby_id="bs-wf", name="WriteFail", reason="fail")
             with patch.object(ec.EmbyClient, "request_json", side_effect=ec.EmbyConnectionError("off")):
                 r_d = ek.delete_collection_in_emby_best_effort(self._get(c_wf))
-                r_a = ek.push_collection_artwork_best_effort(self._get(c_wf), "cover", b"\xff\xd8\xff")
-        self.assertEqual((bool(r_d.get("queued")), bool(r_a.get("queued")), self._get(c_wf)["sync_state"]), (False, False, "conflict"))
+        self.assertFalse(bool(r_d.get("queued")))
 
-        # sync_collection failure preserves metadata + items + artwork until all succeed
+        # reconcile_collection failure preserves pending state until Emby returns, then pushes metadata+items+artwork in one pass
         c_full = self._col("FullSync")["id"]
         nfo_f = self._wf(self._p("Filme", "Full", "Full.nfo"), "<movie><title>Full</title></movie>")
         with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_fake_reencode):
             art_id = ca.process_and_save_artwork_bytes(c_full, "cover", _png())["artwork_id"]
         self._upd(c_full, items=[{"nfo_path": nfo_f, "media_type": "movie", "title": "Full"}], cover_artwork_id=art_id)
         conn2, mc2 = self._mk_conn(req_json=ec.EmbyConnectionError("offline"))
-        self.assertEqual(conn2.sync_collection(self._get(c_full))["state"], "pending")
-        self.assertEqual({e["op"] for e in ep.get_pending_for_profile(c_full)}, {"sync_metadata", "assign_item", "push_artwork"})
+        self.assertEqual(conn2.reconcile_collection(self._get(c_full))["state"], "pending")
 
         seen = []
-        mc2.request_json.side_effect = self._emby_stub("bs-full", "FullSync", [{"Id": "mv-full", "Type": "Movie", "Path": self._p("Filme", "Full", "Full.mkv")}], seen)
+        def _full_stub(m, ep_, *, params=None, json_body=None):
+            seen.append((m, ep_))
+            if ep_ == "/emby/System/Info":
+                return {"ServerName": "nas-ts", "Version": "4.8"}
+            if m == "POST" and ep_ == "/emby/Collections":
+                return {"Id": "bs-full"}
+            if ep_ == "/emby/Items":
+                p = params or {}
+                if p.get("IncludeItemTypes") == "BoxSet":
+                    return {"Items": []}
+                if p.get("Ids") == "bs-full":
+                    return {"Items": [{"Id": "bs-full", "Name": "FullSync", "Type": "BoxSet"}]}
+                return {"Items": [{"Id": "mv-full", "Type": "Movie", "Path": self._p("Filme", "Full", "Full.mkv")}]}
+            if ep_ == "/emby/Users":
+                return [{"Id": "u1", "Policy": {"IsAdministrator": True}}]
+            if ep_ == "/emby/Users/u1/Items/bs-full":
+                return {"Id": "bs-full", "Name": "FullSync", "Type": "BoxSet"}
+            return None
+
+        mc2.request_json.side_effect = _full_stub
         mc2.request.side_effect = lambda m, ep_, **kw: (seen.append((m, ep_)) or (204, {}, b""))
-        conn2.sync_all()
+        conn2.reconcile_all()
         for exp in (("POST", "/emby/Items/bs-full"), ("POST", "/emby/Collections/bs-full/Items"), ("POST", "/emby/Items/bs-full/Images/Primary")):
             self.assertIn(exp, seen)
         self.assertEqual(self._get(c_full)["sync_state"], "synced")
 
-    def test_e1_ak8_artwork_symlink_confinement_import_and_shared_dir_mapping(self):
+    def test_e1_ak8_artwork_symlink_confinement_auto_import_and_shared_dir_mapping(self):
         cid = self._col("ArtTest")["id"]
         art_u = f"/api/collections/{cid}/artwork/cover"
         for bad_id in ("../../settings", f"{cid}_evil", "not-uuid_cover"):
@@ -419,7 +449,16 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
         def fake_imp(m, ep_, *, params=None, json_body=None):
             if ep_ == "/emby/System/Info":
                 return {"ServerName": "nas-ts", "Version": "4.8"}
+            if ep_ == "/emby/Users":
+                return [{"Id": "u1", "Policy": {"IsAdministrator": True}}]
+            if ep_.startswith("/emby/Users/u1/Items/"):
+                bid = ep_.rsplit("/", 1)[-1]
+                return {"Id": bid, "Name": "Doku - Checker Tobi" if bid == "bs-new" else "Weihnachten", "Type": "BoxSet"}
+            if m == "POST" and ep_ == "/emby/Collections":
+                return {"Id": "bs-art"}
             p = params or {}
+            if ep_ == "/emby/Items" and p.get("Ids") == "bs-conf":
+                return {"Items": [{"Id": "bs-conf", "Name": "Weihnachten", "Type": "BoxSet", "Overview": "Fremdtext", "ProviderIds": {"Tmdb": "123"}}]}
             if ep_ == "/emby/Items" and p.get("IncludeItemTypes") == "BoxSet":
                 return {"Items": [
                     {"Id": "bs-new", "Name": "Doku - Checker Tobi", "Overview": "Emby Text", "ProviderIds": {}, "ImageTags": {"Primary": "t1"}, "ChildCount": 2},
@@ -433,18 +472,14 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
             return {"Items": []}
 
         conn, _ = self._mk_conn(req_json=fake_imp, req=(200, {"content-type": "image/png"}, _png(500, 750)), lp=self.nas_root, rp="/emby_media")
-        prev = {r["emby_id"]: r for r in conn.preview_import()["collections"]}
-        self.assertEqual((prev["bs-new"]["status"], len(prev["bs-new"]["matched_items"]), len(prev["bs-new"]["unmatched_items"]), prev["bs-conf"]["status"]), ("new", 1, 1, "conflict"))
-        self.assertEqual(prev["bs-new"]["matched_items"][0]["nfo_path"], os.path.realpath(nfo_alpen))
-
         with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_fake_reencode) as m_re:
-            rep = conn.apply_import([
-                {"emby_id": "bs-new", "action": "import", "import_cover": True},
-                {"emby_id": "bs-conf", "action": "link", "local_profile_id": local_conf["id"]},
-            ])
-        self.assertEqual((rep["imported"], rep["linked"], rep["artwork_imported"], m_re.call_count), (1, 1, 1, 1))
-        lk = self._get(local_conf["id"])
-        self.assertEqual((lk["description"], lk["tmdb_collection_id"], lk["emby_id"]), ("Eigene Beschreibung", "123", "bs-conf"))
+            rep = conn.reconcile_all()
+        self.assertEqual((rep["imported"], m_re.call_count), (1, 1))
+        imported_col = next(c for c in cs.list_collections() if c["emby_id"] == "bs-new")
+        self.assertEqual(imported_col["items"][0]["nfo_path"], os.path.realpath(nfo_alpen))
+        self.assertIn("Doku - Checker Tobi", self._rt(nfo_alpen))
+        conf_col = self._get(local_conf["id"])
+        self.assertEqual((conf_col["sync_state"], conf_col["pending_conflict"]["kind"], conf_col["description"]), ("conflict", "unlinked_collision", "Eigene Beschreibung"))
 
         shared = [
             {"Id": "id-b", "Type": "Movie", "Path": "/emby_media/Filme/Shared/B.mkv", "Name": "Film B"},
@@ -462,44 +497,55 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
         cid = self._col("OpCancel")["id"]
         nfo_op = self._wf(self._p("Filme", "Solo", "Solo.nfo"), "<movie><title>Solo</title></movie>")
         self._upd(cid, emby_id="bs-op", sync_state="synced", items=[{"nfo_path": nfo_op, "media_type": "movie", "title": "Solo"}])
-        ep.enqueue_pending("assign_item", cid, emby_id="bs-op", item_path=nfo_op, reason="off")
-        self._upd(cid, items=[])
+        # Assign while offline/pending then remove locally before sync -> reconcile must NOT POST .../Items
+        self._upd(cid, items=[], sync_state="pending")
         calls = []
         stub = self._emby_stub("bs-op", "OpCancel", [{"Id": "mv-solo", "Type": "Movie", "Path": self._p("Filme", "Solo", "Solo.mkv")}], calls)
 
         with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)):
             ek.sync_media_item_with_emby_safe(nfo_op, previous_profile_ids={cid})
-        self.assertEqual(ep.get_pending_for_profile(cid), [])
-        ep.enqueue_pending("delete_artwork", cid, emby_id="bs-op", artwork_type="cover", reason="off")
-        with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)), \
-             patch.object(ec.EmbyClient, "request", lambda _s, m, ep_, **kw: (calls.append((m, ep_)) or (204, {}, b""))):
-            ek.push_collection_artwork_best_effort(self._get(cid), "cover", b"\xff\xd8\xff")
-            ek.get_media_server_connector().sync_all()
         self.assertNotIn(("POST", "/emby/Collections/bs-op/Items"), calls)
-        self.assertNotIn(("DELETE", "/emby/Items/bs-op/Images/Primary"), calls)
 
+        # Delete cover then upload new cover before sync -> reconcile pushes cover and does NOT DELETE Primary
         with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_fake_reencode):
             art_id = ca.process_and_save_artwork_bytes(cid, "cover", _png())["artwork_id"]
         self._upd(cid, cover_artwork_id=art_id, sync_state="pending")
-        ep.enqueue_pending("push_artwork", cid, emby_id="bs-op", artwork_type="cover", reason="v1")
+        with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)), \
+             patch.object(ec.EmbyClient, "request", lambda _s, m, ep_, **kw: (calls.append((m, ep_)) or (204, {}, b""))):
+            ek.reconcile_profile_best_effort(cid, force_artwork_types={"cover"})
+            ek.get_media_server_connector().reconcile_all()
+        self.assertNotIn(("DELETE", "/emby/Items/bs-op/Images/Primary"), calls)
+
+        # Barrier race: while cover v1 push is in flight, v2 is written to disk -> stays pending, next sync pushes v2
+        cover_path = ca.resolve_artwork_path(cid, "cover")
+        def _write_cover(raw: bytes) -> None:
+            with open(cover_path, "wb") as cfh:
+                cfh.write(raw)
+
+        v1, v2 = b"\xff\xd8\xff\x11", b"\xff\xd8\xff\x22"
+        _write_cover(v1)
+        self._upd(cid, cover_artwork_id=art_id, sync_state="pending")
         b_enter, b_done, first = threading.Barrier(2), threading.Barrier(2), {"on": True}
+        pushed_bodies: list[bytes] = []
 
         def barrier_req(m, ep_, **kw):
-            if first["on"] and ep_.endswith("/Images/Primary"):
-                first["on"] = False
-                b_enter.wait(timeout=5)
-                b_done.wait(timeout=5)
+            if m == "POST" and ep_.endswith("/Images/Primary"):
+                pushed_bodies.append(kw.get("raw_body"))
+                if first["on"]:
+                    first["on"] = False
+                    b_enter.wait(timeout=5)
+                    b_done.wait(timeout=5)
             return (204, {}, b"")
 
         conn, _ = self._mk_conn(req_json=stub, req=barrier_req)
-        t = threading.Thread(target=lambda: (b_enter.wait(timeout=5), ep.enqueue_pending("push_artwork", cid, emby_id="bs-op", artwork_type="cover", reason="v2"), b_done.wait(timeout=5)))
+        t = threading.Thread(target=lambda: (b_enter.wait(timeout=5), _write_cover(v2), b_done.wait(timeout=5)))
         t.start()
-        conn.sync_all()
+        conn.reconcile_all()
         t.join(timeout=5)
-        rem = ep.get_pending_for_profile(cid)
-        self.assertEqual((len(rem), rem[0]["reason"], self._get(cid)["sync_state"]), (1, "v2", "pending"))
-        conn.sync_all()
-        self.assertEqual((ep.get_pending_for_profile(cid), self._get(cid)["sync_state"]), ([], "synced"))
+        self.assertEqual((self._get(cid)["sync_state"], self._get(cid)["last_synced"]["cover_sha256"]), ("pending", hashlib.sha256(v1).hexdigest()))
+        conn.reconcile_all()
+        self.assertEqual((self._get(cid)["sync_state"], self._get(cid)["last_synced"]["cover_sha256"]), ("synced", hashlib.sha256(v2).hexdigest()))
+        self.assertEqual(pushed_bodies, [base64.b64encode(v1), base64.b64encode(v2)])
 
         # Immediate hook barrier races: Cover-Push A vs failed Upload B, Delete A vs failed Upload B, Assign A vs failed Remove B
         def _raise(exc):
@@ -526,37 +572,32 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
                 th.join(timeout=5)
             self.assertEqual(side_errors, [])
 
-        cover_path = ca.resolve_artwork_path(cid, "cover")
-        def _write_cover(raw: bytes) -> None:
-            with open(cover_path, "wb") as cfh:
-                cfh.write(raw)
-
         b_a = base64.b64encode(b"\xff\xd8\xff\x01")
         _write_cover(b"\xff\xd8\xff\x01")
         _barrier_race(
-            lambda: ek.push_collection_artwork_best_effort(self._get(cid), "cover", b"\xff\xd8\xff\x01"),
-            lambda: (_write_cover(b"\xff\xd8\xff\x02"), ek.push_collection_artwork_best_effort(self._get(cid), "cover", b"\xff\xd8\xff\x02")),
+            lambda: ek.reconcile_profile_best_effort(cid, force_artwork_types={"cover"}),
+            lambda: (_write_cover(b"\xff\xd8\xff\x02"), ek.reconcile_profile_best_effort(cid, force_artwork_types={"cover"})),
             req_fn=lambda p, m, ep_, **kw: (p() or (204, {}, b"")) if kw.get("raw_body") == b_a else _raise(ec.EmbyConnectionError("b-off")),
         )
-        self.assertEqual(([e["op"] for e in ep.get_pending_for_profile(cid)], self._get(cid)["sync_state"]), (["push_artwork"], "pending"))
+        self.assertEqual(self._get(cid)["sync_state"], "pending")
 
-        ep.clear_pending_for_profile(cid)
-        self._upd(cid, sync_state="pending")
+        ca.delete_collection_artwork_file(cid, "cover")
+        self._upd(cid, cover_artwork_id=None, sync_state="pending")
         _barrier_race(
-            lambda: ek.delete_collection_artwork_best_effort(self._get(cid), "cover"),
-            lambda: (_write_cover(b"\xff\xd8\xff\x03"), ek.push_collection_artwork_best_effort(self._get(cid), "cover", b"\xff\xd8\xff\x03")),
+            lambda: ek.reconcile_profile_best_effort(cid, force_artwork_types={"cover"}),
+            lambda: (_write_cover(b"\xff\xd8\xff\x03"), self._upd(cid, cover_artwork_id=art_id, sync_state="pending"), ek.reconcile_profile_best_effort(cid, force_artwork_types={"cover"})),
             req_fn=lambda p, m, ep_, **kw: (p() or (204, {}, b"")) if m == "DELETE" else _raise(ec.EmbyConnectionError("up-off")),
         )
-        self.assertEqual(([e["op"] for e in ep.get_pending_for_profile(cid)], self._get(cid)["sync_state"]), (["push_artwork"], "pending"))
+        self.assertEqual(self._get(cid)["sync_state"], "pending")
 
-        ep.clear_pending_for_profile(cid)
-        self._upd(cid, items=[{"nfo_path": nfo_op, "media_type": "movie", "title": "Solo"}], sync_state="synced")
+        self._upd(cid, cover_artwork_id=None, items=[{"nfo_path": nfo_op, "media_type": "movie", "title": "Solo"}], sync_state="pending")
+        ca.delete_collection_artwork_file(cid, "cover")
         _barrier_race(
             lambda: ek.sync_media_item_with_emby_safe(nfo_op),
-            lambda: (self._upd(cid, items=[]), ek.sync_media_item_with_emby_safe(nfo_op, previous_profile_ids={cid})),
-            req_json_fn=lambda p, m, ep_, **kw: p() if (m == "POST" and ep_ == "/emby/Collections/bs-op/Items") else (_raise(ec.EmbyConnectionError("rem-off")) if (m == "DELETE" and ep_ == "/emby/Collections/bs-op/Items") else stub(m, ep_, **kw)),
+            lambda: (cs.sync_media_collections(nfo_op, []), ek.sync_media_item_with_emby_safe(nfo_op, previous_profile_ids={cid})),
+            req_json_fn=lambda p, m, ep_, **kw: (p(), stub(m, ep_, **kw))[1] if (m == "POST" and ep_ == "/emby/Collections/bs-op/Items") else (_raise(ec.EmbyConnectionError("rem-off")) if (m == "DELETE" and ep_ == "/emby/Collections/bs-op/Items") else stub(m, ep_, **kw)),
         )
-        self.assertEqual(([e["op"] for e in ep.get_pending_for_profile(cid)], self._get(cid)["sync_state"]), (["remove_item"], "pending"))
+        self.assertEqual(self._get(cid)["sync_state"], "pending")
 
     def test_e1_ak7_concurrent_successful_uploads_and_stale_push_protection(self):
         from gui.main import app
@@ -627,6 +668,7 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
 
         with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_reencode_ab), \
              patch.object(cs, "get_profile_operation_lock", side_effect=_tracked_get_op_lock), \
+             patch.object(ek, "get_profile_operation_lock", side_effect=_tracked_get_op_lock), \
              patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)), \
              patch.object(ec.EmbyClient, "request", _req):
             th_b = threading.Thread(target=_upload_b)
@@ -639,24 +681,26 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
         self.assertEqual((a_wait_ok[0], b_wait_ok[0], b_acquired_while_a_paused[0]), (True, True, False))
         self.assertEqual((b_errors, r_a.status_code, b_status), ([], 200, [200]))
         self.assertEqual(pushed, [base64.b64encode(jpeg_a), base64.b64encode(jpeg_b)])
-        self.assertEqual((ca.read_collection_artwork_bytes(cid, "cover")[0], self._get(cid)["sync_state"], ep.get_pending_for_profile(cid)), (jpeg_b, "synced", []))
+        after = self._get(cid)
+        self.assertEqual((ca.read_collection_artwork_bytes(cid, "cover")[0], after["sync_state"], after["last_synced"]["cover_sha256"]), (jpeg_b, "synced", hashlib.sha256(jpeg_b).hexdigest()))
 
-        # Direct stale push A after newer B was already persisted & synced must NEVER overwrite Emby with A
+        # Stale profile snapshot A after newer B is already persisted & synced must NEVER overwrite Emby with A
         with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_reencode_ab):
             ca.process_and_save_artwork_bytes(cid, "cover", png_a)
             prof_a = self._get(cid)
-            rev_a = cs.get_profile_state_revision(cid)
             ca.process_and_save_artwork_bytes(cid, "cover", png_b)
-            self._upd(cid, cover_artwork_id=f"{cid}_cover", sync_state="synced")
+            self._upd(
+                cid, cover_artwork_id=f"{cid}_cover", sync_state="synced",
+                last_synced=dict(after["last_synced"], cover_sha256=hashlib.sha256(jpeg_b).hexdigest()),
+            )
 
         pushed_stale: list[bytes] = []
         with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)), \
              patch.object(ec.EmbyClient, "request", lambda _s, m, ep_, **kw: (pushed_stale.append(kw.get("raw_body")) or (204, {}, b""))):
-            res_s1 = ek.push_collection_artwork_best_effort(prof_a, "cover", jpeg_a)
-            res_s2 = ek.push_collection_artwork_best_effort(prof_a, "cover", jpeg_a, expected_state_revision=rev_a)
-        self.assertEqual((res_s1.get("stale"), res_s2.get("stale"), pushed_stale, self._get(cid)["sync_state"]), (True, True, [], "synced"))
+            res_s1 = ek.reconcile_profile_best_effort(prof_a)
+        self.assertEqual((res_s1.get("state"), pushed_stale, self._get(cid)["sync_state"]), ("synced", [], "synced"))
 
-        # Stale push A without expected_state_revision after >16 (20) distinct newer images must remain protected
+        # Stale snapshot after 20 distinct newer images pushes ONLY latest_jpeg when pending, never jpeg_a, and never resurrects after delete
         with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_reencode_ab):
             ca.process_and_save_artwork_bytes(cid, "cover", png_a)
             self._upd(cid, cover_artwork_id=f"{cid}_cover")
@@ -670,20 +714,26 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
                 return True
             with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_reencode_n):
                 ca.process_and_save_artwork_bytes(cid, "cover", png_b)
-        self._upd(cid, cover_artwork_id=f"{cid}_cover", sync_state="synced")
+        self._upd(
+            cid, cover_artwork_id=f"{cid}_cover", sync_state="synced",
+            last_synced=dict(after["last_synced"], cover_sha256=hashlib.sha256(latest_jpeg).hexdigest()),
+        )
 
         pushed_many: list[bytes] = []
         with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)), \
-             patch.object(ec.EmbyClient, "request", lambda _s, m, ep_, **kw: (pushed_many.append(kw.get("raw_body")) or (204, {}, b""))):
-            res_many_synced = ek.push_collection_artwork_best_effort(prof_many_a, "cover", jpeg_a)
-            self._upd(cid, sync_state="pending")
-            res_many_pending = ek.push_collection_artwork_best_effort(prof_many_a, "cover", jpeg_a)
+             patch.object(ec.EmbyClient, "request", lambda _s, m, ep_, **kw: (pushed_many.append(kw.get("raw_body")) if m == "POST" else None) or (204, {}, b"")):
+            res_many_synced = ek.reconcile_profile_best_effort(prof_many_a)
+            self._upd(
+                cid, sync_state="pending",
+                last_synced=dict(after["last_synced"], cover_sha256=hashlib.sha256(jpeg_a).hexdigest()),
+            )
+            res_many_pending = ek.reconcile_profile_best_effort(prof_many_a)
             ca.delete_collection_artwork_file(cid, "cover")
-            self._upd(cid, cover_artwork_id=None, sync_state="synced")
-            res_many_deleted = ek.push_collection_artwork_best_effort(prof_many_a, "cover", jpeg_a)
+            self._upd(cid, cover_artwork_id=None, sync_state="pending")
+            res_many_deleted = ek.reconcile_profile_best_effort(prof_many_a)
         self.assertEqual(
-            (res_many_synced.get("stale"), res_many_pending.get("ok"), pushed_many, res_many_deleted.get("stale")),
-            (True, True, [base64.b64encode(latest_jpeg)], True),
+            (res_many_synced.get("state"), res_many_pending.get("state"), pushed_many, res_many_deleted.get("state"), self._get(cid)["last_synced"]["cover_sha256"]),
+            ("synced", "synced", [base64.b64encode(latest_jpeg)], "synced", None),
         )
 
     def test_e1_ak7_atomic_snapshot_and_revision_interleaving(self):
@@ -693,26 +743,16 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
         nfo_2 = self._wf(self._p("Filme", "Snap2", "Snap2.nfo"), "<movie><title>Snap2</title></movie>")
         nfo_3 = self._wf(self._p("Filme", "Snap3", "Snap3.nfo"), "<movie><title>Snap3</title></movie>")
         nfo_4 = self._wf(self._p("Filme", "Snap4", "Snap4.nfo"), "<movie><title>Snap4</title></movie>")
-        self._upd(
-            cid,
-            emby_id="bs-snap",
-            sync_state="pending",
-            items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "Snap1"}],
-        )
-        emby_items = [
-            {"Id": f"mv-{idx}", "Type": "Movie", "Path": self._p("Filme", f"Snap{idx}", f"Snap{idx}.mkv")}
-            for idx in range(1, 5)
-        ]
-        real_get_rev = cs.get_profile_state_revision
+        self._upd(cid, emby_id="bs-snap", sync_state="pending", items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "Snap1"}])
+        emby_items = [{"Id": f"mv-{idx}", "Type": "Movie", "Path": self._p("Filme", f"Snap{idx}", f"Snap{idx}.mkv")} for idx in range(1, 5)]
+        shared_stub = self._emby_stub("bs-snap", "SnapRev", emby_items)
 
-        def _run_interleaving(extra_nfo: str, extra_title: str, trigger_fn):
+        def _run_op_lock_interleaving(extra_nfo: str, extra_title: str, trigger_fn):
             t2_done = threading.Event()
-            t2_between_reads = [None]
-            t2_during_http = [False]
+            t2_completed_during_http = [False]
             t2_errors: list[Exception] = []
             triggered = [False]
             t2_holder: list[threading.Thread] = []
-            base_stub = self._emby_stub("bs-snap", "SnapRev", emby_items)
 
             def _mutate_members():
                 try:
@@ -722,52 +762,40 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
                 finally:
                     t2_done.set()
 
-            def _hook_get_rev(profile_id: str) -> int:
-                if profile_id == cid and not triggered[0]:
+            def _http_stub(m, ep_, **kw):
+                if not triggered[0] and ep_ == "/emby/Items" and (kw.get("params") or {}).get("Ids") == "bs-snap":
                     triggered[0] = True
                     th = threading.Thread(target=_mutate_members)
                     t2_holder.append(th)
                     th.start()
-                    t2_between_reads[0] = t2_done.wait(timeout=0.05)
-                return real_get_rev(profile_id)
+                    t2_completed_during_http[0] = t2_done.wait(timeout=0.05)
+                return shared_stub(m, ep_, **kw)
 
-            def _http_stub(m, ep_, **kw):
-                if triggered[0] and not t2_during_http[0]:
-                    t2_during_http[0] = t2_done.wait(timeout=5)
-                return base_stub(m, ep_, **kw)
-
-            with patch.object(cs, "get_profile_state_revision", side_effect=_hook_get_rev), \
-                 patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: _http_stub(m, ep_, **kw)):
+            with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: _http_stub(m, ep_, **kw)):
                 res = trigger_fn(_http_stub)
             self.assertEqual(len(t2_holder), 1)
             t2_holder[0].join(timeout=5)
-            self.assertFalse(t2_holder[0].is_alive())
-            self.assertEqual((t2_errors, t2_between_reads[0], t2_during_http[0]), ([], False, True))
+            self.assertEqual((t2_errors, t2_completed_during_http[0]), ([], False))
             self.assertEqual(self._get(cid)["sync_state"], "pending")
             self.assertIn(os.path.realpath(extra_nfo), [it["nfo_path"] for it in self._get(cid)["items"]])
             return res
 
-        # 1. sync_collection()
-        res_sc = _run_interleaving(
-            nfo_2, "Snap2", lambda st: self._mk_conn(req_json=st)[0].sync_collection(self._get(cid))
-        )
-        self.assertEqual(res_sc["state"], "pending")
+        # 1. reconcile_collection() serializes concurrent sync_media_collections via profile_op_lock
+        _run_op_lock_interleaving(nfo_2, "Snap2", lambda st: self._mk_conn(req_json=st)[0].reconcile_collection(cid))
+        # 2. sync_media_item_with_emby_safe() serializes concurrent sync_media_collections via profile_op_lock
+        _run_op_lock_interleaving(nfo_3, "Snap3", lambda _st: ek.sync_media_item_with_emby_safe(nfo_1, media_type="movie", title="Snap1"))
 
-        # 2. sync_media_item_with_emby_safe() member hook
-        _run_interleaving(
-            nfo_3, "Snap3", lambda _st: ek.sync_media_item_with_emby_safe(nfo_1, media_type="movie", title="Snap1")
-        )
-
-        # 3. _process_pending_entry()
-        entry, _ = ep.enqueue_pending("sync_metadata", cid, emby_id="bs-snap", reason="meta")
-        outcome, _err = _run_interleaving(
-            nfo_4,
-            "Snap4",
-            lambda st: self._mk_conn(req_json=st)[0]._process_pending_entry(
-                entry, cached_items=emby_items, server_hint="Emby · test"
-            ),
-        )
-        self.assertEqual(outcome, "done")
+        # 3. Defense-in-depth: direct disk mutation during HTTP (bypassing op_lock) is caught in _commit_reconciled_profile
+        mutated = [False]
+        def _mid_http_stub(m, ep_, **kw):
+            if not mutated[0] and m == "POST" and ep_ == "/emby/Collections/bs-snap/Items":
+                mutated[0] = True
+                cur = self._get(cid)
+                self._upd(cid, items=[*cur["items"], {"nfo_path": nfo_4, "media_type": "movie", "title": "Snap4"}])
+            return shared_stub(m, ep_, **kw)
+        res_mid = self._mk_conn(req_json=_mid_http_stub)[0].reconcile_collection(cid)
+        self.assertEqual((res_mid["state"], self._get(cid)["sync_state"]), ("pending", "pending"))
+        self.assertIn(os.path.realpath(nfo_4), [it["nfo_path"] for it in self._get(cid)["items"]])
 
     def test_e1_ak7_atomic_pending_check_and_sync_state_interleaving(self):
         self._enable_emby()
@@ -775,34 +803,33 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
         self._upd(cid, emby_id="bs-atom", sync_state="pending")
         stub = self._emby_stub("bs-atom", "AtomState", [])
 
-        # Case A: Concurrent enqueue right after remote HTTP completes, before reconcile_pending_and_sync_state
-        real_reconcile = ep.reconcile_pending_and_sync_state
+        # Case A: Concurrent disk metadata mutation right after HTTP completes, before _commit_reconciled_profile
+        real_commit = ek.EmbyConnector._commit_reconciled_profile
         b_enter, b_done, hit = threading.Barrier(2), threading.Barrier(2), [False]
 
-        def _hook_reconcile(*args, **kwargs):
+        def _hook_commit(self_conn, *args, **kwargs):
             if not hit[0]:
                 hit[0] = True
                 b_enter.wait(timeout=5)
                 b_done.wait(timeout=5)
-            return real_reconcile(*args, **kwargs)
+            return real_commit(self_conn, *args, **kwargs)
 
-        t_enq = threading.Thread(
+        t_mut = threading.Thread(
             target=lambda: (
                 b_enter.wait(timeout=5),
-                ep.enqueue_pending_and_set_state("sync_metadata", cid, emby_id="bs-atom", reason="after-http", hint="after-http"),
+                self._upd(cid, description="ChangedAfterHttp", sync_state="pending"),
                 b_done.wait(timeout=5),
             )
         )
         with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)), \
              patch.object(ec.EmbyClient, "request", return_value=(204, {}, b"")), \
-             patch.object(ek, "reconcile_pending_and_sync_state", side_effect=_hook_reconcile):
-            t_enq.start()
-            ek.push_collection_artwork_best_effort(self._get(cid), "cover", b"\xff\xd8\xff\xaa")
-            t_enq.join(timeout=5)
-        self.assertEqual(([e["op"] for e in ep.get_pending_for_profile(cid)], self._get(cid)["sync_state"]), (["sync_metadata"], "pending"))
+             patch.object(ek.EmbyConnector, "_commit_reconciled_profile", _hook_commit):
+            t_mut.start()
+            ek.reconcile_profile_best_effort(cid)
+            t_mut.join(timeout=5)
+        self.assertEqual((self._get(cid)["description"], self._get(cid)["sync_state"]), ("ChangedAfterHttp", "pending"))
 
-        # Case B: Concurrent enqueue contending inside reconcile_pending_and_sync_state between check and status write
-        ep.clear_pending_for_profile(cid)
+        # Case B: Concurrent mutation contending inside _commit_reconciled_profile under _collections_lock
         self._upd(cid, sync_state="pending")
         real_upd = cs.update_collection_sync_metadata
         b_done_ev = threading.Event()
@@ -813,7 +840,7 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
             if col_id == cid and kwargs.get("sync_state") == "synced" and not t_in_lock:
                 th = threading.Thread(
                     target=lambda: (
-                        ep.enqueue_pending_and_set_state("sync_metadata", cid, emby_id="bs-atom", reason="in-lock", hint="in-lock"),
+                        real_upd(cid, description="InLockMutation", sync_state="pending"),
                         b_done_ev.set(),
                     )
                 )
@@ -824,13 +851,13 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
 
         with patch.object(ec.EmbyClient, "request_json", lambda _s, m, ep_, **kw: stub(m, ep_, **kw)), \
              patch.object(ec.EmbyClient, "request", return_value=(204, {}, b"")), \
-             patch.object(cs, "update_collection_sync_metadata", side_effect=_hook_upd):
-            ek.push_collection_artwork_best_effort(self._get(cid), "cover", b"\xff\xd8\xff\xbb")
+             patch.object(ek, "update_collection_sync_metadata", side_effect=_hook_upd):
+            ek.reconcile_profile_best_effort(cid)
         for th in t_in_lock:
             th.join(timeout=5)
         self.assertEqual(
-            (b_completed_during_write[0], [e["op"] for e in ep.get_pending_for_profile(cid)], self._get(cid)["sync_state"]),
-            (False, ["sync_metadata"], "pending"),
+            (b_completed_during_write[0], self._get(cid)["description"], self._get(cid)["sync_state"]),
+            (False, "InLockMutation", "pending"),
         )
 
     def test_e1_ak3_delete_and_best_effort_token_free_on_key_load_error(self):
@@ -854,9 +881,7 @@ class TestEmbyConnectorPendingAndArtwork(_BaseEmbyTestCase):
             r_j = self.client.delete(f"/api/collections/{c_j}", json={"delete_emby": True})
             prof_be = self._get(c_be)
             be_results = [
-                ek.sync_profile_update_best_effort(prof_be),
-                ek.push_collection_artwork_best_effort(prof_be, "cover", b"\xff\xd8\xff"),
-                ek.delete_collection_artwork_best_effort(prof_be, "cover"),
+                ek.reconcile_profile_best_effort(prof_be),
                 ek.delete_collection_in_emby_best_effort(prof_be),
             ]
             with patch.object(ek, "delete_collection_in_emby_best_effort", side_effect=boom):
@@ -941,7 +966,7 @@ class TestRestGuardsHooksAndDocs(_BaseEmbyTestCase):
             processor._handle_transfer_task(task, "j1", {"nas": [0]}, {"nas": [0]}, processor.threading.Lock(), 1, lambda m: None, lambda: None, completed_targets_run=done)
         self.assertIn("nas", done)
         self.assertEqual(self._get(c_film)["sync_state"], "pending")
-        self.assertTrue(any(e["op"] == "assign_item" and e["profile_id"] == c_film for e in ep.list_pending_entries()))
+        self.assertGreaterEqual(self.client.get("/api/collections").get_json()["emby_pending_count"], 1)
 
         out_s, nas_s = os.path.join(self.outbox_dir, "Serien", "Dark"), self._p("Serien", "Dark")
         self._wf(os.path.join(out_s, "tvshow.nfo"), "<tvshow><title>Dark</title><set><name>Serien-Reihe</name></set></tvshow>")
@@ -1015,8 +1040,10 @@ class TestRestGuardsHooksAndDocs(_BaseEmbyTestCase):
 
     def test_e1_ak11_api_md(self):
         content = self._rt(os.path.join(ps.APP_ROOT, "API.md"))
-        for exp in ("/api/collections/emby/test", "/api/collections/emby/sync", "/api/collections/emby/import/preview", "/api/collections/emby/import/apply", "/api/collections/<collection_id>/artwork/<cover|backdrop>", "delete_emby", "EMBY_API_KEY", "curl -sS"):
+        for exp in ("/api/collections/emby/test", "/api/collections/emby/sync", "/api/collections/<collection_id>/resolve", "/api/collections/<collection_id>/artwork/<cover|backdrop>", "delete_emby", "EMBY_API_KEY", "curl -sS"):
             self.assertIn(exp, content)
+        self.assertNotIn("/api/collections/emby/import/preview", content)
+        self.assertNotIn("/api/collections/emby/import/apply", content)
 
     def test_e1_import_nfo_confinement_episode_filter_and_conflict_recovery(self):
         outside_nfo = self._wf(os.path.join(self.temp_dir.name, "outside_secret.nfo"), "<movie><title>Outside</title><year>2024</year></movie>")
@@ -1042,14 +1069,14 @@ class TestRestGuardsHooksAndDocs(_BaseEmbyTestCase):
         idx_no_movie = conn._build_local_nfo_index()
         self.assertIsNone(conn._match_emby_member_to_local({"Id": "m1", "Type": "Movie", "Path": "/unmapped/Geheimnisse.mkv", "Name": "Geheimnisse", "ProductionYear": 2023}, idx_no_movie))
 
-        # Manual sync_all() must retry and heal a profile in sync_state == "conflict" once auth/cause is fixed
+        # Manual reconcile_all() must retry and heal a profile in sync_state == "conflict" once auth/cause is fixed
         self._enable_emby()
         col = self._col("Heilbar")
         self._upd(col["id"], emby_id="bs-heal", sync_state="conflict", connector_hint="Emby lehnte den API-Key ab (HTTP 401)")
         calls = []
         stub = self._emby_stub("bs-heal", "Heilbar", [], calls)
         conn_heal, _ = self._mk_conn(req_json=stub)
-        res = conn_heal.sync_all()
+        res = conn_heal.reconcile_all()
         self.assertEqual((res["synced"], res["conflict"], self._get(col["id"])["sync_state"]), (1, 0, "synced"))
         self.assertIn(("POST", "/emby/Items/bs-heal"), calls)
 

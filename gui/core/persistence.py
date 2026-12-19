@@ -207,6 +207,7 @@ DEFAULT_SETTINGS = {
     ],
     "media_server": "",
     "emby_enabled": False,
+    "emby_auto_sync": True,
     "emby_url": "",
     "emby_allow_self_signed": False,
     "emby_local_path_prefix": "",
