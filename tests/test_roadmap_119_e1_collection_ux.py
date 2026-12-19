@@ -451,6 +451,59 @@ class TestRoadmap119E1(unittest.TestCase):
                 self.assertNotIn(key, line)
                 self.assertIn(expected_marker, line)
 
+    def test_martial_arts_theme_and_ring_bridge(self):
+        self.assertGreaterEqual(len(cm.THEME_CATALOG), 38)
+        by_key = {th["key"]: th for th in cm.THEME_CATALOG}
+        self.assertIn("martial_arts", by_key)
+
+        for col_name in ("Kampfkunst & Kampfsport", "Kampfkunst", "Martial Arts", "Martial-Arts"):
+            sug = cm.suggest_rules_for_collection(col_name)
+            self.assertIn("martial_arts", sug["matched_themes"], col_name)
+            for expected_tag in ("martial arts", "kung fu", "karate", "samurai", "mixed martial arts", "boxing"):
+                self.assertIn(expected_tag, sug["suggested_tags"], (col_name, expected_tag))
+            self.assertNotIn("robot", sug["suggested_tags"], col_name)
+
+        for raw_tag, expected_de in (
+            ("martial arts", "Kampfkunst"),
+            ("martial-arts", "Kampfkunst"),
+            ("kung-fu", "Kung-Fu"),
+            ("mma", "MMA / Kampfsport"),
+            ("swordplay", "Schwertkampf"),
+            ("boxing", "Boxen"),
+        ):
+            self.assertEqual(cm.get_de_hint_for_tag(raw_tag), expected_de, raw_tag)
+
+        col_ma = cs.create_collection({"name": "Kampfkunst & Kampfsport"})[0]
+        col_sports = cs.create_collection({"name": "Sportfilme"})[0]
+
+        # Classic martial arts matches Kampfkunst & Kampfsport, not Sportfilme
+        m_ip = cm.evaluate_collection_matches(
+            title="Ip Man",
+            keywords=["martial-arts", "kung-fu"],
+            media_type="movie",
+            collections=[col_ma, col_sports],
+        )
+        self.assertEqual([m["collection_id"] for m in m_ip["tier1_tag_matches"]], [col_ma["id"]])
+
+        # Real Steel (boxing + robot) matches Kampfkunst & Kampfsport via boxing (and Sportfilme),
+        # whereas pure robot sci-fi (Terminator) does NOT match Kampfkunst & Kampfsport
+        m_rs = cm.evaluate_collection_matches(
+            title="Real Steel",
+            keywords=["boxing", "robot", "future"],
+            media_type="movie",
+            collections=[col_ma],
+        )
+        self.assertEqual([m["collection_id"] for m in m_rs["tier1_tag_matches"]], [col_ma["id"]])
+        self.assertEqual(m_rs["tier1_tag_matches"][0]["matched_value"], "boxing")
+
+        m_term = cm.evaluate_collection_matches(
+            title="Terminator 2",
+            keywords=["robot", "cyborg", "artificial intelligence"],
+            media_type="movie",
+            collections=[col_ma],
+        )
+        self.assertEqual((m_term["tier1_tag_matches"], m_term["tier2_text_matches"]), ([], []))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2947,3 +2947,19 @@ Klein bis mittel (Hintergrund-Sync-Helfer mit TTL & Lösch-Tombstone-Schutz in `
 
 ### Aufwand (grob)
 Sehr klein (2 punktuelle Anpassungen + bestehende Tests verifizieren).
+
+---
+
+## 121. Struktur- & Datenmodell-Bereinigung für „Einstellungen → Speicher & Sync“, `storage_targets`-Konsolidierung & Onboarding-Altlasten
+
+- [ ] **Status:** Offen (Live-Befund auf `nas-ts` am 2026-12-19)
+
+**Einordnung / Priorität:** Mittel — bereinigt eine gewachsene Doppelhaltung im Einstellungs-Datenmodell und einen Klassifikationsfehler in `renderStorageTargets()`, durch den das Onboarding-Standardziel `id: "nas"` ohne explizites `type`-Feld als Cloud-/rclone-Karte statt als NAS-/Ordner-Ziel gerendert wurde.
+
+**Beobachtungen & drei zu bereinigende Schichten:**
+1. **Datenmodell & Onboarding-Selbstheilung (`gui/static/app.js:1064–1074`, `gui/core/persistence.py:145–207, 540–573`):** `btn-onboarding-next-4` speichert `storage_targets[0]` (`id: "nas"`, `name: "NAS Server"`, `root_path: "/media"`) bisher ohne `type: "nas"`; daneben existieren parallele Legacy-Felder (`nas_root`, `pcloud_dir` neben `storage_targets[*].root_path` sowie `nas_sub`, `pcloud_remote` neben `sync_categories[*].targets`). Beim Laden/Speichern deterministisch normalisieren (`id == "nas"` ohne expliziten Cloud-Typ → `type = "nas"`, `id == "pcloud"` → `type = "pcloud"`) und redundante Doppelhaltung abbauen.
+2. **Einheitliche Ziel-Klassifikation über Frontend & Backend (`app.js`, `cleanup.py`, `transfers.py`, `emby_connector.py`, `onboarding_api.py`, `system_api.py`):** In `renderStorageTargets()` (`gui/static/app.js:8335, 8397, 8419, 8465, 8512`) führte reines `target.type === "nas"` bei fehlendem `type` dazu, dass die `NAS Server`-Karte (`id: "nas"`) fälschlich als *„Cloud via rclone“* mit gesperrter Lupe (`browseBtn.disabled = true`) und ohne `.nas-guided-setup` / *„NAS-Verbindung prüfen“* erschien — eine einzige zentrale Helfer-Regel für NAS-/Ordner-Ziel vs. Cloud-/rclone-Ziel durchziehen.
+3. **Strukturelle Entschlackung von `renderStorageTargets()` (`gui/static/app.js:8196–8908`):** Den ~700-zeiligen imperativen Karten-Renderer aufräumen (keine Mac-/SMB-Mounting-Felder unter Docker oder auf Cloud-Karten mitschleppen, klare Trennung zwischen App-/Container-Ordner, Mac-SMB-Mount und `rclone`-Remote, Inline-Styles in Theme-CSS überführen).
+
+### Aufwand (grob)
+Mittel (2 Etappen: Backend-Normalisierung & Tests + Frontend-Karten-Renderer & Theme-CSS).
