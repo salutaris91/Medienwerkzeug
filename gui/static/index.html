@@ -1337,19 +1337,19 @@
                                 </div>
                             </section>
 
-                            <!-- ZONE 3: Sicht des Medienservers (Emby) -->
-                            <section id="settings-zone-mediaserver-paths" class="mw-settings-zone hidden" aria-labelledby="settings-zone-mediaserver-title">
-                                <h3 id="settings-zone-mediaserver-title" class="mw-settings-zone-title">3. Was sieht dein Medienserver?</h3>
-                                <p class="mw-settings-zone-desc">Vergleiche, unter welchem Pfad das Medienwerkzeug schreibt und wo Emby denselben Bibliotheks-Ordner findet.</p>
-                                <div id="settings-mediaserver-mapping-card" class="mw-mediaserver-mapping-card"></div>
-                                <div class="mw-mediaserver-mapping-actions">
-                                    <button type="button" id="btn-settings-jump-emby" class="btn btn-secondary btn-sm">In Dienste &amp; Verbindungen prüfen</button>
-                                </div>
-                            </section>
-
-                            <details class="mw-settings-advanced">
+                            <details id="settings-paths-advanced-details" class="mw-settings-advanced">
                                 <summary class="mw-settings-advanced-summary">Erweiterte Ordner-Optionen</summary>
                                 <div class="mw-settings-advanced-body">
+                                    <!-- Sicht des Medienservers (Emby-Pfadübersetzung, ruhig unter Erweitert) -->
+                                    <section id="settings-zone-mediaserver-paths" class="mw-settings-zone hidden" aria-labelledby="settings-zone-mediaserver-title">
+                                        <h3 id="settings-zone-mediaserver-title" class="mw-settings-zone-title">Pfad-Übersetzung zum Medienserver (Emby)</h3>
+                                        <p class="mw-settings-zone-desc">Beide Pfade zeigen auf <strong>denselben Film-Ordner auf deinem NAS</strong> — nur unter dem Namen, den das jeweilige Programm intern verwendet. Das Medienwerkzeug braucht diese Übersetzung für den Sammlungs-Abgleich mit Emby und erkennt sie beim Emby-Verbindungstest in der Regel automatisch (du musst hier im Alltag nichts von Hand eintragen).</p>
+                                        <div id="settings-mediaserver-mapping-card" class="mw-mediaserver-mapping-card"></div>
+                                        <div class="mw-mediaserver-mapping-actions">
+                                            <button type="button" id="btn-settings-jump-emby" class="btn btn-secondary btn-sm">In Dienste &amp; Verbindungen prüfen</button>
+                                        </div>
+                                    </section>
+
                                     <div class="form-group inline-style-117">
                                         <span class="form-label-style">Zusätzliche lokale Ordner (Ordner-Browser):</span>
                                         <p class="inline-style-118">Diese Ordner stehen im Ordner-Browser als zusätzliche lokale Wurzelpfade zur Verfügung.</p>
@@ -1462,7 +1462,7 @@
     <div class="mw-emby-actions"><button type="button" id="btn-settings-emby-test" class="btn btn-secondary btn-sm">Verbindung testen</button><button type="button" id="btn-settings-emby-paths-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="settings-emby-paths-panel">Pfad-Zuordnung (optional)</button></div>
     <div id="settings-emby-test-result" class="mw-emby-test-result hidden" role="status" aria-live="polite"></div>
     <div id="settings-emby-paths-panel" class="mw-emby-paths-panel hidden">
-      <p class="mw-collections-hint">Nur nötig, falls Medienwerkzeug und Emby verschiedene Pfadpräfixe nutzen (leer = 1:1).</p>
+      <p class="mw-collections-hint">Beide Seiten zeigen auf denselben Film-Ordner auf deinem NAS — nur falls Medienwerkzeug und Emby ihn intern unterschiedlich benennen (wird beim Verbindungstest meist automatisch erkannt; leer = beide nutzen denselben Pfad).</p>
       <div class="mw-emby-paths-grid mw-emby-paths-bridge">
         <div class="mw-emby-field">
           <label for="settings-emby-local-prefix" class="mw-collections-form-label">Medienwerkzeug liest/schreibt unter:</label>

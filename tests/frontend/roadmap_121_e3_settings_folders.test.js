@@ -248,7 +248,11 @@ test('E3-AK1: Onboarding #121 type="nas" + Docker pickers, 3-Zone Folder Map, Em
     assert.equal(env.sb.__ex.getCur().storage_targets[0].root_path, '/downloads');
     assert.equal($('settings-save-bar').classList.contains('is-dirty'), true);
 
-    // 3. Zone 3: Live Emby ↔ path translation card + 1-click jump to #settings-emby-block + Emby local picker
+    // 3. Emby ↔ path translation card nested inside collapsed "Erweiterte Ordner-Optionen" (<details>) + 1-click jump to #settings-emby-block + Emby local picker
+    const advPathsDetails = $('settings-paths-advanced-details');
+    assert.ok(advPathsDetails && advPathsDetails.tagName === 'DETAILS' && advPathsDetails.open === false, 'Advanced folder options collapsed by default');
+    assert.equal($('settings-zone-mediaserver-paths').closest('#settings-paths-advanced-details'), advPathsDetails, 'Emby path translation lives inside Erweiterte Ordner-Optionen');
+    assert.match($('settings-zone-mediaserver-paths').textContent, /denselben Film-Ordner auf deinem NAS[\s\S]*beim Emby-Verbindungstest in der Regel automatisch/);
     assert.equal($('settings-zone-mediaserver-paths').classList.contains('hidden'), false);
     assert.match($('settings-mediaserver-mapping-card').textContent, /\/media[\s\S]*↔[\s\S]*\/kino\/media[\s\S]*\/media\/Filme\/… ↔ \/kino\/media\/Filme\/…/);
     $('settings-emby-remote-prefix').value = '';
