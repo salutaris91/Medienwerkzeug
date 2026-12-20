@@ -214,14 +214,30 @@ class TestOnboarding(unittest.TestCase):
         mock_socket.return_value = mock_s
         mock_run.return_value.returncode = 0
 
+        nas_dir = os.path.join(self.temp_dir.name, "nas")
+        os.makedirs(nas_dir, exist_ok=True)
         res = self.client.post("/api/onboarding/test-nas-connection", json={
             "nas_ip": "192.168.1.100",
             "nas_share": "Kino",
-            "root_path": self.temp_dir.name # existiert real, da temp_dir
+            "root_path": nas_dir
         })
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertTrue(data["ok"])
+
+    def test_test_nas_connection_rejects_forbidden_paths(self):
+        """Verifies test-nas-connection rejects MW_DATA_DIR and system paths with HTTP 400 without path echo."""
+        for bad_path in (self.temp_dir.name, "/etc", "/config"):
+            with self.subTest(bad_path=bad_path):
+                res = self.client.post("/api/onboarding/test-nas-connection", json={
+                    "nas_ip": "192.168.1.100",
+                    "nas_share": "Kino",
+                    "root_path": bad_path,
+                })
+                self.assertEqual(res.status_code, 400)
+                body = res.get_json()
+                self.assertFalse(body.get("ok"))
+                self.assertNotIn(bad_path, body.get("message", ""))
 
     def test_settings_telemetry_opt_out(self):
         """Verifies settings API allows modifying telemetry_enabled."""

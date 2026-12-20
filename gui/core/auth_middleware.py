@@ -21,12 +21,12 @@ def _is_cross_site_browser_request() -> bool:
     return False
 
 
-def _is_origin_protected_collection_mutation() -> bool:
-    """Protect all mutating /api/collections* routes against cross-site browser calls."""
-    if request.method not in ("POST", "PUT", "DELETE"):
+def _is_origin_protected_api_mutation() -> bool:
+    """Protect all mutating /api/* routes against cross-site browser calls."""
+    if request.method not in ("POST", "PUT", "DELETE", "PATCH"):
         return False
     path = request.path or ""
-    return path == "/api/collections" or path.startswith("/api/collections/")
+    return path.startswith("/api/")
 
 
 def auth_before_request():
@@ -42,6 +42,8 @@ def auth_before_request():
         request.path == '/api/healthz' or
         request.path == '/api/keys' or
         request.path == '/api/system/capabilities' or
+        (request.method == 'GET' and request.path == '/api/system/mounted-roots') or
+        (request.method == 'GET' and request.path == '/api/list-subfolders') or
         request.path == '/api/check-dependencies' or
         request.path == '/api/auth/login' or
         request.path == '/api/auth/status'
@@ -50,9 +52,9 @@ def auth_before_request():
     if not is_allowlist and not onboarded:
         abort(403, "Setup erforderlich")
 
-    # 1b. Hard cross-site origin guard for mutating Emby / collection artwork / delete routes
-    # (active even when password_hash is empty, per FP2-F1-A)
-    if _is_origin_protected_collection_mutation() and _is_cross_site_browser_request():
+    # 1b. Global cross-site origin guard for all mutating /api/* routes
+    # (active even when password_hash is empty)
+    if _is_origin_protected_api_mutation() and _is_cross_site_browser_request():
         abort(403, "Cross-Site-Anfrage blockiert.")
 
     # 2. Check if authentication is active (password_hash is set)

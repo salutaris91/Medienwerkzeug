@@ -1,7 +1,9 @@
 import os
 import sys
 import re
+import copy
 import json
+import time
 import threading
 
 # Ensure common Homebrew/user paths are in PATH on macOS (especially when started from Finder/.app)
@@ -14,7 +16,15 @@ if sys.platform == "darwin":
     _paths = _extra_paths + _paths
     os.environ["PATH"] = os.pathsep.join(_paths)
 
-from gui.core.persistence import load_settings, save_settings, get_data_dir_path, settings_lock
+from gui.core.persistence import (
+    load_settings,
+    save_settings,
+    get_data_dir_path,
+    settings_lock,
+    classify_storage_target,
+    merge_storage_targets,
+    normalize_settings_model,
+)
 DATA_DIR = get_data_dir_path()
 PROFILES_DIR = os.path.join(DATA_DIR, "profiles")
 HISTORY_FILE = os.path.join(DATA_DIR, "konv_history.json")
@@ -304,11 +314,15 @@ _FORBIDDEN_ROOTS = (
     "/proc",
     "/sys",
     "/dev",
+    "/run",
     "/bin",
     "/sbin",
     "/usr",
     "/boot",
     "/root",
+    "/host_mnt",
+    "/grpcfuse",
+    "/grpcfs",
 )
 
 _FORBIDDEN_DATA_SUBDIRS = (
@@ -379,11 +393,31 @@ def _is_forbidden_allowed_root(raw_or_resolved_path: str) -> bool:
             if data_cand and data_cand != "/" and os.path.isabs(data_cand) and data_cand not in data_roots:
                 data_roots.append(data_cand)
 
+    # Exact config file paths (never their dirname/parent so sibling media dirs in temp_dir stay allowed)
+    forbidden_files: list[str] = []
+    for raw_file in (
+        persistence.get_settings_file_path(),
+        persistence.get_env_file_path(),
+        os.environ.get("RCLONE_CONFIG") or "/config/rclone/rclone.conf",
+    ):
+        if not isinstance(raw_file, str) or not raw_file.strip():
+            continue
+        try:
+            expanded_file = os.path.expanduser(raw_file.strip())
+            for file_cand in (os.path.normpath(expanded_file), os.path.realpath(expanded_file)):
+                if file_cand and file_cand != "/" and os.path.isabs(file_cand) and file_cand not in forbidden_files:
+                    forbidden_files.append(file_cand)
+        except (OSError, ValueError):
+            continue
+
     for cand in candidates:
         if cand == "/":
             return True
         for tree in forbidden_trees:
             if _is_same_or_subpath(cand, tree):
+                return True
+        for f_path in forbidden_files:
+            if _is_same_or_subpath(cand, f_path):
                 return True
         for data_root in data_roots:
             if cand == data_root:
@@ -399,6 +433,36 @@ def _is_forbidden_allowed_root(raw_or_resolved_path: str) -> bool:
                 if real_sub and real_sub != "/" and _is_same_or_subpath(cand, real_sub):
                     return True
     return False
+
+
+def _find_forbidden_settings_path(params: dict) -> tuple[str, str] | None:
+    """Return ``(field_name, raw_path)`` if any non-empty settings path targets a forbidden root."""
+    if not isinstance(params, dict):
+        return None
+    for field_name in ("inbox_dir", "outbox_dir", "nas_root", "pcloud_dir"):
+        if field_name in params:
+            val = params.get(field_name)
+            if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
+                return field_name, val.strip()
+
+    if isinstance(params.get("storage_targets"), list):
+        for target in params["storage_targets"]:
+            if not isinstance(target, dict):
+                continue
+            for path_key in ("root_path", "path"):
+                val = target.get(path_key)
+                if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
+                    return "storage_targets", val.strip()
+
+    for list_field in ("import_sources", "local_download_folders"):
+        entries = params.get(list_field)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            val = entry if isinstance(entry, str) else (entry.get("path") if isinstance(entry, dict) else None)
+            if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
+                return list_field, val.strip()
+    return None
 
 
 def get_allowed_roots(check_exists=True):
@@ -450,3 +514,278 @@ def get_allowed_roots(check_exists=True):
                 except Exception:
                     pass
     return unique_roots
+
+
+_DOCKER_IGNORED_FSTYPES = frozenset({
+    "proc",
+    "sysfs",
+    "devtmpfs",
+    "devpts",
+    "tmpfs",
+    "cgroup",
+    "cgroup2",
+    "pstore",
+    "bpf",
+    "mqueue",
+    "hugetlbfs",
+    "securityfs",
+    "debugfs",
+    "tracefs",
+    "configfs",
+    "fusectl",
+    "autofs",
+    "nsfs",
+    "rpc_pipefs",
+    "squashfs",
+    "erofs",
+})
+
+_DOCKER_IGNORED_MOUNT_TREES = (
+    "/proc",
+    "/sys",
+    "/dev",
+    "/etc",
+    "/run",
+    "/var",
+    "/tmp",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/boot",
+    "/root",
+    "/opt",
+    "/config",
+    "/host_mnt",
+    "/grpcfuse",
+    "/grpcfs",
+)
+
+_MOUNTINFO_ESCAPE_MAP = {
+    "040": " ",
+    "011": "\t",
+    "012": "\n",
+    "134": "\\",
+}
+_MOUNTINFO_ESCAPE_RE = re.compile(r"\\(040|011|012|134)")
+
+_MOUNTED_ROOTS_CACHE_TTL_SECONDS = 5.0
+_mounted_roots_cache_lock = threading.Lock()
+_mounted_roots_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+
+
+def clear_mounted_roots_cache() -> None:
+    """Clear the process-local TTL cache for discovered Docker media roots."""
+    with _mounted_roots_cache_lock:
+        _mounted_roots_cache.clear()
+
+
+def _unescape_mountinfo_path(raw: str) -> str:
+    """Decode Linux mountinfo octal escape sequences in a single pass."""
+    return _MOUNTINFO_ESCAPE_RE.sub(lambda match: _MOUNTINFO_ESCAPE_MAP[match.group(1)], raw)
+
+
+def _is_ignored_docker_mount_tree(path_cand: str, ignored_trees: list[str]) -> bool:
+    if not path_cand or path_cand == "/":
+        return True
+    for tree in ignored_trees:
+        if _is_same_or_subpath(path_cand, tree):
+            return True
+    return False
+
+
+def _inspect_media_root_dir(real_mp: str) -> dict:
+    """Collect capacity, access state, and up to 6 safe direct subfolder names for a directory."""
+    label = os.path.basename(real_mp.rstrip("/")) or real_mp
+    free_bytes = None
+    total_bytes = None
+    try:
+        stat_vfs = os.statvfs(real_mp)
+        free_bytes = int(stat_vfs.f_bavail * stat_vfs.f_frsize)
+        total_bytes = int(stat_vfs.f_blocks * stat_vfs.f_frsize)
+    except OSError:
+        pass
+
+    readable = False
+    writable = False
+    try:
+        readable = bool(os.access(real_mp, os.R_OK | os.X_OK))
+        writable = bool(readable and os.access(real_mp, os.W_OK))
+    except OSError:
+        readable = False
+        writable = False
+
+    sample_subfolders: list[str] = []
+    if readable:
+        try:
+            raw_entries = os.listdir(real_mp)
+        except OSError:
+            readable = False
+            writable = False
+            raw_entries = []
+        for entry in sorted(raw_entries):
+            if entry.startswith("."):
+                continue
+            sub_path = os.path.join(real_mp, entry)
+            try:
+                if os.path.islink(sub_path):
+                    continue
+                if _is_forbidden_allowed_root(sub_path):
+                    continue
+                if os.path.isdir(sub_path):
+                    sample_subfolders.append(entry)
+                    if len(sample_subfolders) >= 6:
+                        break
+            except OSError:
+                continue
+
+    if not readable:
+        access_state = "unreadable"
+        writable = False
+    elif writable:
+        access_state = "writable"
+    else:
+        access_state = "readonly"
+
+    return {
+        "path": real_mp,
+        "label": label,
+        "free_bytes": free_bytes,
+        "total_bytes": total_bytes,
+        "access_state": access_state,
+        "writable": writable,
+        "sample_subfolders": sample_subfolders,
+    }
+
+
+def discover_docker_media_roots(
+    *,
+    mountinfo_path: str = "/proc/self/mountinfo",
+    runtime: str | None = None,
+    bypass_cache: bool = False,
+) -> list[dict]:
+    """
+    Discover non-system mounted directories inside Docker containers from Linux mountinfo.
+    Always returns ``[]`` outside ``docker`` runtime.
+    """
+    effective_runtime = (
+        get_runtime_capabilities().get("runtime", "desktop")
+        if runtime is None
+        else str(runtime).strip().lower()
+    )
+    if effective_runtime != "docker":
+        return []
+
+    cache_key = (mountinfo_path, effective_runtime)
+    now = time.monotonic()
+    if not bypass_cache:
+        with _mounted_roots_cache_lock:
+            cached = _mounted_roots_cache.get(cache_key)
+            if cached is not None and (now - cached[0]) < _MOUNTED_ROOTS_CACHE_TTL_SECONDS:
+                return copy.deepcopy(cached[1])
+
+    ignored_trees: list[str] = []
+    for tree in _DOCKER_IGNORED_MOUNT_TREES:
+        if tree not in ignored_trees:
+            ignored_trees.append(tree)
+        try:
+            real_tree = os.path.realpath(tree)
+        except (OSError, ValueError):
+            real_tree = ""
+        if real_tree and real_tree != "/" and real_tree not in ignored_trees:
+            ignored_trees.append(real_tree)
+
+    try:
+        with open(mountinfo_path, "r", encoding="utf-8", errors="replace") as handle:
+            lines = handle.readlines()
+    except OSError as exc:
+        print(f"[DockerMounts] Failed to read {mountinfo_path}: {exc}", file=sys.stderr)
+        return []
+
+    roots: list[dict] = []
+    seen_real: set[str] = set()
+
+    for line in lines:
+        stripped = line.rstrip("\r\n")
+        if " - " not in stripped:
+            continue
+        left, right = stripped.split(" - ", 1)
+        left_parts = left.split(" ")
+        right_parts = right.split(" ")
+        if len(left_parts) < 5 or not right_parts:
+            continue
+
+        fstype = right_parts[0].strip().lower()
+        if not fstype or fstype in _DOCKER_IGNORED_FSTYPES:
+            continue
+
+        raw_mp = _unescape_mountinfo_path(left_parts[4])
+        if not raw_mp or "\x00" in raw_mp or not os.path.isabs(raw_mp):
+            continue
+
+        raw_mp_no_trailing = raw_mp.rstrip("/") if raw_mp != "/" else "/"
+        norm_raw = os.path.normpath(raw_mp_no_trailing)
+        if _is_ignored_docker_mount_tree(norm_raw, ignored_trees):
+            continue
+        if _is_forbidden_allowed_root(norm_raw):
+            continue
+
+        try:
+            if os.path.islink(raw_mp_no_trailing):
+                continue
+            real_mp = os.path.realpath(raw_mp_no_trailing)
+        except (OSError, ValueError):
+            continue
+
+        if _is_ignored_docker_mount_tree(real_mp, ignored_trees):
+            continue
+        if _is_forbidden_allowed_root(real_mp):
+            continue
+
+        try:
+            if not os.path.isdir(real_mp):
+                continue
+        except OSError:
+            continue
+
+        if real_mp in seen_real:
+            continue
+        seen_real.add(real_mp)
+
+        roots.append(_inspect_media_root_dir(real_mp))
+
+    roots.sort(key=lambda item: item["path"])
+
+    with _mounted_roots_cache_lock:
+        _mounted_roots_cache[cache_key] = (time.monotonic(), copy.deepcopy(roots))
+
+    return roots
+
+
+def is_discovered_docker_root_or_subpath(target_path: str) -> bool:
+    """Return True in Docker runtime if target_path lies inside a discovered media mount."""
+    if not isinstance(target_path, str) or not target_path.strip():
+        return False
+    if get_runtime_capabilities().get("runtime", "desktop") != "docker":
+        return False
+    if _is_forbidden_allowed_root(target_path):
+        return False
+    try:
+        target_real = os.path.realpath(os.path.expanduser(target_path.strip()))
+    except (OSError, ValueError):
+        return False
+    if _is_forbidden_allowed_root(target_real):
+        return False
+
+    for entry in discover_docker_media_roots(runtime="docker"):
+        root_path = entry.get("path")
+        if not root_path:
+            continue
+        try:
+            root_real = os.path.realpath(root_path)
+            if os.path.commonpath([target_real, root_real]) == root_real:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False

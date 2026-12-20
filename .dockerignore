@@ -8,6 +8,8 @@ gui/settings.json
 gui/jobs_state.json
 gui/action_log.json*
 gui/data/
+data/
+rclone.conf
 gui/logs/
 gui/__pycache__/
 __pycache__/
@@ -18,3 +20,5 @@ graphify-out/
 Medienwerkzeug.app/
 venv/
 .venv/
+.worktrees/
+.runtime-test/

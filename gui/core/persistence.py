@@ -1,4 +1,5 @@
 import os
+import copy
 import json
 import threading
 import shutil
@@ -13,6 +14,7 @@ jobs_state_lock = threading.Lock()
 action_log_lock = threading.Lock()
 sync_ledger_lock = threading.Lock()
 profiles_lock = threading.RLock()
+env_lock = threading.RLock()
 
 # Support mocking settings in legacy unit tests
 _MOCK_SETTINGS = None
@@ -375,80 +377,85 @@ def update_json_file(file_path, lock, update_fn, default_data=None):
 
 def load_env_keys():
     ensure_legacy_data_migrated()
-    env_path = get_env_file_path()
-    keys = {}
-    if os.path.exists(env_path):
-        with open(env_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    k = k.strip()
-                    v = v.strip()
-                    if v.startswith('"') and v.endswith('"'):
-                        v = v[1:-1]
-                    elif v.startswith("'") and v.endswith("'"):
-                        v = v[1:-1]
-                    keys[k] = v
-    return keys
+    with env_lock:
+        env_path = get_env_file_path()
+        keys = {}
+        if os.path.exists(env_path):
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        k = k.strip()
+                        v = v.strip()
+                        if v.startswith('"') and v.endswith('"'):
+                            v = v[1:-1]
+                        elif v.startswith("'") and v.endswith("'"):
+                            v = v[1:-1]
+                        keys[k] = v
+        return keys
 
 def save_env_keys(updates):
     ensure_legacy_data_migrated()
-    env_path = get_env_file_path()
-    lines = []
-    if os.path.exists(env_path):
-        with open(env_path, "r", encoding="utf-8") as f:
-            lines = f.readlines()
+    with env_lock:
+        env_path = get_env_file_path()
+        lines = []
+        if os.path.exists(env_path):
+            with open(env_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
 
-    updated_keys = set()
-    new_lines = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            new_lines.append(line)
-            continue
+        updated_keys = set()
+        new_lines = []
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                new_lines.append(line)
+                continue
 
-        k, v = stripped.split("=", 1)
-        k = k.strip()
-        if k in updates:
-            updated_keys.add(k)
-            val = updates[k]
-            if val is None or val == "":
-                # Remove from environ explicitly
-                os.environ.pop(k, None)
-                continue # do not append to new_lines (remove from file)
+            k, v = stripped.split("=", 1)
+            k = k.strip()
+            if k in updates:
+                updated_keys.add(k)
+                val = updates[k]
+                if val is None or val == "":
+                    # Remove from environ explicitly
+                    os.environ.pop(k, None)
+                    continue # do not append to new_lines (remove from file)
+                else:
+                    new_lines.append(f'{k}="{val}"\n')
+                    os.environ[k] = val
             else:
-                new_lines.append(f'{k}="{val}"\n')
-                os.environ[k] = val
-        else:
-            new_lines.append(line)
+                new_lines.append(line)
 
-    for k, val in updates.items():
-        if k not in updated_keys and val:
-            new_lines.append(f'{k}="{val}"\n')
-            os.environ[k] = val
+        for k, val in updates.items():
+            if k not in updated_keys:
+                if val:
+                    new_lines.append(f'{k}="{val}"\n')
+                    os.environ[k] = val
+                else:
+                    os.environ.pop(k, None)
 
-    parent_dir = os.path.dirname(env_path)
-    if parent_dir:
-        os.makedirs(parent_dir, exist_ok=True)
+        parent_dir = os.path.dirname(env_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
 
-    temp_path = env_path + ".tmp"
-    with open(temp_path, "w", encoding="utf-8") as f:
-        f.writelines(new_lines)
-        f.flush()
+        temp_path = env_path + ".tmp"
+        with open(temp_path, "w", encoding="utf-8") as f:
+            f.writelines(new_lines)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(temp_path, env_path)
         try:
-            os.fsync(f.fileno())
+            os.chmod(env_path, 0o600)
         except OSError:
             pass
-    os.replace(temp_path, env_path)
-    try:
-        os.chmod(env_path, 0o600)
-    except OSError:
-        pass
-    ensure_env_example()
-    ensure_env_gitignore()
+        ensure_env_example()
+        ensure_env_gitignore()
 
 def ensure_env_gitignore():
     env_path = get_env_file_path()
@@ -517,6 +524,260 @@ def is_masked(val):
     return val.startswith("****") if val else False
 
 # ==========================================================================
+# STORAGE TARGET CLASSIFICATION & SETTINGS MODEL NORMALIZATION
+# ==========================================================================
+
+def classify_storage_target(target: dict) -> str:
+    """Classify a storage target deterministically as 'cloud' or 'nas' (never by target['name'])."""
+    if not isinstance(target, dict):
+        return "nas"
+    t_type = str(target.get("type") or "").strip().lower()
+    t_id = str(target.get("id") or "").strip().lower()
+    if t_type in ("pcloud", "cloud"):
+        return "cloud"
+    if t_type in ("nas", "local"):
+        return "nas"
+    has_rclone = bool(str(target.get("rclone_remote") or "").strip())
+    has_root = bool(str(target.get("root_path") or target.get("path") or "").strip())
+    if t_id == "pcloud" or (t_id != "nas" and has_rclone and not has_root):
+        return "cloud"
+    return "nas"
+
+
+def _normalize_storage_target_inplace(target: dict) -> bool:
+    """Normalize a single storage target dict in-place. Returns True if modified."""
+    changed = False
+    if "id" in target and isinstance(target.get("id"), str):
+        stripped_id = target["id"].strip()
+        if stripped_id != target["id"]:
+            target["id"] = stripped_id
+            changed = True
+    if "active" in target:
+        active_val = target.pop("active")
+        if "enabled" not in target:
+            target["enabled"] = bool(active_val)
+        changed = True
+    if "path" in target:
+        legacy_path = target.pop("path")
+        if "root_path" not in target:
+            target["root_path"] = str(legacy_path or "")
+        changed = True
+    raw_type = target.get("type")
+    norm_type = str(raw_type or "").strip().lower()
+    t_id = str(target.get("id") or "").strip().lower()
+    kind = classify_storage_target(target)
+    if kind == "nas":
+        desired_type = "nas"
+    else:
+        if norm_type in ("pcloud", "cloud"):
+            desired_type = "pcloud" if t_id == "pcloud" else norm_type
+        else:
+            desired_type = "pcloud" if t_id == "pcloud" else "cloud"
+    if raw_type != desired_type:
+        target["type"] = desired_type
+        changed = True
+    return changed
+
+
+def _has_explicit_target_type(raw_entry: dict) -> bool:
+    return str(raw_entry.get("type") or "").strip().lower() in ("nas", "local", "pcloud", "cloud")
+
+
+def _merge_colliding_targets(base: dict, dup: dict, base_has_type: bool, dup_has_type: bool) -> tuple[dict, bool]:
+    """Losslessly deduplicate two entries with the same ID inside one list, preferring non-empty paths."""
+    merged = copy.deepcopy(base)
+    _normalize_storage_target_inplace(merged)
+    inc = copy.deepcopy(dup)
+    _normalize_storage_target_inplace(inc)
+
+    for key, val in inc.items():
+        if key in ("root_path", "rclone_remote"):
+            inc_str = str(val or "").strip() if isinstance(val, str) else ""
+            base_str = str(merged.get(key) or "").strip() if isinstance(merged.get(key), str) else ""
+            if inc_str:
+                merged[key] = val
+            elif not base_str and key not in merged:
+                merged[key] = val
+        elif key == "type":
+            if dup_has_type:
+                merged[key] = val
+        elif key == "name":
+            if isinstance(val, str) and val.strip():
+                merged[key] = val
+            elif key not in merged:
+                merged[key] = val
+        elif val is not None:
+            merged[key] = copy.deepcopy(val)
+
+    _normalize_storage_target_inplace(merged)
+    return merged, (base_has_type or dup_has_type)
+
+
+def _overlay_target(base: dict, incoming: dict, incoming_has_type: bool) -> dict:
+    """Apply an incoming target update onto an existing target without resurrecting explicitly cleared paths."""
+    merged = copy.deepcopy(base)
+    _normalize_storage_target_inplace(merged)
+    inc = copy.deepcopy(incoming)
+    _normalize_storage_target_inplace(inc)
+
+    for key, val in inc.items():
+        if key == "type":
+            if incoming_has_type:
+                merged[key] = val
+        elif key == "name":
+            if isinstance(val, str) and val.strip():
+                merged[key] = val
+            elif key not in merged:
+                merged[key] = val
+        elif val is not None:
+            merged[key] = copy.deepcopy(val)
+
+    _normalize_storage_target_inplace(merged)
+    return merged
+
+
+def _dedup_target_list(raw_targets: list) -> list[tuple[dict, bool]]:
+    """Normalize a single list of targets, dropping entries without a non-empty ID and merging duplicates."""
+    deduped: list[tuple[dict, bool]] = []
+    index_by_id: dict[str, int] = {}
+    if not isinstance(raw_targets, list):
+        return deduped
+
+    for raw_entry in raw_targets:
+        if not isinstance(raw_entry, dict):
+            continue
+        raw_id = str(raw_entry.get("id") or "").strip()
+        if not raw_id:
+            continue
+        explicit_type = _has_explicit_target_type(raw_entry)
+        entry = copy.deepcopy(raw_entry)
+        entry["id"] = raw_id
+        _normalize_storage_target_inplace(entry)
+        t_id = raw_id.lower()
+        if t_id in index_by_id:
+            idx = index_by_id[t_id]
+            prev_entry, prev_has_type = deduped[idx]
+            deduped[idx] = _merge_colliding_targets(prev_entry, entry, prev_has_type, explicit_type)
+        else:
+            index_by_id[t_id] = len(deduped)
+            deduped.append((entry, explicit_type))
+
+    return deduped
+
+
+def merge_storage_targets(existing_targets: list, incoming_targets: list, *, partial: bool = False) -> list:
+    """
+    Normalize storage targets, drop entries without an ID, deduplicate colliding IDs losslessly
+    (preferring non-empty root_path/rclone_remote within a list), and when partial=True preserve
+    existing slots (e.g. id == 'pcloud') that were omitted from incoming_targets while honoring
+    explicitly cleared paths (e.g. root_path == '') on updated targets.
+    """
+    deduped_incoming = _dedup_target_list(incoming_targets)
+    if not partial:
+        return [entry for entry, _ in deduped_incoming]
+
+    deduped_existing = _dedup_target_list(existing_targets)
+    result: list[dict] = [entry for entry, _ in deduped_existing]
+    index_by_id: dict[str, int] = {
+        str(entry.get("id") or "").strip().lower(): idx
+        for idx, entry in enumerate(result)
+    }
+
+    for inc_entry, inc_has_type in deduped_incoming:
+        t_id = str(inc_entry.get("id") or "").strip().lower()
+        if t_id in index_by_id:
+            idx = index_by_id[t_id]
+            result[idx] = _overlay_target(result[idx], inc_entry, inc_has_type)
+        else:
+            index_by_id[t_id] = len(result)
+            result.append(inc_entry)
+
+    return result
+
+
+def normalize_settings_model(settings: dict) -> bool:
+    """
+    Normalize storage_targets and sync_categories in-place and authoritatively mirror
+    master fields into legacy keys (nas_root, pcloud_dir, nas_sub, pcloud_remote) without
+    resurrecting deliberately cleared master paths.
+    Returns True if any migration or normalization changed settings.
+    """
+    if not isinstance(settings, dict):
+        return False
+
+    migrated = False
+
+    # 1. storage_targets: backfill legacy keys ONLY when storage_targets is missing or has no valid entries
+    raw_targets = settings.get("storage_targets")
+    normalized_targets = (
+        merge_storage_targets([], raw_targets, partial=False)
+        if isinstance(raw_targets, list) and len(raw_targets) > 0
+        else []
+    )
+    if not normalized_targets:
+        settings["storage_targets"] = copy.deepcopy(DEFAULT_SETTINGS["storage_targets"])
+        for target in settings["storage_targets"]:
+            t_id = str(target.get("id") or "").strip().lower()
+            if t_id == "nas" and "nas_root" in settings:
+                target["root_path"] = str(settings.get("nas_root") or "")
+            elif t_id == "pcloud" and "pcloud_dir" in settings:
+                target["root_path"] = str(settings.get("pcloud_dir") or "")
+        migrated = True
+    elif normalized_targets != raw_targets:
+        settings["storage_targets"] = normalized_targets
+        migrated = True
+
+    # 2. sync_categories: backfill legacy nas_sub/pcloud_remote ONLY when targets or target key is missing
+    raw_cats = settings.get("sync_categories")
+    if not isinstance(raw_cats, list) or len(raw_cats) == 0:
+        settings["sync_categories"] = copy.deepcopy(DEFAULT_SETTINGS["sync_categories"])
+        migrated = True
+
+    for cat in settings.get("sync_categories", []):
+        if not isinstance(cat, dict):
+            continue
+        if "targets" not in cat or not isinstance(cat.get("targets"), dict):
+            cat["targets"] = {}
+            migrated = True
+        if "nas" not in cat["targets"] and "nas_sub" in cat:
+            cat["targets"]["nas"] = str(cat.get("nas_sub") or "")
+            migrated = True
+        if "pcloud" not in cat["targets"] and "pcloud_remote" in cat:
+            cat["targets"]["pcloud"] = str(cat.get("pcloud_remote") or "")
+            migrated = True
+
+        # Authoritative mirror: master cat["targets"] -> legacy cat["nas_sub"] / cat["pcloud_remote"]
+        if "nas" in cat["targets"]:
+            mirrored_nas_sub = str(cat["targets"].get("nas") or "")
+            if cat.get("nas_sub") != mirrored_nas_sub or "nas_sub" not in cat:
+                cat["nas_sub"] = mirrored_nas_sub
+                migrated = True
+        if "pcloud" in cat["targets"]:
+            mirrored_pcloud_remote = str(cat["targets"].get("pcloud") or "")
+            if cat.get("pcloud_remote") != mirrored_pcloud_remote or "pcloud_remote" not in cat:
+                cat["pcloud_remote"] = mirrored_pcloud_remote
+                migrated = True
+
+    # 3. Authoritative mirror: master storage_targets -> legacy nas_root / pcloud_dir
+    for target in settings.get("storage_targets", []):
+        if not isinstance(target, dict):
+            continue
+        t_id = str(target.get("id") or "").strip().lower()
+        if t_id == "nas":
+            mirrored_nas_root = str(target.get("root_path") or "")
+            if settings.get("nas_root") != mirrored_nas_root or "nas_root" not in settings:
+                settings["nas_root"] = mirrored_nas_root
+                migrated = True
+        elif t_id == "pcloud":
+            mirrored_pcloud_dir = str(target.get("root_path") or "")
+            if settings.get("pcloud_dir") != mirrored_pcloud_dir or "pcloud_dir" not in settings:
+                settings["pcloud_dir"] = mirrored_pcloud_dir
+                migrated = True
+
+    return migrated
+
+
+# ==========================================================================
 # SETTINGS PERSISTENCE WRAPPERS WITH MIGRATION
 # ==========================================================================
 _cached_settings = None
@@ -525,7 +786,6 @@ _cached_settings_path = None
 def load_settings():
     global _cached_settings, _cached_settings_path
     if _MOCK_SETTINGS is not None:
-        import copy
         mock_data = copy.deepcopy(_MOCK_SETTINGS)
         if "onboarded" not in mock_data:
             mock_data["onboarded"] = True
@@ -533,44 +793,11 @@ def load_settings():
     ensure_legacy_data_migrated()
     settings_path = get_settings_file_path()
     if _cached_settings is not None and _cached_settings_path == settings_path:
-        import copy
         return copy.deepcopy(_cached_settings)
     file_existed = os.path.exists(settings_path)
     settings = read_json_file(settings_path, settings_lock, DEFAULT_SETTINGS)
-    migrated = False
-    # Migration: Ensure storage_targets is populated and preserve legacy configs
-    if "storage_targets" not in settings or not settings["storage_targets"]:
-        import copy
-        settings["storage_targets"] = copy.deepcopy(DEFAULT_SETTINGS["storage_targets"])
-        # Crucial fix: Migrate old root paths into new target models to avoid data loss
-        for target in settings["storage_targets"]:
-            if target["id"] == "nas" and "nas_root" in settings:
-                target["root_path"] = settings["nas_root"]
-            elif target["id"] == "pcloud" and "pcloud_dir" in settings:
-                target["root_path"] = settings["pcloud_dir"]
-        migrated = True
-    # Migration: Convert active key to enabled in storage_targets
-    if "storage_targets" in settings:
-        for target in settings["storage_targets"]:
-            if "active" in target:
-                target["enabled"] = target.pop("active")
-                migrated = True
-    # Migration: Ensure sync_categories is populated
-    if "sync_categories" not in settings or not settings["sync_categories"]:
-        settings["sync_categories"] = DEFAULT_SETTINGS["sync_categories"]
-        migrated = True
-    # Migration: Ensure sync_categories target mappings are set
-    if "sync_categories" in settings:
-        for cat in settings["sync_categories"]:
-            if "targets" not in cat:
-                cat["targets"] = {}
-                migrated = True
-            if "nas_sub" in cat and "nas" not in cat["targets"]:
-                cat["targets"]["nas"] = cat["nas_sub"]
-                migrated = True
-            if "pcloud_remote" in cat and "pcloud" not in cat["targets"]:
-                cat["targets"]["pcloud"] = cat["pcloud_remote"]
-                migrated = True
+    # Must run BEFORE DEFAULT_SETTINGS key backfill so legacy nas_root/pcloud_dir are not shadowed
+    migrated = normalize_settings_model(settings)
     # Migration: Ensure min size notifications are set
     for target_key in ["notify_min_size_macos", "notify_min_size_telegram", "notify_min_size_whatsapp"]:
         if target_key not in settings:
@@ -581,7 +808,6 @@ def load_settings():
         settings["version"] = 1
         migrated = True
     # Onboarding migration: Only auto-onboard if a settings file already existed and onboarded is missing, otherwise force wizard
-    import sys
     is_unittest = "unittest" in sys.modules and not os.environ.get("MW_ONBOARDING_TEST")
     if "onboarded" not in settings or (not file_existed and is_unittest):
         if file_existed:
@@ -591,37 +817,24 @@ def load_settings():
         else:
             settings["onboarded"] = False
         migrated = True
-    # Ensure all DEFAULT_SETTINGS keys are present
+    # Ensure all DEFAULT_SETTINGS keys are present (always deep-copied to keep DEFAULT_SETTINGS immutable)
     for k, v in DEFAULT_SETTINGS.items():
         if k not in settings:
-            settings[k] = v
+            settings[k] = copy.deepcopy(v)
             migrated = True
-    # Sync legacy keys
-    for target in settings.get("storage_targets", []):
-        if target.get("id") == "nas":
-            settings["nas_root"] = target.get("root_path", settings.get("nas_root", ""))
-        elif target.get("id") == "pcloud":
-            settings["pcloud_dir"] = target.get("root_path", settings.get("pcloud_dir", ""))
     # Save back if migrations occurred
     if migrated:
         write_json_file(settings_path, settings_lock, settings)
-    _cached_settings = settings
+    _cached_settings = copy.deepcopy(settings)
     _cached_settings_path = settings_path
-    import copy
     return copy.deepcopy(_cached_settings)
 
 def save_settings(settings):
     global _cached_settings, _cached_settings_path
-    # Synchronize legacy keys
-    for target in settings.get("storage_targets", []):
-        if target.get("id") == "nas":
-            settings["nas_root"] = target.get("root_path", settings.get("nas_root", ""))
-        elif target.get("id") == "pcloud":
-            settings["pcloud_dir"] = target.get("root_path", settings.get("pcloud_dir", ""))
+    normalize_settings_model(settings)
     settings_path = get_settings_file_path()
     success = write_json_file(settings_path, settings_lock, settings)
     if success:
-        import copy
         _cached_settings = copy.deepcopy(settings)
         _cached_settings_path = settings_path
     return success
@@ -635,12 +848,7 @@ def update_settings(update_fn):
     settings_path = get_settings_file_path()
     def rmw_callback(data):
         update_fn(data)
-        # Re-sync legacy keys inside RMW transaction lock
-        for target in data.get("storage_targets", []):
-            if target.get("id") == "nas":
-                data["nas_root"] = target.get("root_path", data.get("nas_root", ""))
-            elif target.get("id") == "pcloud":
-                data["pcloud_dir"] = target.get("root_path", data.get("pcloud_dir", ""))
+        normalize_settings_model(data)
     success = update_json_file(settings_path, settings_lock, rmw_callback, DEFAULT_SETTINGS)
     if success:
         _cached_settings = None

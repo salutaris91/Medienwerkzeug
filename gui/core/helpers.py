@@ -113,12 +113,15 @@ def clean_series_name_for_fs(name):
 def is_path_allowed(target_path):
     """
     Security check: Ensure a path is within the allowed directories configured by the user.
-    Prevents path traversal and symlink breakout attacks.
+    Prevents path traversal, forbidden config/system targets, and symlink breakout attacks.
     """
-    if not target_path:
+    if not target_path or not isinstance(target_path, str):
         return False
-        
-    from gui.core.utils import get_allowed_roots
+
+    from gui.core.utils import get_allowed_roots, _is_forbidden_allowed_root
+    if _is_forbidden_allowed_root(target_path):
+        return False
+
     allowed_roots = get_allowed_roots(check_exists=False)
     
     if not allowed_roots:
@@ -127,6 +130,9 @@ def is_path_allowed(target_path):
     try:
         target_real = os.path.realpath(os.path.expanduser(target_path))
     except Exception:
+        return False
+
+    if _is_forbidden_allowed_root(target_real):
         return False
     
     for root_real in allowed_roots:

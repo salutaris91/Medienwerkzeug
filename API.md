@@ -51,10 +51,30 @@ Ordnergrößen für die Überwachung.
 }
 ```
 
+### `GET /api/system/mounted-roots`
+Nur-Lese-Endpunkt für die Ordner-Auswahl (in `auth_before_request` strikt auf `GET` begrenzt vor `onboarded` freigegeben; bei gesetztem App-Passwort regulär mit Session-Authentifizierung geschützt). Liefert unter `MW_RUNTIME=docker` die aus `/proc/self/mountinfo` hart gefilterten, nicht-systemischen Container-Mounts (`source: "docker_mount"`, `5 s` Prozess-Cache) sowie bereits konfigurierte, existierende Nicht-Cloud-Ordnerwurzeln (`source: "configured"`, per `realpath` dedupliziert). Unter `desktop` findet kein automatischer Dateisystem-Scan statt (`docker_mount`-Liste leer).
+```json
+{
+  "runtime": "docker",
+  "roots": [
+    {
+      "path": "/media",
+      "label": "media",
+      "free_bytes": 536870912000,
+      "total_bytes": 1099511627776,
+      "access_state": "writable",
+      "writable": true,
+      "sample_subfolders": ["Filme", "Serien"],
+      "source": "docker_mount"
+    }
+  ]
+}
+```
+
 ### `GET|POST /api/settings`
 Liest (GET) bzw. speichert (POST) die Konfiguration (`settings.json`).
-**Security:** Sensitive Felder (`telegram_token`, `whatsapp_apikey`, `tmdb_api_key`, `tvdb_api_key`, `emby_api_key`) werden beim Lesen maskiert (z. B. `****abcd`). Werden maskierte Werte oder Leerzeichen gepostet, lehnt das Backend sie mit HTTP `400` ab. API-Keys für TMDB, TVDB und Emby (`EMBY_API_KEY`) werden ausschließlich in `.env` (`0o600`) gespeichert — niemals in `settings.json`.
-**Pfad-Härtung (ROADMAP #116):** Nicht-leere Pfade in `inbox_dir`, `outbox_dir`, `nas_root`, `pcloud_dir`, `storage_targets[*].root_path`/`.path`, `import_sources` und `local_download_folders`, die (direkt oder per Symlink) auf `/`, System-/Container-Konfigurationsbäume (`/config`, `/etc`, `/private/etc`, `/proc`, `/sys`, `/dev`, `/bin`, `/sbin`, `/usr`, `/boot`, `/root`), das App-Quellverzeichnis (`APP_ROOT`) oder das Persistenzverzeichnis (`DATA_DIR` exakt sowie `collections`, `profiles`, `backups`, `logs`, `quarantine`, `rclone`) zeigen, werden vor dem Schreiben von `.env` und `settings.json` mit HTTP `400` (`{"error", "field"}`) abgewiesen (identische Sperre gilt in `get_allowed_roots()`).
+**Security:** Sensitive Felder (`telegram_token`, `whatsapp_apikey`, `tmdb_api_key`, `tvdb_api_key`, `emby_api_key`) werden beim Lesen maskiert (z. B. `****abcd`). Werden maskierte Werte oder Leerzeichen gepostet, lehnt das Backend sie mit HTTP `400` ab. API-Keys für TMDB, TVDB und Emby (`EMBY_API_KEY`) werden ausschließlich in `.env` (`0o600`, geschützt durch `env_lock`) gespeichert — niemals in `settings.json`; schlägt das Schreiben von `settings.json` fehl, werden zuvor geänderte `.env`-Keys (inkl. neu gesetzter Keys) vollständig zurückgerollt. Alle mutierenden `/api/*`-Routen (`POST`, `PUT`, `DELETE`, `PATCH`) blockieren Cross-Site-Browser-Requests (`Sec-Fetch-Site: cross-site` oder fremder `Origin`) unabhängig vom App-Passwort mit HTTP `403`.
+**Pfad-Härtung (ROADMAP #116 / #121):** Nicht-leere Pfade in `inbox_dir`, `outbox_dir`, `nas_root`, `pcloud_dir`, `storage_targets[*].root_path`/`.path`, `import_sources` und `local_download_folders`, die (direkt oder per Symlink) auf `/`, System-/Container-Konfigurationsbäume (`/config`, `/etc`, `/private/etc`, `/proc`, `/sys`, `/dev`, `/run`, `/bin`, `/sbin`, `/usr`, `/boot`, `/root`, `/host_mnt`, `/grpcfuse`, `/grpcfs`), das App-Quellverzeichnis (`APP_ROOT`), die konkreten Konfigurationsdateien (`settings.json`, `.env`, `RCLONE_CONFIG`) oder das Persistenzverzeichnis (`DATA_DIR` exakt sowie `collections`, `profiles`, `backups`, `logs`, `quarantine`, `rclone`) zeigen, werden vor dem Schreiben von `.env` und `settings.json` (und ebenso in `/api/onboarding/setup-settings` bzw. `/api/onboarding/test-nas-connection`) mit HTTP `400` abgewiesen (identische Sperre gilt in `get_allowed_roots()` und `is_path_allowed()`).
 **Emby-Felder (ROADMAP #113 / #116):** `emby_enabled` (`bool`, Default `false`), `emby_url` (`str`, beim Speichern immer gegen die private LAN-/Tailscale-IP-Whitelist validiert → HTTP `400` bei Verstoß; DNS-Auflösung für Hostnamen ist über einen gekapselten Worker-Thread auf `2,5 s` begrenzt und wird übersprungen, wenn `emby_url` kanonisch unverändert zu einer bereits validen gespeicherten URL ist), `emby_allow_self_signed` (`bool`, Default `false`, strikte Boolean-Prüfung `400` läuft immer zuerst; ist die effektive `emby_url` leer oder `http://`, wird `emby_allow_self_signed` beim Persistieren auf `false` zurückgesetzt; bei `https://` gilt es nur für whitelist-geprüfte private/Tailscale-IPs), `emby_local_path_prefix` (`str`), `emby_remote_path_prefix` (`str`) sowie `emby_api_key` (`.env` → `EMBY_API_KEY`, ohne Anführungszeichen/Steuerzeichen).
 
 ### `POST /api/nas/connect`
@@ -275,7 +295,7 @@ Verschiebt ausgewählte lokale Arbeitskopien aus Inbox und/oder Outbox über `tr
   - `500`: Quarantäne-Ausnahme (`"Quarantäne-Fehler bei inbox/<f>: <err>"` bzw. `"Quarantäne-Fehler bei output/<f>: <err>"` inkl. bisheriger `deleted_files`/`deleted_dirs`).
 
 ### `GET|POST /api/browse-folder`, `/api/list-subfolders`
-Dateisystem-Browser für die Pfadauswahl.
+Dateisystem-Browser für die Pfadauswahl. `/api/list-subfolders?path=<Ordner>` prüft die Zugriffsfreigabe strikt vor `exists`/`isdir` (kein Pfad-Existenz-Orakel, stets JSON-Fehler `400`/`403` ohne Rohpfad-Echo), filtert versteckte Einträge, Symlinks und verbotene Unterpfade heraus und erlaubt im Docker-Modus (`MW_RUNTIME=docker`) rein lesend neben konfigurierten Wurzeln auch über `discover_docker_media_roots()` erkannte Mount-Pfade (`GET /api/list-subfolders` ist vor `onboarded` ohne Passwort-Bypass freigegeben).
 
 ### `POST /api/clean-project` · `POST /api/delete-project` · `POST /api/split-project-file`
 - `POST /api/clean-project` · `POST /api/delete-project`: Projekt bereinigen oder in die Quarantäne verschieben.
