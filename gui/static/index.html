@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=155">
+    <link rel="stylesheet" href="style.css?v=156">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -186,7 +186,10 @@
                             <div class="tooltip-box" role="tooltip">Das Verzeichnis, unter dem dein NAS-Server auf deinem Mac gemountet ist (z.B. /Volumes/media).</div>
                         </div>
                     </div>
-                    <input type="text" id="onboarding-nas-root" placeholder="z.B. /Volumes/media" class="form-input">
+                    <div class="mw-onboarding-path-row">
+                        <input type="text" id="onboarding-nas-root" placeholder="z.B. /Volumes/media" class="form-input">
+                        <button type="button" id="btn-onboarding-browse-nas" class="btn btn-secondary btn-sm mw-docker-only-inline" title="Container-Ordner auswählen">Ordner wählen</button>
+                    </div>
                 </div>
                 <div class="form-group mt-10 hidden" id="onboarding-nas-hostname-group" style="display: none;">
                     <label for="onboarding-nas-hostname">NAS Hostname:</label>
@@ -211,11 +214,17 @@
 
                 <div class="form-group">
                     <label for="onboarding-inbox-dir">Inbox-Verzeichnis (Medien Input):</label>
-                    <input type="text" id="onboarding-inbox-dir" placeholder="z.B. /Users/username/Downloads/Medien Input" class="form-input">
+                    <div class="mw-onboarding-path-row">
+                        <input type="text" id="onboarding-inbox-dir" placeholder="z.B. /Users/username/Downloads/Medien Input" class="form-input">
+                        <button type="button" id="btn-onboarding-browse-inbox" class="btn btn-secondary btn-sm mw-docker-only-inline" title="Inbox-Ordner auswählen">Ordner wählen</button>
+                    </div>
                 </div>
                 <div class="form-group mt-15">
                     <label for="onboarding-outbox-dir">Outbox-Verzeichnis (Medien Output):</label>
-                    <input type="text" id="onboarding-outbox-dir" placeholder="z.B. /Users/username/Downloads/Medien Output" class="form-input">
+                    <div class="mw-onboarding-path-row">
+                        <input type="text" id="onboarding-outbox-dir" placeholder="z.B. /Users/username/Downloads/Medien Output" class="form-input">
+                        <button type="button" id="btn-onboarding-browse-outbox" class="btn btn-secondary btn-sm mw-docker-only-inline" title="Outbox-Ordner auswählen">Ordner wählen</button>
+                    </div>
                 </div>
 
                 <div class="form-group mt-15">
@@ -1241,78 +1250,119 @@
                     <!-- TAB 1: ORDNER & BIBLIOTHEK -->
                     <div id="settings-tab-paths" class="settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-btn-paths">
                         <div class="settings-tab-panel-inner">
-                            <div class="form-group inline-style-114" >
-                                <label for="settings-inbox-dir" class="inline-style-63">Medien Input (Inbox):</label>
-                                <div class="inline-style-64">
-                                    <input type="text" id="settings-inbox-dir" class="form-select inline-style-115" >
-                                    <button type="button" id="btn-settings-browse-inbox" class="btn btn-secondary" aria-label="Inbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
-                                    <button type="button" id="btn-settings-toggle-inbox" class="btn btn-secondary mw-desktop-only" title="Im Finder sichtbar/unsichtbar machen" aria-label="Inbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
-                                </div>
-                                <p class="inline-style-116">Ordner, in dem du neue Film- und Seriendateien ablegst, die gescannt und verarbeitet werden sollen.</p>
-                            </div>
+                            <!-- ZONE 1: Arbeitsordner & Eingebundene App-Laufwerke -->
+                            <section id="settings-zone-workspace" class="mw-settings-zone" aria-labelledby="settings-zone-workspace-title">
+                                <h3 id="settings-zone-workspace-title" class="mw-settings-zone-title">1. Wo arbeitet das Medienwerkzeug?</h3>
+                                <p class="mw-settings-zone-desc">Hier siehst du die eingebundenen Laufwerke der App sowie die Arbeitsordner für Eingang, Ausgang und Import.</p>
 
-                            <div class="form-group inline-style-114" >
-                                <label for="settings-outbox-dir" class="inline-style-63">Medien Output (Outbox):</label>
-                                <div class="inline-style-64">
-                                    <input type="text" id="settings-outbox-dir" class="form-select inline-style-115" >
-                                    <button type="button" id="btn-settings-browse-outbox" class="btn btn-secondary" aria-label="Outbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
-                                    <button type="button" id="btn-settings-toggle-outbox" class="btn btn-secondary mw-desktop-only" title="Im Finder sichtbar/unsichtbar machen" aria-label="Outbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                                <div id="settings-mounted-roots-section" class="mw-mounted-roots-section mw-docker-only-block hidden">
+                                    <div class="mw-mounted-roots-header">
+                                        <span class="form-label-style">Eingebundene App-Laufwerke</span>
+                                        <span class="mw-mounted-roots-subhint">Direkt im Container verfügbare Ordner — per Klick durchsuchen oder als Bibliothek übernehmen.</span>
+                                    </div>
+                                    <div id="settings-mounted-roots-list" class="mw-mounted-roots-grid"></div>
                                 </div>
-                                <p class="inline-style-116">Lokaler Puffer-Ordner, in dem konvertierte MKV-Dateien und Metadaten gesammelt werden, bevor sie übertragen werden.</p>
-                            </div>
 
-                            <div class="form-group inline-style-126" >
-                                <span class="form-label-style">Download- &amp; Import-Quellen:</span>
-                                <div class="docker-only-info mw-docker-info-note" role="note">
-                                    <span class="mw-docker-info-text"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info mw-docker-info-icon" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg><span>Hier wählst du Ordner aus, die für die App freigegeben sind (z.&nbsp;B. <code>/media</code> oder <code>/downloads</code>).</span></span>
-                                    <button type="button" id="btn-docker-import-pick" class="btn btn-secondary btn-sm">Ordner auswählen…</button>
+                                <div class="form-group inline-style-114">
+                                    <label for="settings-inbox-dir" class="inline-style-63">Medien Input (Inbox):</label>
+                                    <div class="inline-style-64">
+                                        <input type="text" id="settings-inbox-dir" class="form-select inline-style-115">
+                                        <button type="button" id="btn-settings-browse-inbox" class="btn btn-secondary" aria-label="Inbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
+                                        <button type="button" id="btn-settings-toggle-inbox" class="btn btn-secondary mw-desktop-only" title="Im Finder sichtbar/unsichtbar machen" aria-label="Inbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                                    </div>
+                                    <p class="inline-style-116">Ordner, in dem du neue Film- und Seriendateien ablegst, die gescannt und verarbeitet werden sollen.</p>
                                 </div>
-                                <div id="settings-import-sources-container" class="inline-style-119">
-                                    <!-- Dynamically populated -->
-                                </div>
-                                <button type="button" id="btn-settings-add-source" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Quelle hinzufügen</button>
-                            </div>
 
-                            <div class="form-group inline-style-123" >
-                                <span class="form-label-style inline-style-124" >
-                                    Speicherziele verwalten:
-                                    <button id="btn-storage-help" class="help-icon"  title="Erklärung der Felder anzeigen" type="button" aria-label="Hilfe">?</button>
-                                </span>
-                                <p class="inline-style-118">Konfiguriere deine primären und sekundären Speicherorte (z.&nbsp;B. NAS-Ordner oder Cloud via rclone). Jedes Ziel besitzt einen Namen, einen eingebundenen Ordner (auf dem NAS/in der App bzw. auf dem Mac) und optional einen Cloud-Zugang via <code>rclone</code> (z.&nbsp;B. <code>pcloud:</code> oder <code>gdrive:</code>) für Direkt- oder Fallback-Übertragungen. <span id="link-rclone-setup" class="inline-help-link" title="Klicken für rclone Schritt-für-Schritt-Anleitung"><span class="help-icon" aria-hidden="true">?</span><span>rclone einrichten</span></span></p>
-                                <div id="settings-storage-targets-container" class="inline-style-119">
-                                    <!-- Dynamically populated -->
+                                <div class="form-group inline-style-114">
+                                    <label for="settings-outbox-dir" class="inline-style-63">Medien Output (Outbox):</label>
+                                    <div class="inline-style-64">
+                                        <input type="text" id="settings-outbox-dir" class="form-select inline-style-115">
+                                        <button type="button" id="btn-settings-browse-outbox" class="btn btn-secondary" aria-label="Outbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
+                                        <button type="button" id="btn-settings-toggle-outbox" class="btn btn-secondary mw-desktop-only" title="Im Finder sichtbar/unsichtbar machen" aria-label="Outbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                                    </div>
+                                    <p class="inline-style-116">Lokaler Puffer-Ordner, in dem konvertierte MKV-Dateien und Metadaten gesammelt werden, bevor sie übertragen werden.</p>
                                 </div>
-                                <button type="button" id="btn-settings-add-target" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neues Speicherziel hinzufügen</button>
-                            </div>
 
-                            <div id="settings-sync-categories-section" class="form-group inline-style-126" >
-                                <span class="form-label-style">Kategorie-Unterordner (Filme, Serien, Dokus):</span>
-                                <p class="inline-style-118">Lege die Unterordner für jede Medienkategorie fest. Die Spalten passen sich automatisch deinen aktivierten Speicherzielen an.</p>
-                                <div id="settings-sync-categories-container" class="inline-style-127">
-                                    <!-- Dynamically populated -->
+                                <div class="form-group inline-style-126">
+                                    <span class="form-label-style">Download- &amp; Import-Quellen:</span>
+                                    <div class="docker-only-info mw-docker-info-note" role="note">
+                                        <span class="mw-docker-info-text"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info mw-docker-info-icon" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg><span>Hier wählst du Ordner aus, die für die App freigegeben sind (z.&nbsp;B. <code>/media</code> oder <code>/downloads</code>).</span></span>
+                                        <button type="button" id="btn-docker-import-pick" class="btn btn-secondary btn-sm">Ordner auswählen…</button>
+                                    </div>
+                                    <div id="settings-import-sources-container" class="inline-style-119">
+                                        <!-- Dynamically populated -->
+                                    </div>
+                                    <button type="button" id="btn-settings-add-source" class="btn btn-secondary btn-sm mw-settings-add-btn"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Quelle hinzufügen</button>
                                 </div>
-                                <div style="display:flex; gap: 10px; align-items:center;">
-                                    <button type="button" id="btn-settings-add-category" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Kategorie hinzufügen</button>
-                                    <button type="button" id="btn-settings-generate-default-categories" class="btn btn-secondary btn-sm" style="background: rgba(0, 184, 148, 0.2); border-color: #00b894; color: #00b894;">✨ Standard-Kategorien generieren</button>
+                            </section>
+
+                            <!-- ZONE 2: Ziel-Bibliothek & Kategorien -->
+                            <section id="settings-zone-library" class="mw-settings-zone" aria-labelledby="settings-zone-library-title">
+                                <h3 id="settings-zone-library-title" class="mw-settings-zone-title">2. Wo liegen deine fertigen Filme &amp; Serien? (Ziel-Bibliothek)</h3>
+                                <p class="mw-settings-zone-desc">Wähle deine NAS-/Bibliotheks-Ordner sowie optionale Cloud-Ziele und ordne die Unterordner für Filme, Serien und Dokus zu.</p>
+
+                                <div class="form-group inline-style-123">
+                                    <span class="form-label-style inline-style-124">
+                                        Speicherziele verwalten:
+                                        <button id="btn-storage-help" class="help-icon" title="Erklärung der Felder anzeigen" type="button" aria-label="Hilfe">?</button>
+                                    </span>
+                                    <p class="inline-style-118">Konfiguriere deine primären und sekundären Speicherorte (z.&nbsp;B. NAS-Ordner oder Cloud via rclone). <span id="link-rclone-setup" class="inline-help-link" title="Klicken für rclone Schritt-für-Schritt-Anleitung"><span class="help-icon" aria-hidden="true">?</span><span>rclone einrichten</span></span></p>
+                                    <div id="settings-storage-targets-container" class="mw-storage-targets-grid">
+                                        <!-- Dynamically populated -->
+                                    </div>
+                                    <div class="mw-settings-target-add-bar">
+                                        <button type="button" id="btn-settings-add-target" class="btn btn-secondary btn-sm mw-settings-add-btn" aria-expanded="false" aria-controls="settings-add-target-chooser"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neues Speicherziel hinzufügen</button>
+                                        <div id="settings-add-target-chooser" class="mw-add-target-chooser hidden" role="group" aria-label="Speicherziel-Typ wählen">
+                                            <span class="mw-add-target-chooser-label">Welchen Speicher-Typ möchtest du anlegen?</span>
+                                            <div class="mw-add-target-chooser-actions">
+                                                <button type="button" id="btn-settings-add-target-nas" class="btn btn-secondary btn-sm">NAS-/Bibliotheks-Ordner</button>
+                                                <button type="button" id="btn-settings-add-target-cloud" class="btn btn-secondary btn-sm">Cloud-Speicher via rclone</button>
+                                                <button type="button" id="btn-settings-add-target-cancel" class="btn btn-secondary btn-sm">Abbrechen</button>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
-                            </div>
+
+                                <div id="settings-sync-categories-section" class="form-group inline-style-126">
+                                    <span class="form-label-style">Kategorie-Unterordner (Filme, Serien, Dokus):</span>
+                                    <p class="inline-style-118">Lege die Unterordner für jede Medienkategorie fest. Die Spalten passen sich automatisch deinen aktivierten Speicherzielen an.</p>
+                                    <div id="settings-sync-categories-container" class="mw-sync-categories-container">
+                                        <!-- Dynamically populated -->
+                                    </div>
+                                    <div id="settings-sync-cloud-hint" class="mw-sync-cat-cloud-hint hidden" role="note"></div>
+                                    <div class="mw-settings-cat-actions">
+                                        <button type="button" id="btn-settings-add-category" class="btn btn-secondary btn-sm mw-settings-add-btn"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Kategorie hinzufügen</button>
+                                        <button type="button" id="btn-settings-generate-default-categories" class="btn btn-secondary btn-sm">Standard-Ordner zuordnen</button>
+                                    </div>
+                                </div>
+                            </section>
+
+                            <!-- ZONE 3: Sicht des Medienservers (Emby) -->
+                            <section id="settings-zone-mediaserver-paths" class="mw-settings-zone hidden" aria-labelledby="settings-zone-mediaserver-title">
+                                <h3 id="settings-zone-mediaserver-title" class="mw-settings-zone-title">3. Was sieht dein Medienserver?</h3>
+                                <p class="mw-settings-zone-desc">Vergleiche, unter welchem Pfad das Medienwerkzeug schreibt und wo Emby denselben Bibliotheks-Ordner findet.</p>
+                                <div id="settings-mediaserver-mapping-card" class="mw-mediaserver-mapping-card"></div>
+                                <div class="mw-mediaserver-mapping-actions">
+                                    <button type="button" id="btn-settings-jump-emby" class="btn btn-secondary btn-sm">In Dienste &amp; Verbindungen prüfen</button>
+                                </div>
+                            </section>
 
                             <details class="mw-settings-advanced">
                                 <summary class="mw-settings-advanced-summary">Erweiterte Ordner-Optionen</summary>
                                 <div class="mw-settings-advanced-body">
-                                    <div class="form-group inline-style-117" >
+                                    <div class="form-group inline-style-117">
                                         <span class="form-label-style">Zusätzliche lokale Ordner (Ordner-Browser):</span>
                                         <p class="inline-style-118">Diese Ordner stehen im Ordner-Browser als zusätzliche lokale Wurzelpfade zur Verfügung.</p>
                                         <div id="settings-local-folders-container" class="inline-style-119">
                                             <!-- Dynamically populated -->
                                         </div>
-                                        <button type="button" id="btn-settings-add-local-folder" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neuen Ordner hinzufügen</button>
+                                        <button type="button" id="btn-settings-add-local-folder" class="btn btn-secondary btn-sm mw-settings-add-btn"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neuen Ordner hinzufügen</button>
                                     </div>
 
-                                    <div class="form-group inline-style-120 mw-desktop-only" >
+                                    <div class="form-group inline-style-120 mw-desktop-only">
                                         <span class="form-label-style">Verarbeitungs-Abschluss (Auto-Finder):</span>
                                         <p class="inline-style-121">Wähle aus, welche Verzeichnisse nach erfolgreicher Verarbeitung automatisch im Finder geöffnet werden sollen.</p>
-                                        <div class="options-grid inline-style-122" >
+                                        <div class="options-grid inline-style-122">
                                             <label class="checkbox-container" for="settings-open-outbox-finder">
                                                 <input type="checkbox" id="settings-open-outbox-finder">
                                                 <span class="checkmark"></span> Output (Outbox) öffnen
@@ -1413,10 +1463,21 @@
     <div id="settings-emby-test-result" class="mw-emby-test-result hidden" role="status" aria-live="polite"></div>
     <div id="settings-emby-paths-panel" class="mw-emby-paths-panel hidden">
       <p class="mw-collections-hint">Nur nötig, falls Medienwerkzeug und Emby verschiedene Pfadpräfixe nutzen (leer = 1:1).</p>
-      <div class="mw-emby-paths-grid">
-        <div class="mw-emby-field"><label for="settings-emby-local-prefix" class="mw-collections-form-label">Lokaler Medienpfad:</label><input type="text" id="settings-emby-local-prefix" class="mw-collections-form-input" placeholder="/media" autocomplete="off"></div>
-        <div class="mw-emby-field"><label for="settings-emby-remote-prefix" class="mw-collections-form-label">Emby-Medienpfad:</label><input type="text" id="settings-emby-remote-prefix" class="mw-collections-form-input" placeholder="/volume1/media" autocomplete="off"></div>
+      <div class="mw-emby-paths-grid mw-emby-paths-bridge">
+        <div class="mw-emby-field">
+          <label for="settings-emby-local-prefix" class="mw-collections-form-label">Medienwerkzeug liest/schreibt unter:</label>
+          <div class="mw-emby-local-row">
+            <input type="text" id="settings-emby-local-prefix" class="mw-collections-form-input" placeholder="/media" autocomplete="off">
+            <button type="button" id="btn-settings-browse-emby-local" class="btn btn-secondary btn-sm" title="Lokalen Medienpfad auswählen">Ordner wählen</button>
+          </div>
+        </div>
+        <span class="mw-path-bridge-arrow" aria-hidden="true">↔</span>
+        <div class="mw-emby-field">
+          <label for="settings-emby-remote-prefix" class="mw-collections-form-label">Emby findet denselben Ordner unter:</label>
+          <input type="text" id="settings-emby-remote-prefix" class="mw-collections-form-input" placeholder="/volume1/media" autocomplete="off">
+        </div>
       </div>
+      <div id="settings-emby-paths-live-preview" class="mw-emby-paths-live-preview" aria-live="polite"></div>
     </div>
   </div>
 </div>
@@ -2335,7 +2396,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=155"></script>
+    <script type="module" src="app.js?v=156"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -2445,12 +2506,13 @@ group_add:
             </div>
 
             <div id="folder-picker-roots" class="folder-picker-roots hidden" role="group" aria-label="Verfügbare Wurzelordner"></div>
-            <p id="folder-picker-docker-hint" class="mw-folder-picker-hint">Zeigt bereits freigegebene Ordner — einen neuen Container-Ordner (z.&nbsp;B. <code>/downloads</code>) einmalig ins Feld eintippen und speichern, danach ist er hier wählbar.</p>
+            <p id="folder-picker-docker-hint" class="mw-folder-picker-hint">Wähle oben ein eingebundenes Laufwerk und klicke dich zum gewünschten Unterordner durch.</p>
 
-            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
+            <div class="mw-folder-picker-nav-bar">
                 <button id="folder-picker-up-btn" class="btn btn-secondary btn-sm" type="button" style="padding: 4px 8px; display: inline-flex; align-items: center; gap: 4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up" style="height: 12px; width: 12px;"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>Nach oben</button>
-                <span id="folder-picker-current-path" style="font-family: monospace; font-size: 0.85em; word-break: break-all; color: var(--text-muted); flex: 1;">/media</span>
+                <span id="folder-picker-current-path" class="mw-folder-picker-current-path">/media</span>
             </div>
+            <nav id="folder-picker-breadcrumbs" class="mw-folder-picker-breadcrumbs" aria-label="Aktueller Ordnerpfad"></nav>
 
             <div id="folder-picker-loading" class="text-center py-4" style="padding: 20px; display: none;">
                 <span class="loading-spinner"></span> Lade Ordner...
@@ -2458,11 +2520,19 @@ group_add:
 
             <div id="folder-picker-error" class="alert alert-danger hidden" style="color: #ef4444; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2); padding: 8px; border-radius: 4px; margin-bottom: 12px; font-size: 0.9em;"></div>
 
-            <div id="folder-picker-list-wrapper" style="max-height: 250px; overflow-y: auto; border: 1px solid var(--border-light); border-radius: 6px; background: var(--bg-dark); margin-bottom: 16px;">
-                <ul id="folder-picker-list" style="list-style: none; padding: 0; margin: 0;">
+            <div id="folder-picker-list-wrapper" class="mw-folder-picker-list-wrapper">
+                <ul id="folder-picker-list" class="mw-folder-picker-list">
                     <!-- Dynamically populated -->
                 </ul>
             </div>
+
+            <details id="folder-picker-manual-details" class="mw-folder-picker-manual">
+                <summary class="mw-folder-picker-manual-summary">Pfad manuell eingeben</summary>
+                <div class="mw-folder-picker-manual-row">
+                    <input type="text" id="folder-picker-manual-input" class="form-select mw-folder-picker-manual-input" placeholder="/media/Filme" autocomplete="off" aria-label="Ordnerpfad manuell eingeben">
+                    <button type="button" id="folder-picker-manual-go-btn" class="btn btn-secondary btn-sm">Öffnen</button>
+                </div>
+            </details>
 
             <div class="form-actions" style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
                 <button class="btn btn-secondary" type="button" onclick="closeFolderPicker()">Abbrechen</button>

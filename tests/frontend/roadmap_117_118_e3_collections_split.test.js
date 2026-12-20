@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as nfoMod from '../../gui/static/js/nfo_editor.js';
-import * as colMod from '../../gui/static/js/collections_ui.js?v=155';
+import * as colMod from '../../gui/static/js/collections_ui.js?v=156';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -133,6 +133,6 @@ test('E3-AK2: net production line reduction >= 550 lines (<= 7105) & ROADMAP #11
     assert.match(rm.slice(r117, r118), /- \[x\] \*\*Status:\*\* erledigt \(2026-12-19 —/);
     assert.match(rm.slice(r118, r119), /- \[x\] \*\*Status:\*\* erledigt \(2026-12-19 —/);
     const sec120 = rm.slice(r120, r121);
-    assert.match(sec120, /- \[ \] \*\*Status:\*\* Offen/);
+    assert.match(sec120, /- \[x\] \*\*Status:\*\* erledigt \(2026-12-20/);
     assert.match(sec120, /\[x\] erledigt[\s\S]*tests\/test_roadmap_113_e1_emby_connector\.py[\s\S]*os\.path\.realpath/);
 });

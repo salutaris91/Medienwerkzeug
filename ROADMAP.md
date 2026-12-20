@@ -2937,12 +2937,12 @@ Klein bis mittel (Hintergrund-Sync-Helfer mit TTL & Lösch-Tombstone-Schutz in `
 
 ## 120. Kleinere Technik- & Test-Hygiene-Nachzüge (Profil-Lock im Inbox-Fuzzy-Fallback & macOS-Temp-Symlink)
 
-- [ ] **Status:** Offen
+- [x] **Status:** erledigt (2026-12-20 — beide Hygiene-Nachzüge umgesetzt: Punkt 1 Profil-Lock & `resolve_confined_profile_path` im Inbox-Fuzzy-Fallback `_scan_inbox_suggestions` in `gui/api/project_api.py` in `#121 E1` nachgezogen; Punkt 2 `os.path.realpath` in `tests/test_roadmap_113_e1_emby_connector.py` am 2026-12-19 erledigt)
 
 **Einordnung / Priorität:** Niedrig — zwei kleine, im Zuge von `#115`/`#116` beobachtete Hygiene-Nachzüge ohne akute Störung im Produktivbetrieb.
 
 **Beobachtungen & geplante Nachzüge:**
-1. **`gui/api/project_api.py` (`_scan_inbox_suggestions`, ab Z. 2022):** Direkter Profil-JSON-Read im älteren Inbox-Fuzzy-Fallback erfolgt noch ohne `profiles_lock` / `resolve_confined_profile_path` — analog zur Härtung aus `ROADMAP #115` angleichen.
+1. [x] erledigt (2026-12-20) — **`gui/api/project_api.py` (`_scan_inbox_suggestions`, ab Z. 2022):** Direkter Profil-JSON-Read im älteren Inbox-Fuzzy-Fallback nutzt nun `profiles_lock` & `resolve_confined_profile_path` analog zur Härtung aus `ROADMAP #115`.
 2. [x] erledigt (2026-12-19) — **`tests/test_roadmap_113_e1_emby_connector.py` (`_BaseEmbyTestCase.setUp`, Z. 61):** `os.path.realpath(self.temp_dir.name)` nutzen, damit Pfadvergleiche auf macOS auch ohne gesetztes `TMPDIR=/private/tmp` (`/var` → `/private/var`-Symlink) direkt grün laufen.
 
 ### Aufwand (grob)
@@ -2952,7 +2952,7 @@ Sehr klein (2 punktuelle Anpassungen + bestehende Tests verifizieren).
 
 ## 121. Struktur- & Datenmodell-Bereinigung für „Einstellungen → Speicher & Sync“, `storage_targets`-Konsolidierung & Onboarding-Altlasten
 
-- [ ] **Status:** Offen (Live-Befund auf `nas-ts` am 2026-12-19)
+- [x] **Status:** erledigt (2026-12-20 — ganzheitliche Neugestaltung der Einstellungsseite & hürdenfreie Ordner-Auswahl in 3 Etappen: **E1 Backend** mit Cross-Site- & Pfad-Confinement-Härtung, deterministischer `classify_storage_target`-Normalisierung + Rollback-sicherer Alt-Feld-Spiegelung, `.dockerignore`-Hygiene & gefilterter Docker-Mount-Erkennung `GET /api/system/mounted-roots`; **E2 UX-Architektur** mit 4 Alltags-Reitern, `hidden="until-found"`-Tab-Router, Mac-/Docker-Entrümpelung, Geisterfeld-Entfernung & atomarem Zwei-Klassen-Speichern ohne `alert()`; **E3 Ordnerlandkarte & Abschluss** mit 3-Zonen-Ordnerlandkarte inkl. 1-Klick-Laufwerkskarten & Emby-`↔`-Pfadbrücke, aufgewertetem `#modal-folder-picker` (`z-index: 1000010`, Brotkrümeln & `<details>`-Manuelleingabe), Docker-Onboarding-Ordnerwählern & `type: "nas"`-Fix, deklarativer Entschlackung der Speicherziel-/Kategorien-Renderer um `>= 350` Zeilen, 5-Theme-WCAG-AA-Kontrastnachweis & synchronem `?v=156`)
 
 **Einordnung / Priorität:** Mittel — bereinigt eine gewachsene Doppelhaltung im Einstellungs-Datenmodell und einen Klassifikationsfehler in `renderStorageTargets()`, durch den das Onboarding-Standardziel `id: "nas"` ohne explizites `type`-Feld als Cloud-/rclone-Karte statt als NAS-/Ordner-Ziel gerendert wurde.
 

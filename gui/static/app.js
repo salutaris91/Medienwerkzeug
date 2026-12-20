@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=155';
-import { cleanSeriesName } from './js/utils.js?v=155';
-import { formatBytes } from './js/format.js?v=155';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=155';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=155';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=155';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=155';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=155';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=155';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=155';
+import { applyTheme } from './js/theme.js?v=156';
+import { cleanSeriesName } from './js/utils.js?v=156';
+import { formatBytes } from './js/format.js?v=156';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=156';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=156';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=156';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=156';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=156';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=156';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=156';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=155';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=155';
+} from './js/nfo_editor.js?v=156';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=156';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -485,24 +485,110 @@ function findLongestMatchingRoot(candidatePath, roots) {
     return best;
 }
 
+function classifyStorageTarget(target) {
+    if (!target || typeof target !== "object") return "nas";
+    const tType = String(target.type || "").trim().toLowerCase();
+    const tId = String(target.id || "").trim().toLowerCase();
+    if (tType === "pcloud" || tType === "cloud") return "cloud";
+    if (tType === "nas" || tType === "local") return "nas";
+    const hasRclone = Boolean(String(target.rclone_remote || "").trim());
+    const hasRoot = Boolean(String(target.root_path || target.path || "").trim());
+    if (tId === "pcloud" || (tId !== "nas" && hasRclone && !hasRoot)) return "cloud";
+    return "nas";
+}
+
 function isBrowsableStorageTarget(t, openLocalEnabled = isOpenLocalFolderEnabled()) {
     if (!t || typeof t !== "object" || t.enabled === false) return false;
     const norm = normalizePickerPath(t.root_path || t.path || "");
     if (!norm.startsWith("/") || norm === "/") return false;
-    const isCloud = (t.type === "pcloud" || t.type === "cloud" || t.id === "pcloud");
+    const isCloud = classifyStorageTarget(t) === "cloud";
     if (!openLocalEnabled && isCloud) return false;
     return true;
 }
 
 function getPrimaryNasRoot(settings = currentSettings, openLocalEnabled = isOpenLocalFolderEnabled()) {
     const targets = Array.isArray(settings?.storage_targets) ? settings.storage_targets : [];
-    const nasTarget = targets.find(t => isBrowsableStorageTarget(t, openLocalEnabled) && (t.id === "nas" || t.type === "nas"))
+    const nasTarget = targets.find(t => isBrowsableStorageTarget(t, openLocalEnabled) && (t.id === "nas" || classifyStorageTarget(t) === "nas"))
         || targets.find(t => isBrowsableStorageTarget(t, openLocalEnabled));
     if (nasTarget) {
         return normalizePickerPath(nasTarget.root_path || nasTarget.path || "");
     }
     const fallback = normalizePickerPath(settings?.nas_root || "");
     return (fallback.startsWith("/") && fallback !== "/") ? fallback : "";
+}
+
+let cachedMountedRoots = [];
+let mountedRootsLoaded = false;
+let mountedRootsFetchPromise = null;
+
+function mergePickerRoots(configuredRoots, mountedRoots) {
+    const merged = [];
+    const seen = new Map();
+    const dockerMountPaths = new Set(
+        (Array.isArray(mountedRoots) ? mountedRoots : [])
+            .filter(r => r && r.source === "docker_mount" && r.path)
+            .map(r => normalizePickerPath(r.path))
+    );
+    (Array.isArray(configuredRoots) ? configuredRoots : []).forEach((r) => {
+        const norm = normalizePickerPath(r?.path);
+        if (!norm.startsWith("/") || norm === "/" || seen.has(norm)) return;
+        const entry = { ...r, path: norm, isDockerMount: dockerMountPaths.has(norm) };
+        seen.set(norm, entry);
+        merged.push(entry);
+    });
+    (Array.isArray(mountedRoots) ? mountedRoots : []).forEach((r, idx) => {
+        const norm = normalizePickerPath(r?.path);
+        if (!norm.startsWith("/") || norm === "/") return;
+        if (seen.has(norm)) {
+            if (r.source === "docker_mount") seen.get(norm).isDockerMount = true;
+            return;
+        }
+        const label = String(r.label || norm.split("/").pop() || norm);
+        const entry = {
+            id: "mount-" + idx,
+            label,
+            path: norm,
+            source: r.source || "docker_mount",
+            isDockerMount: (r.source || "docker_mount") === "docker_mount",
+        };
+        seen.set(norm, entry);
+        merged.push(entry);
+    });
+    return merged;
+}
+
+async function loadMountedRoots({ force = false } = {}) {
+    if (isOpenLocalFolderEnabled()) {
+        renderMountedRootsZone();
+        return [];
+    }
+    if (!force && mountedRootsLoaded) {
+        renderMountedRootsZone();
+        return cachedMountedRoots;
+    }
+    if (!force && mountedRootsFetchPromise) {
+        return mountedRootsFetchPromise;
+    }
+    mountedRootsFetchPromise = (async () => {
+        try {
+            const response = await fetch("/api/system/mounted-roots");
+            if (response && response.ok) {
+                const data = await response.json();
+                const roots = Array.isArray(data?.roots) ? data.roots : [];
+                cachedMountedRoots = roots
+                    .filter(r => r && typeof r.path === "string" && normalizePickerPath(r.path).startsWith("/"))
+                    .map(r => ({ ...r, path: normalizePickerPath(r.path) }));
+                mountedRootsLoaded = true;
+            }
+        } catch (err) {
+            console.warn("Konnte eingebundene App-Laufwerke nicht laden:", err);
+        } finally {
+            mountedRootsFetchPromise = null;
+            renderMountedRootsZone();
+        }
+        return cachedMountedRoots;
+    })();
+    return mountedRootsFetchPromise;
 }
 
 function getConfiguredPickerRoots(settings = currentSettings, openLocalEnabled = isOpenLocalFolderEnabled()) {
@@ -925,6 +1011,9 @@ async function initOnboardingWizard() {
             } else {
                 overlay.classList.remove("hidden");
                 loadOnboardingFields();
+                if (!isOpenLocalFolderEnabled()) {
+                    loadMountedRoots();
+                }
             }
         }
     } catch (e) {
@@ -1073,6 +1162,40 @@ async function initOnboardingWizard() {
         });
     }
 
+    const bindOnboardingBrowse = (btnId, inputId, title) => {
+        const btn = document.getElementById(btnId);
+        if (!btn) return;
+        btn.addEventListener("click", async (e) => {
+            e.preventDefault();
+            const inputEl = document.getElementById(inputId);
+            if (!isOpenLocalFolderEnabled()) {
+                if (typeof window.openFolderPicker === "function") {
+                    const startPath = (inputEl && inputEl.value.trim()) || "";
+                    window.openFolderPicker(startPath, "", null, title, (selectedPath) => {
+                        if (inputEl) {
+                            inputEl.value = selectedPath;
+                            inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+                        }
+                    }, { multiRoot: true });
+                }
+                return;
+            }
+            try {
+                const qs = inputEl && inputEl.value ? "?default_path=" + encodeURIComponent(inputEl.value) : "";
+                const res = await fetch("/api/browse-folder" + qs);
+                const data = await res.json();
+                if (inputEl && (data.path || data.folder)) {
+                    inputEl.value = data.path || data.folder;
+                }
+            } catch (err) {
+                console.error("Onboarding browse error:", err);
+            }
+        });
+    };
+    bindOnboardingBrowse("btn-onboarding-browse-nas", "onboarding-nas-root", "Medien-Ordner im Container auswählen");
+    bindOnboardingBrowse("btn-onboarding-browse-inbox", "onboarding-inbox-dir", "Inbox-Ordner auswählen");
+    bindOnboardingBrowse("btn-onboarding-browse-outbox", "onboarding-outbox-dir", "Outbox-Ordner auswählen");
+
     const btnNext4 = document.getElementById("btn-onboarding-next-4");
     if (btnNext4) {
         btnNext4.addEventListener("click", async () => {
@@ -1084,6 +1207,7 @@ async function initOnboardingWizard() {
             const storage_targets = [
                 {
                     id: "nas",
+                    type: "nas",
                     name: "NAS Server",
                     root_path: nasRoot,
                     nas_ip: nasIp,
@@ -1524,6 +1648,7 @@ function loadCapabilities() {
                 window.AppCapabilities = data;
                 if (data.runtime === 'docker') {
                     document.body.classList.add('runtime-docker');
+                    loadMountedRoots();
 
                     // Buttontexte für Docker-Modus anpassen
                     const btnOpenInbox = document.getElementById("btn-open-inbox");
@@ -6428,10 +6553,15 @@ function initEventListeners() {
         return isPathWithinRoot(parentPath, normLimit);
     }
 
+    let folderPickerOpenSeq = 0;
+
     function renderFolderPickerRoots() {
         const rootsEl = document.getElementById("folder-picker-roots");
         if (!rootsEl) return;
-        if (!folderPickerIsMultiRoot || !Array.isArray(folderPickerAllowedRoots) || folderPickerAllowedRoots.length < 2) {
+        const hasDockerMountRoot = Array.isArray(folderPickerAllowedRoots)
+            && folderPickerAllowedRoots.some(r => r && (r.source === "docker_mount" || r.isDockerMount));
+        const minRootsToShow = hasDockerMountRoot ? 1 : 2;
+        if (!folderPickerIsMultiRoot || !Array.isArray(folderPickerAllowedRoots) || folderPickerAllowedRoots.length < minRootsToShow) {
             rootsEl.innerHTML = "";
             rootsEl.classList.add("hidden");
             return;
@@ -6455,9 +6585,66 @@ function initEventListeners() {
         });
     }
 
+    function renderFolderPickerBreadcrumbs(currentPath) {
+        const navEl = document.getElementById("folder-picker-breadcrumbs");
+        if (!navEl) return;
+        navEl.innerHTML = "";
+        const norm = normalizePickerPath(currentPath) || "/";
+        const activeRoot = folderPickerIsMultiRoot
+            ? findLongestMatchingRoot(norm, folderPickerAllowedRoots)
+            : (folderPickerRootLimit ? { path: normalizePickerPath(folderPickerRootLimit), label: normalizePickerPath(folderPickerRootLimit) } : null);
+        const baseRootPath = activeRoot ? normalizePickerPath(activeRoot.path) : "";
+        const segments = [];
+        if (baseRootPath && isPathWithinRoot(norm, baseRootPath)) {
+            segments.push({ label: baseRootPath, path: baseRootPath });
+            const rel = norm.slice(baseRootPath.length).replace(/^\/+/, "");
+            if (rel) {
+                let acc = baseRootPath;
+                rel.split("/").filter(Boolean).forEach((part) => {
+                    acc = acc === "/" ? "/" + part : acc + "/" + part;
+                    segments.push({ label: part, path: acc });
+                });
+            }
+        } else {
+            const parts = norm.split("/").filter(Boolean);
+            let acc = "";
+            if (parts.length === 0) {
+                segments.push({ label: "/", path: "/" });
+            } else {
+                parts.forEach((part) => {
+                    acc += "/" + part;
+                    segments.push({ label: part, path: acc });
+                });
+            }
+        }
+        segments.forEach((seg, idx) => {
+            if (idx > 0) {
+                const sep = document.createElement("span");
+                sep.className = "mw-folder-picker-crumb-sep";
+                sep.setAttribute("aria-hidden", "true");
+                sep.textContent = "/";
+                navEl.appendChild(sep);
+            }
+            const isLast = idx === segments.length - 1;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "mw-folder-picker-crumb" + (isLast ? " is-current" : "");
+            btn.textContent = seg.label;
+            btn.dataset.crumbPath = seg.path;
+            if (isLast) {
+                btn.setAttribute("aria-current", "location");
+            } else {
+                btn.addEventListener("click", () => loadFolderPickerDir(seg.path, false));
+            }
+            navEl.appendChild(btn);
+        });
+    }
+
     window.closeFolderPicker = function() {
         folderPickerRequestSeq++;
-        document.getElementById("modal-folder-picker").classList.remove("active");
+        folderPickerOpenSeq++;
+        const modalEl = document.getElementById("modal-folder-picker");
+        if (modalEl) modalEl.classList.remove("active");
         folderPickerCallback = null;
         folderPickerIsMultiRoot = false;
         folderPickerAllowedRoots = [];
@@ -6465,6 +6652,7 @@ function initEventListeners() {
     };
 
     window.openFolderPicker = function(startPath, rootLimit, target, title, onSelect, options = {}) {
+        const openSeq = ++folderPickerOpenSeq;
         const normLimit = normalizePickerPath(rootLimit);
         const normStart = normalizePickerPath(startPath);
         const isMulti = Boolean((options && options.multiRoot) || !normLimit);
@@ -6473,15 +6661,33 @@ function initEventListeners() {
         folderPickerTarget = target;
         folderPickerIsMultiRoot = isMulti;
 
+        const manualDetails = document.getElementById("folder-picker-manual-details");
+        if (manualDetails) {
+            manualDetails.open = false;
+            manualDetails.removeAttribute?.("open");
+        }
+
         let path = "/media";
+        let shouldColdFetchMounts = false;
+        let configuredRoots = [];
         if (isMulti) {
-            const roots = Array.isArray(options?.roots)
-                ? options.roots
+            if (Array.isArray(options?.roots)) {
+                folderPickerAllowedRoots = options.roots
                     .map(r => ({ ...r, path: normalizePickerPath(r?.path) }))
-                    .filter(r => r.path.startsWith("/") && r.path !== "/")
-                : getConfiguredPickerRoots(currentSettings);
-            folderPickerAllowedRoots = roots;
+                    .filter(r => r.path.startsWith("/") && r.path !== "/");
+            } else {
+                configuredRoots = getConfiguredPickerRoots(currentSettings);
+                folderPickerAllowedRoots = mergePickerRoots(
+                    configuredRoots,
+                    !isOpenLocalFolderEnabled() ? cachedMountedRoots : []
+                );
+                shouldColdFetchMounts = !isOpenLocalFolderEnabled()
+                    && !mountedRootsLoaded
+                    && cachedMountedRoots.length === 0
+                    && configuredRoots.length === 0;
+            }
             folderPickerRootLimit = "";
+            const roots = folderPickerAllowedRoots;
             const matchedStart = findLongestMatchingRoot(normStart, roots);
             if (matchedStart) {
                 path = normStart;
@@ -6507,6 +6713,19 @@ function initEventListeners() {
 
         document.getElementById("modal-folder-picker").classList.add("active");
         loadFolderPickerDir(path, true);
+
+        if (shouldColdFetchMounts) {
+            loadMountedRoots().then((discovered) => {
+                if (openSeq !== folderPickerOpenSeq || !Array.isArray(discovered) || discovered.length === 0) return;
+                folderPickerAllowedRoots = mergePickerRoots(configuredRoots, discovered);
+                renderFolderPickerRoots();
+                const errorEl = document.getElementById("folder-picker-error");
+                const hasError = Boolean(errorEl && !errorEl.classList.contains("hidden"));
+                if ((!normStart || hasError) && folderPickerAllowedRoots.length > 0) {
+                    loadFolderPickerDir(folderPickerAllowedRoots[0].path, false);
+                }
+            });
+        }
     };
 
     async function loadFolderPickerDir(rawPath, allowRootFallback = true) {
@@ -6514,6 +6733,8 @@ function initEventListeners() {
         const path = normalizePickerPath(rawPath) || "/";
         folderPickerCurrentPath = path;
         document.getElementById("folder-picker-current-path").textContent = path;
+        const manualIn = document.getElementById("folder-picker-manual-input");
+        if (manualIn) manualIn.value = path;
 
         const upBtn = document.getElementById("folder-picker-up-btn");
         if (upBtn) {
@@ -6522,6 +6743,7 @@ function initEventListeners() {
             upBtn.style.opacity = canUp ? "1" : "0.5";
         }
         renderFolderPickerRoots();
+        renderFolderPickerBreadcrumbs(path);
 
         const listEl = document.getElementById("folder-picker-list");
         const loadingEl = document.getElementById("folder-picker-loading");
@@ -6555,34 +6777,21 @@ function initEventListeners() {
             const subfolders = data.subfolders || [];
             if (subfolders.length === 0) {
                 const li = document.createElement("li");
-                li.style.padding = "10px 15px";
-                li.style.color = "var(--text-muted)";
-                li.style.fontStyle = "italic";
+                li.className = "mw-folder-picker-empty";
                 li.textContent = "Keine Unterordner vorhanden.";
                 listEl.appendChild(li);
             } else {
                 subfolders.forEach(sub => {
                     const li = document.createElement("li");
-                    li.style.padding = "10px 15px";
-                    li.style.borderBottom = "1px solid rgba(255, 255, 255, 0.05)";
-                    li.style.cursor = "pointer";
-                    li.style.display = "flex";
-                    li.style.alignItems = "center";
-                    li.style.gap = "8px";
+                    li.className = "mw-folder-picker-item";
                     const iconSpan = document.createElement("span");
-                    iconSpan.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder" style="display:inline-block; vertical-align:middle; color: var(--accent);"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg>';
+                    iconSpan.className = "mw-folder-picker-item-icon";
+                    iconSpan.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg>';
                     const nameSpan = document.createElement("span");
                     nameSpan.className = "folder-name";
                     nameSpan.textContent = sub;
                     li.appendChild(iconSpan);
                     li.appendChild(nameSpan);
-
-                    li.addEventListener("mouseenter", () => {
-                        li.style.background = "rgba(255, 255, 255, 0.03)";
-                    });
-                    li.addEventListener("mouseleave", () => {
-                        li.style.background = "transparent";
-                    });
                     li.addEventListener("click", () => {
                         let newPath = path;
                         if (!newPath.endsWith("/")) newPath += "/";
@@ -6611,6 +6820,35 @@ function initEventListeners() {
         };
     }
 
+    const manualGoBtn = document.getElementById("folder-picker-manual-go-btn");
+    const manualInput = document.getElementById("folder-picker-manual-input");
+    const openManualPickerPath = () => {
+        const raw = String(manualInput?.value || "").trim();
+        const errorEl = document.getElementById("folder-picker-error");
+        if (!raw || !raw.startsWith("/")) {
+            if (errorEl) {
+                errorEl.textContent = "Bitte einen gültigen absoluten Pfad (beginnend mit /) eingeben.";
+                errorEl.classList.remove("hidden");
+            }
+            return;
+        }
+        loadFolderPickerDir(raw, false);
+    };
+    if (manualGoBtn) {
+        manualGoBtn.onclick = (e) => {
+            e.preventDefault();
+            openManualPickerPath();
+        };
+    }
+    if (manualInput) {
+        manualInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                openManualPickerPath();
+            }
+        });
+    }
+
     const selectBtn = document.getElementById("folder-picker-select-btn");
     if (selectBtn) {
         selectBtn.onclick = (e) => {
@@ -6621,6 +6859,15 @@ function initEventListeners() {
             window.closeFolderPicker();
         };
     }
+
+    document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        const modalEl = document.getElementById("modal-folder-picker");
+        if (modalEl && modalEl.classList.contains("active")) {
+            e.preventDefault();
+            window.closeFolderPicker();
+        }
+    });
 
     function renderImportPreviewModal(previewData) {
         const listContainer = document.getElementById("import-preview-list");
@@ -8346,10 +8593,12 @@ function applySettingsToForm(settingsObj) {
     if (!settingsObj.sync_categories) settingsObj.sync_categories = [];
     if (!settingsObj.local_download_folders) settingsObj.local_download_folders = [];
     if (!settingsObj.storage_targets) settingsObj.storage_targets = [];
+    renderMountedRootsZone();
     renderImportSources();
     renderLocalFolders();
     renderSyncCategories();
     renderStorageTargets();
+    updateMediaserverPathZone();
     updateDestinationDropdowns();
 }
 
@@ -8366,6 +8615,9 @@ async function loadSettings() {
 
             applySettingsToForm(currentSettings);
             setSettingsDirty(false);
+            if (!isOpenLocalFolderEnabled()) {
+                loadMountedRoots();
+            }
 
             // Stats loading
             loadTrashStats();
@@ -8377,6 +8629,197 @@ async function loadSettings() {
         }
     } catch (e) {
         console.error("Error loading settings:", e);
+    }
+}
+
+function applyLibraryRootToPrimaryNas(selectedPath) {
+    const cleanPath = normalizePickerPath(selectedPath);
+    if (!cleanPath || cleanPath === "/") return;
+    if (!Array.isArray(currentSettings.storage_targets)) currentSettings.storage_targets = [];
+    let nasTarget = currentSettings.storage_targets.find(t => t && t.id === "nas")
+        || currentSettings.storage_targets.find(t => t && classifyStorageTarget(t) === "nas");
+    if (!nasTarget) {
+        nasTarget = { id: "nas", type: "nas", name: "NAS Server", root_path: cleanPath, enabled: true };
+        currentSettings.storage_targets.unshift(nasTarget);
+    } else {
+        nasTarget.root_path = cleanPath;
+        nasTarget.enabled = true;
+    }
+    setSettingsDirty(true);
+    renderStorageTargets();
+    updateMediaserverPathZone();
+    showSettingsFeedback(`Bibliotheks-Ordner auf ${cleanPath} gesetzt (noch nicht gespeichert).`, "info");
+}
+
+function renderMountedRootsZone() {
+    const section = document.getElementById("settings-mounted-roots-section");
+    const listEl = document.getElementById("settings-mounted-roots-list");
+    if (!section || !listEl) return;
+    if (isOpenLocalFolderEnabled()) {
+        section.classList.add("hidden");
+        return;
+    }
+    section.classList.remove("hidden");
+    listEl.innerHTML = "";
+
+    const dockerMounts = cachedMountedRoots.filter(r => r && r.source === "docker_mount");
+    const rootsToShow = dockerMounts.length > 0 ? dockerMounts : cachedMountedRoots;
+    if (rootsToShow.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "mw-mounted-roots-empty";
+        empty.textContent = "Keine zusätzlichen Container-Laufwerke erkannt. Du kannst jeden eingebundenen Pfad auch direkt eintragen.";
+        listEl.appendChild(empty);
+        return;
+    }
+
+    const statusMeta = {
+        writable: { cls: "mw-mounted-root-status--writable", text: "✓ Beschreibbar" },
+        readonly: { cls: "mw-mounted-root-status--readonly", text: "⚠ Nur lesbar" },
+        unreadable: { cls: "mw-mounted-root-status--unreadable", text: "✕ Kein Zugriff" },
+    };
+
+    rootsToShow.forEach((root) => {
+        const card = document.createElement("div");
+        card.className = "mw-mounted-root-card";
+
+        const head = document.createElement("div");
+        head.className = "mw-mounted-root-head";
+        const pathCode = document.createElement("code");
+        pathCode.className = "mw-mounted-root-path";
+        pathCode.textContent = root.path;
+        head.appendChild(pathCode);
+
+        const stateKey = statusMeta[root.access_state] ? root.access_state : (root.writable ? "writable" : "readonly");
+        const chip = document.createElement("span");
+        chip.className = `mw-mounted-root-status ${statusMeta[stateKey].cls}`;
+        chip.textContent = statusMeta[stateKey].text;
+        head.appendChild(chip);
+        card.appendChild(head);
+
+        if (typeof root.free_bytes === "number" && Number.isFinite(root.free_bytes)) {
+            const space = document.createElement("div");
+            space.className = "mw-mounted-root-space";
+            const freeText = typeof formatBytes === "function" ? formatBytes(root.free_bytes) : String(root.free_bytes);
+            space.textContent = `Freier Speicher: ${freeText}`;
+            card.appendChild(space);
+        }
+
+        const subs = Array.isArray(root.sample_subfolders) ? root.sample_subfolders.slice(0, 6) : [];
+        if (subs.length > 0) {
+            const subWrap = document.createElement("div");
+            subWrap.className = "mw-mounted-root-subfolders";
+            subs.forEach((sub) => {
+                const subChip = document.createElement("button");
+                subChip.type = "button";
+                subChip.className = "mw-mounted-root-chip";
+                subChip.textContent = sub;
+                subChip.title = `${root.path}/${sub}`;
+                subChip.addEventListener("click", () => {
+                    if (typeof window.openFolderPicker !== "function") return;
+                    const subPath = root.path.endsWith("/") ? root.path + sub : `${root.path}/${sub}`;
+                    window.openFolderPicker(subPath, "", null, "Ordner durchsuchen", (picked) => {
+                        applyLibraryRootToPrimaryNas(picked);
+                    }, { multiRoot: true });
+                });
+                subWrap.appendChild(subChip);
+            });
+            card.appendChild(subWrap);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "mw-mounted-root-actions";
+
+        const browseBtn = document.createElement("button");
+        browseBtn.type = "button";
+        browseBtn.className = "btn btn-secondary btn-xs mw-mounted-root-browse-btn";
+        browseBtn.textContent = "Durchsuchen…";
+        browseBtn.addEventListener("click", () => {
+            if (typeof window.openFolderPicker !== "function") return;
+            window.openFolderPicker(root.path, "", null, `Ordner in ${root.path} durchsuchen`, (picked) => {
+                applyLibraryRootToPrimaryNas(picked);
+            }, { multiRoot: true });
+        });
+
+        const applyBtn = document.createElement("button");
+        applyBtn.type = "button";
+        applyBtn.className = "btn btn-secondary btn-xs mw-mounted-root-apply-btn";
+        applyBtn.textContent = "Als Bibliothek übernehmen";
+        applyBtn.addEventListener("click", () => applyLibraryRootToPrimaryNas(root.path));
+
+        actions.appendChild(browseBtn);
+        actions.appendChild(applyBtn);
+        card.appendChild(actions);
+        listEl.appendChild(card);
+    });
+}
+
+function updateMediaserverPathZone() {
+    const zoneEl = document.getElementById("settings-zone-mediaserver-paths");
+    const cardEl = document.getElementById("settings-mediaserver-mapping-card");
+    const embyPreviewEl = document.getElementById("settings-emby-paths-live-preview");
+    const mediaServer = document.getElementById("settings-media-server")?.value ?? currentSettings?.media_server ?? "";
+    const embyEnabledEl = document.getElementById("settings-emby-enabled");
+    const embyEnabled = embyEnabledEl ? Boolean(embyEnabledEl.checked) : Boolean(currentSettings?.emby_enabled);
+    const isEmbyActive = mediaServer === "emby" && embyEnabled;
+
+    if (zoneEl && zoneEl.classList) {
+        if (isEmbyActive) zoneEl.classList.remove("hidden");
+        else zoneEl.classList.add("hidden");
+    }
+
+    const rawLocal = String(document.getElementById("settings-emby-local-prefix")?.value ?? currentSettings?.emby_local_path_prefix ?? "").trim();
+    const rawRemote = String(document.getElementById("settings-emby-remote-prefix")?.value ?? currentSettings?.emby_remote_path_prefix ?? "").trim();
+    const primaryNas = getPrimaryNasRoot(currentSettings) || "/media";
+    const firstCat = (currentSettings?.sync_categories || []).find(c => c && (c.nas_sub || c.targets?.nas));
+    const sampleSubRaw = String(firstCat?.targets?.nas || firstCat?.nas_sub || "/Filme").trim();
+    const sampleSub = sampleSubRaw.startsWith("/") ? sampleSubRaw : "/" + sampleSubRaw;
+
+    const normLocal = normalizePickerPath(rawLocal);
+    const normRemote = normalizePickerPath(rawRemote);
+    const hasTranslation = Boolean(normLocal && normRemote && normLocal !== normRemote);
+    const displayLocal = hasTranslation ? normLocal : (normLocal || normRemote || primaryNas);
+    const displayRemote = hasTranslation ? normRemote : displayLocal;
+    const exampleText = hasTranslation
+        ? `Beispiel: ${displayLocal}${sampleSub}/… ↔ ${displayRemote}${sampleSub}/…`
+        : `1:1 identisch — keine Übersetzung nötig (${displayLocal}${sampleSub}/… ↔ ${displayRemote}${sampleSub}/…)`;
+
+    if (cardEl && isEmbyActive) {
+        cardEl.innerHTML = "";
+        const bridge = document.createElement("div");
+        bridge.className = "mw-path-bridge";
+
+        const mkSide = (labelText, codeText) => {
+            const side = document.createElement("div");
+            side.className = "mw-path-bridge-side";
+            const lbl = document.createElement("span");
+            lbl.className = "mw-path-bridge-label";
+            lbl.textContent = labelText;
+            const code = document.createElement("code");
+            code.className = "mw-path-bridge-code";
+            code.textContent = codeText;
+            side.appendChild(lbl);
+            side.appendChild(code);
+            return side;
+        };
+
+        const arrow = document.createElement("span");
+        arrow.className = "mw-path-bridge-arrow";
+        arrow.setAttribute("aria-hidden", "true");
+        arrow.textContent = "↔";
+
+        bridge.appendChild(mkSide("Medienwerkzeug liest/schreibt unter", displayLocal));
+        bridge.appendChild(arrow);
+        bridge.appendChild(mkSide("Emby findet denselben Ordner unter", displayRemote));
+        cardEl.appendChild(bridge);
+
+        const ex = document.createElement("div");
+        ex.className = "mw-mediaserver-mapping-example";
+        ex.textContent = exampleText;
+        cardEl.appendChild(ex);
+    }
+
+    if (embyPreviewEl) {
+        embyPreviewEl.textContent = exampleText;
     }
 }
 
@@ -8460,761 +8903,417 @@ function setupDestinationToggles() {
     });
 }
 
+const manualTargetIdObjects = new WeakSet();
+
 function renderStorageTargets() {
     const container = document.getElementById("settings-storage-targets-container");
     if (!container) return;
     container.innerHTML = "";
-    container.style.display = "grid";
-    container.style.gridTemplateColumns = "repeat(auto-fit, minmax(320px, 1fr))";
-    container.style.gap = "15px";
+    if (!Array.isArray(currentSettings.storage_targets)) currentSettings.storage_targets = [];
+    const openLocalEnabled = isOpenLocalFolderEnabled();
+    const isDockerMode = !openLocalEnabled;
 
-    if (!currentSettings.storage_targets) currentSettings.storage_targets = [];
+    const parseNasInput = (inputVal) => {
+        const val = String(inputVal || "").trim().replace(/\/+$/, "");
+        if (val.toLowerCase().startsWith("smb://")) {
+            const parts = val.substring(6).split("/");
+            const host = parts[0] || "";
+            const share = parts.slice(1).join("/");
+            return { host, share, root_path: share ? `/Volumes/${share}` : "" };
+        }
+        if (val.startsWith("/")) {
+            const parts = val.split("/").filter(Boolean);
+            return { host: "", share: parts[parts.length - 1] || "", root_path: val };
+        }
+        return { host: "", share: "", root_path: val };
+    };
+
+    const slugifyTargetId = (rawName, fallback) => {
+        const base = String(rawName || "").toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+        return base || fallback;
+    };
+
+    const makeField = (labelText, value, placeholder, onInput, helpText = "") => {
+        const wrap = document.createElement("div");
+        wrap.className = "mw-storage-field";
+        const label = document.createElement("label");
+        label.className = "mw-storage-field-label";
+        label.textContent = labelText;
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "form-select mw-storage-input";
+        input.placeholder = placeholder;
+        input.value = value || "";
+        input.addEventListener("input", (e) => { onInput(e.target.value); setSettingsDirty(true); });
+        wrap.appendChild(label);
+        wrap.appendChild(input);
+        if (helpText) {
+            const help = document.createElement("span");
+            help.className = "mw-storage-field-help";
+            help.textContent = helpText;
+            wrap.appendChild(help);
+        }
+        return { wrap, input };
+    };
 
     currentSettings.storage_targets.forEach((target, index) => {
+        const isCloud = classifyStorageTarget(target) === "cloud";
+        const isNas = !isCloud;
+        const isDefaultSlot = target.id === "nas" || target.id === "pcloud";
+
         const card = document.createElement("div");
-        card.className = "clean-group-container";
-        card.style.marginBottom = "15px";
-        card.style.padding = "15px";
-        card.style.background = "rgba(255, 255, 255, 0.02)";
-        card.style.border = "1px solid var(--border-glass)";
-        card.style.borderRadius = "var(--radius-md)";
-        card.style.position = "relative";
+        card.className = "mw-storage-target-card" + (target.enabled === false ? " is-disabled" : "");
+        card.dataset.targetId = target.id || "";
+        card.dataset.targetKind = isCloud ? "cloud" : "nas";
 
-        // Title row with ID/Type and delete button
-        const titleRow = document.createElement("div");
-        titleRow.style.display = "flex";
-        titleRow.style.justifyContent = "space-between";
-        titleRow.style.alignItems = "center";
-        titleRow.style.marginBottom = "12px";
-
-        const titleText = document.createElement("h4");
-        titleText.style.margin = "0";
-        titleText.style.fontSize = "13px";
-        titleText.style.color = "var(--accent)";
-        titleText.style.textTransform = "uppercase";
-        titleText.textContent = `Ziel: ${target.name || target.id}`;
-
-        const deleteBtn = document.createElement("button");
-        deleteBtn.className = "btn btn-danger btn-xs";
-        deleteBtn.textContent = "✕ Ziel entfernen";
-        deleteBtn.onclick = (e) => {
-            e.preventDefault();
-            if (confirm(`Möchtest du das Speicherziel "${target.name || target.id}" wirklich entfernen?`)) {
-                currentSettings.storage_targets.splice(index, 1);
-                renderStorageTargets();
-            }
+        // Card header: title, type badge, status chip, active toggle, optional delete
+        const header = document.createElement("div");
+        header.className = "mw-storage-target-header";
+        const headLeft = document.createElement("div");
+        headLeft.className = "mw-storage-target-head-main";
+        const titleEl = document.createElement("h4");
+        titleEl.className = "mw-storage-target-title";
+        titleEl.textContent = target.name || target.id || "Speicherziel";
+        const typeBadge = document.createElement("span");
+        typeBadge.className = `mw-storage-target-badge ${isCloud ? "mw-storage-target-badge--cloud" : "mw-storage-target-badge--nas"}`;
+        typeBadge.textContent = isCloud ? "Cloud via rclone" : "NAS / Bibliotheks-Ordner";
+        const statusChip = document.createElement("span");
+        const syncStatusChip = () => {
+            const on = target.enabled !== false;
+            statusChip.className = `mw-storage-target-status ${on ? "mw-storage-target-status--active" : "mw-storage-target-status--paused"}`;
+            statusChip.textContent = on ? "✓ Aktiv" : "○ Pausiert";
+            if (on) card.classList.remove("is-disabled");
+            else card.classList.add("is-disabled");
         };
+        syncStatusChip();
+        headLeft.appendChild(titleEl);
+        headLeft.appendChild(typeBadge);
+        headLeft.appendChild(statusChip);
 
-        titleRow.appendChild(titleText);
-        // Only allow deletion for custom targets (keep nas and pcloud)
-        if (target.id !== "nas" && target.id !== "pcloud") {
-            titleRow.appendChild(deleteBtn);
-        }
-        card.appendChild(titleRow);
-
-        // Form layout grid
-        const grid = document.createElement("div");
-        grid.style.display = "grid";
-        grid.style.gridTemplateColumns = "repeat(auto-fit, minmax(200px, 1fr))";
-        grid.style.gap = "12px";
-        grid.style.marginBottom = "10px";
-
-        // Helper to create form controls
-        const createField = (labelText, value, placeholder, onchange, helpText = null) => {
-            const wrap = document.createElement("div");
-            wrap.style.display = "flex";
-            wrap.style.flexDirection = "column";
-            wrap.style.gap = "4px";
-
-            const label = document.createElement("label");
-            label.style.fontSize = "11px";
-            label.style.color = "var(--text-muted)";
-            label.textContent = labelText;
-
-            const input = document.createElement("input");
-            input.type = "text";
-            input.className = "form-select";
-            input.style.padding = "8px 12px";
-            input.style.fontSize = "12px";
-            input.style.border = "1px solid var(--border-glass)";
-            input.style.background = "var(--bg-surface)";
-            input.style.color = "var(--text-main)";
-            input.placeholder = placeholder;
-            input.value = value || "";
-            input.addEventListener("input", (e) => onchange(e.target.value));
-
-            wrap.appendChild(label);
-            wrap.appendChild(input);
-
-            if (helpText) {
-                const help = document.createElement("span");
-                help.style.fontSize = "10px";
-                help.style.color = "var(--text-muted)";
-                help.style.opacity = "0.7";
-                help.style.lineHeight = "1.3";
-                help.style.marginTop = "2px";
-                help.textContent = helpText;
-                wrap.appendChild(help);
-            }
-
-            return { wrap, input };
-        };
-
-        // Name field
-        const nameField = createField("Name des Speicherziels:", target.name, "z.B. NAS Filme", (val) => {
-            target.name = val;
-            titleText.textContent = `Ziel: ${val || target.id}`;
-        });
-
-        // ID field (locked for default ones, editable for custom ones)
-        const idField = createField("Eindeutige ID (Schlüssel):", target.id, "z.B. nas_dokus", (val) => {
-            target.id = val.toLowerCase().replace(/[^a-z0-9_]/g, "");
-            idField.input.value = target.id;
-        });
-        if (target.id === "nas" || target.id === "pcloud") {
-            idField.input.disabled = true;
-            idField.input.style.opacity = "0.5";
-            idField.input.title = "Standard-IDs können nicht umbenannt werden.";
-        }
-
-        // Type select
-        const typeWrap = document.createElement("div");
-        typeWrap.style.display = "flex";
-        typeWrap.style.flexDirection = "column";
-        typeWrap.style.gap = "4px";
-        const typeLabel = document.createElement("label");
-        typeLabel.style.fontSize = "11px";
-        typeLabel.style.color = "var(--text-muted)";
-        typeLabel.textContent = "Typ des Speichers:";
-        const openLocalEnabled = isOpenLocalFolderEnabled();
-        const isCloudTarget = target.type === "pcloud" || target.type === "cloud" || target.id === "pcloud";
-        let guidedInputRef = null;
-
-        if (target.id === "nas" || target.id === "pcloud") {
-            const typeText = document.createElement("div");
-            typeText.style.padding = "10px 14px";
-            typeText.style.fontSize = "12px";
-            typeText.style.border = "1px solid var(--border-glass)";
-            typeText.style.background = "rgba(255,255,255,0.03)";
-            typeText.style.color = "var(--text-muted)";
-            typeText.style.borderRadius = "var(--radius-sm)";
-            typeText.style.fontWeight = "500";
-            if (target.type === "nas") {
-                typeText.textContent = "NAS (Netzwerkordner)";
-            } else {
-                typeText.textContent = "Cloud via rclone (Direkt-Upload oder lokaler Sync-Ordner)";
-            }
-            typeWrap.appendChild(typeLabel);
-            typeWrap.appendChild(typeText);
-        } else {
-            const typeSelect = document.createElement("select");
-            typeSelect.className = "form-select";
-            typeSelect.style.padding = "8px 12px";
-            typeSelect.style.fontSize = "12px";
-            typeSelect.style.border = "1px solid var(--border-glass)";
-            typeSelect.style.background = "var(--bg-surface)";
-            typeSelect.style.color = "var(--text-main)";
-            typeSelect.innerHTML = `
-                <option value="nas" ${target.type === "nas" ? "selected" : ""}>NAS (Netzwerkordner)</option>
-                <option value="pcloud" ${target.type === "pcloud" ? "selected" : ""}>Cloud via rclone (z. B. pCloud, GDrive)</option>
-                <option value="cloud" ${target.type === "cloud" && target.id !== "pcloud" ? "selected" : ""}>Cloud via rclone (Direkt-Upload oder lokaler Sync-Ordner)</option>
-            `;
-            typeSelect.addEventListener("change", (e) => {
-                target.type = e.target.value;
-                renderStorageTargets(); // Re-render to show/hide SMB settings
-            });
-            typeWrap.appendChild(typeLabel);
-            typeWrap.appendChild(typeSelect);
-        }
-
-        // Enabled checkbox
-        const enabledWrap = document.createElement("div");
-        enabledWrap.style.display = "flex";
-        enabledWrap.style.alignItems = "center";
-        enabledWrap.style.gap = "8px";
-        enabledWrap.style.marginTop = "15px";
-
-        const enabledCheckbox = document.createElement("input");
-        enabledCheckbox.type = "checkbox";
-        enabledCheckbox.id = `target-enabled-${index}`;
-        enabledCheckbox.checked = target.enabled !== false;
-        enabledCheckbox.style.width = "16px";
-        enabledCheckbox.style.height = "16px";
-        enabledCheckbox.style.accentColor = "var(--accent)";
-        enabledCheckbox.addEventListener("change", (e) => {
+        const headRight = document.createElement("div");
+        headRight.className = "mw-storage-target-head-actions";
+        const toggleLabel = document.createElement("label");
+        toggleLabel.className = "mw-storage-target-toggle";
+        const enabledCb = document.createElement("input");
+        enabledCb.type = "checkbox";
+        enabledCb.id = `target-enabled-${index}`;
+        enabledCb.checked = target.enabled !== false;
+        enabledCb.addEventListener("change", (e) => {
             target.enabled = e.target.checked;
+            syncStatusChip();
+            setSettingsDirty(true);
             renderSyncCategories();
         });
+        const toggleText = document.createElement("span");
+        toggleText.textContent = "Aktiv";
+        toggleLabel.appendChild(enabledCb);
+        toggleLabel.appendChild(toggleText);
+        headRight.appendChild(toggleLabel);
 
-        const enabledLabel = document.createElement("label");
-        enabledLabel.htmlFor = `target-enabled-${index}`;
-        enabledLabel.style.fontSize = "12px";
-        enabledLabel.style.cursor = "pointer";
-        enabledLabel.textContent = "Aktiviert (für Synchronisierung nutzen)";
-
-        enabledWrap.appendChild(enabledCheckbox);
-        enabledWrap.appendChild(enabledLabel);
-
-        // Local path field with Browse button
-        const pathLabel = document.createElement("label");
-        pathLabel.style.fontSize = "11px";
-        pathLabel.style.color = "var(--text-muted)";
-        pathLabel.style.display = "block";
-        pathLabel.style.marginBottom = "4px";
-        if (target.type === "nas") {
-            pathLabel.textContent = openLocalEnabled ? "Lokaler Ordner (z. B. auf dem Mac):" : "Ordner in der App (NAS-Pfad):";
-        } else {
-            pathLabel.textContent = openLocalEnabled
-                ? "Lokaler Sync-Ordner (optional, z. B. auf dem Mac):"
-                : "Lokaler Sync-Ordner (optional — bei Direkt-Upload via rclone leer lassen):";
-        }
-
-        const pathRow = document.createElement("div");
-        pathRow.style.display = "flex";
-        pathRow.style.gap = "8px";
-        pathRow.style.marginBottom = "12px";
-
-        const pathInput = document.createElement("input");
-        pathInput.type = "text";
-        pathInput.className = "form-select";
-        pathInput.style.flex = "1";
-        pathInput.style.padding = "8px 12px";
-        pathInput.style.fontSize = "12px";
-        pathInput.style.border = "1px solid var(--border-glass)";
-        pathInput.style.background = "var(--bg-surface)";
-        pathInput.style.color = "var(--text-main)";
-        if (target.type === "nas") {
-            pathInput.placeholder = openLocalEnabled ? "z. B. /Volumes/Kino" : "z. B. /media";
-        } else {
-            pathInput.placeholder = openLocalEnabled ? "optional, z. B. /Volumes/pCloud" : "optional, falls lokal eingebunden";
-        }
-        pathInput.value = target.root_path || "";
-
-        const parseNasInputJs = (inputVal) => {
-            let val = inputVal.trim();
-            while (val.length > 1 && val.endsWith("/")) {
-                val = val.substring(0, val.length - 1);
-            }
-            if (val.toLowerCase().startsWith("smb://")) {
-                val = val.substring(6);
-                const parts = val.split("/");
-                if (parts.length > 0) {
-                    const host = parts[0];
-                    const share = parts.slice(1).join("/");
-                    return { host, share, root_path: share ? `/Volumes/${share}` : "" };
-                }
-            } else if (val.startsWith("/")) {
-                const parts = val.split("/").filter(p => p);
-                const share = parts.length > 0 ? parts[parts.length - 1] : "";
-                return { host: "", share, root_path: val };
-            }
-            return { host: "", share: "", root_path: val };
-        };
-
-        pathInput.addEventListener("input", (e) => {
-            const val = e.target.value;
-            target.root_path = val;
-            if (guidedInputRef && guidedInputRef.value !== val) {
-                guidedInputRef.value = val;
-            }
-            const parsed = parseNasInputJs(val);
-            if (parsed.share && !target.nas_share) {
-                target.nas_share = parsed.share;
-                if (shareField) shareField.input.value = parsed.share;
-            }
-        });
-
-        const browseBtn = document.createElement("button");
-        browseBtn.type = "button";
-        browseBtn.className = "btn btn-secondary btn-sm";
-        browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-        if (!openLocalEnabled) {
-            if (target.type === "nas" && !isCloudTarget) {
-                browseBtn.title = "NAS-Ordner in der App auswählen";
-                browseBtn.onclick = (e) => {
-                    e.preventDefault();
-                    if (typeof window.openFolderPicker !== "function") return;
-                    const startPath = pathInput.value.trim() || target.root_path || getPrimaryNasRoot() || "/media";
-                    window.openFolderPicker(startPath, "", target, "NAS-Ordner in der App auswählen", (selectedPath) => {
-                        pathInput.value = selectedPath;
-                        target.root_path = selectedPath;
-                        if (guidedInputRef) guidedInputRef.value = selectedPath;
-                        pathInput.dispatchEvent(new Event("input"));
-                    }, { multiRoot: true });
-                };
-            } else {
-                browseBtn.disabled = true;
-                browseBtn.setAttribute("disabled", "true");
-                browseBtn.title = "Bei Cloud-Zielen via rclone wird kein lokaler Container-Ordner benötigt.";
-            }
-        } else {
-            browseBtn.title = "Ordner auswählen";
-            browseBtn.onclick = async (e) => {
+        if (!isDefaultSlot) {
+            const deleteBtn = document.createElement("button");
+            deleteBtn.type = "button";
+            deleteBtn.className = "btn btn-danger btn-xs";
+            deleteBtn.textContent = "✕ Entfernen";
+            deleteBtn.onclick = async (e) => {
                 e.preventDefault();
-                try {
-                    const response = await fetch("/api/browse-folder");
-                    const data = await response.json();
-                    if (data.path) {
-                        pathInput.value = data.path;
-                        target.root_path = data.path;
-                        if (guidedInputRef) guidedInputRef.value = data.path;
-                        pathInput.dispatchEvent(new Event('input'));
-                    }
-                } catch (err) {
-                    console.error("Browse error:", err);
+                const okDel = await openSettingsConfirmDialog({
+                    title: "Speicherziel entfernen",
+                    message: `Möchtest du das Speicherziel „${target.name || target.id}“ wirklich entfernen?`,
+                    confirmLabel: "Entfernen",
+                    cancelLabel: "Abbrechen"
+                });
+                if (okDel) {
+                    currentSettings.storage_targets.splice(index, 1);
+                    setSettingsDirty(true);
+                    renderStorageTargets();
+                    renderSyncCategories();
                 }
             };
+            headRight.appendChild(deleteBtn);
         }
+        header.appendChild(headLeft);
+        header.appendChild(headRight);
+        card.appendChild(header);
 
-        pathRow.appendChild(pathInput);
-        pathRow.appendChild(browseBtn);
+        // Primary body
+        const body = document.createElement("div");
+        body.className = "mw-storage-target-body";
 
-        // rclone remote field
-        const rcloneField = createField("Cloud-Zugang (rclone, optional):", target.rclone_remote, "z. B. pcloud: oder gdrive:", (val) => {
-            target.rclone_remote = val;
+        let idFieldRef = null;
+        const nameField = makeField("Name des Speicherziels:", target.name, isCloud ? "z. B. pCloud Backup" : "z. B. NAS Filme", (val) => {
+            target.name = val;
+            titleEl.textContent = val || target.id || "Speicherziel";
+            if (!isDefaultSlot && !manualTargetIdObjects.has(target)) {
+                const candidate = slugifyTargetId(val, target.id || `ziel_${index + 1}`);
+                const used = new Set(currentSettings.storage_targets.filter((_, i) => i !== index).map(t => t.id));
+                target.id = used.has(candidate) ? `${candidate}_${index + 1}` : candidate;
+                if (idFieldRef) idFieldRef.input.value = target.id;
+            }
         });
-        rcloneField.wrap.style.marginBottom = "12px";
+        body.appendChild(nameField.wrap);
 
-        // If type is NAS, show SMB settings
-        if (target.type === "nas") {
-            const smbTitle = document.createElement("div");
-            smbTitle.style.fontSize = "11px";
-            smbTitle.style.fontWeight = "bold";
-            smbTitle.style.color = "var(--accent)";
-            smbTitle.style.marginTop = "15px";
-            smbTitle.style.marginBottom = "8px";
-            smbTitle.style.borderBottom = "1px solid rgba(255,255,255,0.05)";
-            smbTitle.style.paddingBottom = "4px";
-            smbTitle.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-globe" style="display:inline-block; vertical-align:middle; margin-right: 4px; height: 12px; width: 12px; color: var(--accent);"><circle cx="12" cy="12" r="10"/><line x1="2" x2="22" y1="12" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>SMB-Netzwerk-Mounting Details';
+        // Single-field path section (NAS: inside .nas-guided-setup; Cloud: rclone primary + optional sync folder)
+        const rcloneField = makeField(
+            isCloud ? "Cloud-Zugang (rclone):" : "Cloud-Fallback (rclone, optional):",
+            target.rclone_remote,
+            "z. B. pcloud: oder gdrive:",
+            (val) => { target.rclone_remote = val; }
+        );
 
-            const smbGrid = document.createElement("div");
-            smbGrid.style.display = "grid";
-            smbGrid.style.gridTemplateColumns = "repeat(auto-fit, minmax(150px, 1fr))";
-            smbGrid.style.gap = "10px";
+        let ipField = null, backupIpField = null, shareField = null;
+        const buildPathSection = () => {
+            const sec = document.createElement("div");
+            sec.className = isNas ? "nas-guided-setup mw-storage-path-section" : "mw-storage-path-section";
+            const lbl = document.createElement("label");
+            lbl.className = "mw-storage-field-label";
+            lbl.textContent = isNas
+                ? (openLocalEnabled ? "Lokaler Ordner (z. B. auf dem Mac):" : "Ordner in der App (NAS-Pfad):")
+                : (openLocalEnabled ? "Lokaler Sync-Ordner (optional, z. B. auf dem Mac):" : "Lokaler Sync-Ordner (optional — bei Direkt-Upload via rclone leer lassen):");
 
-            const cleanServerAddress = (inputVal) => {
-                let val = inputVal.trim();
-                if (val.toLowerCase().startsWith("smb://")) {
-                    val = val.substring(6);
-                    const parts = val.split("/");
-                    if (parts.length > 0) {
-                        const host = parts[0];
-                        const share = parts.slice(1).join("/");
-                        return { host, share: share || null };
-                    }
-                }
-                return { host: val, share: null };
-            };
-
-            let ipField, backupIpField, shareField;
-
-            ipField = createField("Lokale Serveradresse:", target.nas_ip, "z.B. 192.168.2.208", (val) => {
-                const cleaned = cleanServerAddress(val);
-                target.nas_ip = cleaned.host;
-                if (cleaned.host !== val) {
-                    ipField.input.value = cleaned.host;
-                }
-                if (cleaned.share) {
-                    target.nas_share = cleaned.share;
-                    if (shareField) shareField.input.value = cleaned.share;
-                }
-            }, "Nur IP oder Hostname eintragen, ohne smb:// und ohne Freigabename. Beispiel: 192.168.2.208");
-
-            backupIpField = createField("Alternative Serveradresse (Tailscale/VPN):", target.nas_ip_backup, "z.B. 100.74.187.125", (val) => {
-                const cleaned = cleanServerAddress(val);
-                target.nas_ip_backup = cleaned.host;
-                if (cleaned.host !== val) {
-                    backupIpField.input.value = cleaned.host;
-                }
-                if (cleaned.share) {
-                    target.nas_share = cleaned.share;
-                    if (shareField) shareField.input.value = cleaned.share;
-                }
-            }, "Optional. Nur IP oder Hostname eintragen, ohne smb:// und ohne Freigabename. Beispiel: 100.74.187.125");
-
-            shareField = createField("Freigabename:", target.nas_share, "z.B. media", (val) => {
-                target.nas_share = val;
-            }, "Name der SMB-Freigabe. Bei smb://192.168.2.208/kino ist kino der Freigabename.");
-
-            smbGrid.appendChild(ipField.wrap);
-            smbGrid.appendChild(backupIpField.wrap);
-            smbGrid.appendChild(shareField.wrap);
-
-            const smbExample = document.createElement("div");
-            smbExample.style.fontSize = "10px";
-            smbExample.style.color = "var(--text-muted)";
-            smbExample.style.marginTop = "8px";
-            smbExample.style.fontStyle = "italic";
-            smbExample.textContent = "Aus diesen Angaben erzeugt die App z. B. smb://192.168.2.208/media";
-
-            if (target.id === "nas") {
-                // Geführte NAS-Einrichtung!
-                const guidedSection = document.createElement("div");
-                guidedSection.className = "nas-guided-setup";
-                guidedSection.style.marginTop = "10px";
-                guidedSection.style.padding = "12px";
-                guidedSection.style.background = "rgba(255,255,255,0.01)";
-                guidedSection.style.border = "1px dashed rgba(255,255,255,0.1)";
-                guidedSection.style.borderRadius = "var(--radius-sm)";
-                guidedSection.style.marginBottom = "12px";
-
-                const guidedLabel = document.createElement("label");
-                guidedLabel.style.fontSize = "11px";
-                guidedLabel.style.fontWeight = "bold";
-                guidedLabel.style.color = "var(--text-main)";
-                guidedLabel.style.marginBottom = "4px";
-                guidedLabel.style.display = "block";
-
-                const isDockerMode = !openLocalEnabled;
-                if (isDockerMode) {
-                    guidedLabel.textContent = "Ordner in der App (NAS-Pfad, z. B. /media):";
+            const row = document.createElement("div");
+            row.className = "mw-storage-path-row";
+            const pathInput = document.createElement("input");
+            pathInput.type = "text";
+            pathInput.className = "form-select mw-storage-input";
+            pathInput.placeholder = isNas
+                ? (isDockerMode ? "z. B. /media" : "z. B. /Volumes/media oder smb://192.168.2.208/media")
+                : (isDockerMode ? "optional, falls lokal eingebunden" : "optional, z. B. /Volumes/pCloud");
+            pathInput.value = (isNas && openLocalEnabled && !target.root_path && target.nas_ip && target.nas_share)
+                ? `smb://${target.nas_ip}/${target.nas_share}`
+                : (target.root_path || "");
+            pathInput.addEventListener("input", (e) => {
+                const raw = e.target.value.trim();
+                if (!raw) {
+                    target.root_path = "";
+                } else if (isNas) {
+                    const parsed = parseNasInput(raw);
+                    if (parsed.host) { target.nas_ip = parsed.host; if (ipField) ipField.input.value = parsed.host; }
+                    if (parsed.share && !target.nas_share) { target.nas_share = parsed.share; if (shareField) shareField.input.value = parsed.share; }
+                    target.root_path = parsed.root_path || raw;
                 } else {
-                    guidedLabel.textContent = "Netzwerkadresse (smb://...) oder lokaler Mac-Pfad (/Volumes/...):";
+                    target.root_path = raw;
                 }
+                setSettingsDirty(true);
+                updateMediaserverPathZone();
+            });
 
-                const guidedRow = document.createElement("div");
-                guidedRow.style.display = "flex";
-                guidedRow.style.gap = "8px";
-
-                const guidedInput = document.createElement("input");
-                guidedInput.type = "text";
-                guidedInput.className = "form-select";
-                guidedInput.style.flex = "1";
-                guidedInput.style.padding = "8px 12px";
-                guidedInput.style.fontSize = "12px";
-                guidedInput.style.border = "1px solid var(--border-glass)";
-                guidedInput.style.background = "var(--bg-surface)";
-                guidedInput.style.color = "var(--text-main)";
-                if (isDockerMode) {
-                    guidedInput.placeholder = "z. B. /media  oder  /downloads";
-                } else {
-                    guidedInput.placeholder = "z. B. smb://192.168.2.208/media  oder  /Volumes/media";
-                }
-
-                if (isDockerMode) {
-                    guidedInput.value = target.root_path || "";
-                } else if (target.nas_ip && target.nas_share) {
-                    guidedInput.value = `smb://${target.nas_ip}/${target.nas_share}`;
-                } else if (target.root_path) {
-                    guidedInput.value = target.root_path;
-                }
-                guidedInputRef = guidedInput;
-                guidedRow.appendChild(guidedInput);
-
-                const guidedBrowseBtn = document.createElement("button");
-                guidedBrowseBtn.type = "button";
-                guidedBrowseBtn.className = "btn btn-secondary btn-sm";
-                guidedBrowseBtn.style.whiteSpace = "nowrap";
-                guidedBrowseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="margin-right: 4px; height: 12px; width: 12px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Ordner wählen';
-                if (openLocalEnabled) {
-                    guidedBrowseBtn.onclick = async (e) => {
-                        e.preventDefault();
-                        try {
-                            const response = await fetch("/api/browse-folder");
-                            const data = await response.json();
-                            if (data.path) {
-                                guidedInput.value = data.path;
-                                guidedInput.dispatchEvent(new Event('input'));
-                            }
-                        } catch (err) {
-                            console.error("Browse error:", err);
-                        }
-                    };
-                } else {
-                    guidedBrowseBtn.title = "NAS-Ordner in der App auswählen";
-                    guidedBrowseBtn.onclick = (e) => {
+            const browseBtn = document.createElement("button");
+            browseBtn.type = "button";
+            browseBtn.className = "btn btn-secondary btn-sm mw-storage-browse-btn";
+            browseBtn.textContent = "Ordner wählen";
+            if (!openLocalEnabled) {
+                if (isNas) {
+                    browseBtn.title = "NAS-Ordner in der App auswählen";
+                    browseBtn.onclick = (e) => {
                         e.preventDefault();
                         if (typeof window.openFolderPicker !== "function") return;
-                        const startPath = guidedInput.value.trim() || target.root_path || getPrimaryNasRoot() || "/media";
+                        const startPath = pathInput.value.trim() || target.root_path || getPrimaryNasRoot() || "/media";
                         window.openFolderPicker(startPath, "", target, "NAS-Ordner in der App auswählen", (selectedPath) => {
-                            guidedInput.value = selectedPath;
-                            guidedInput.dispatchEvent(new Event("input"));
+                            pathInput.value = selectedPath;
+                            target.root_path = selectedPath;
+                            pathInput.dispatchEvent(new Event("input", { bubbles: true }));
                         }, { multiRoot: true });
                     };
-                }
-                guidedRow.appendChild(guidedBrowseBtn);
-
-                const guidedHelp = document.createElement("span");
-                guidedHelp.style.fontSize = "10px";
-                guidedHelp.style.color = "var(--text-muted)";
-                guidedHelp.style.opacity = "0.8";
-                guidedHelp.style.marginTop = "4px";
-                guidedHelp.style.display = "block";
-                if (openLocalEnabled) {
-                    guidedHelp.textContent = "Trage die SMB-Adresse deines NAS oder den Mac-Pfad ein, oder klicke auf 'Ordner wählen'. Die App leitet alle technischen Einstellungen automatisch für dich ab.";
                 } else {
-                    guidedHelp.textContent = "Wähle einen freigegebenen Ordner über ‚Ordner wählen‘ oder tippe einen neu eingebundenen Container-Pfad (z. B. /media) einmalig ein und speichere.";
+                    browseBtn.disabled = true;
+                    browseBtn.setAttribute("disabled", "true");
+                    browseBtn.title = "Bei Cloud-Zielen via rclone wird kein lokaler Container-Ordner benötigt.";
                 }
+            } else {
+                browseBtn.title = "Ordner auswählen";
+                browseBtn.onclick = async (e) => {
+                    e.preventDefault();
+                    try {
+                        const data = await (await fetch("/api/browse-folder")).json();
+                        if (data.path) {
+                            pathInput.value = data.path;
+                            target.root_path = data.path;
+                            pathInput.dispatchEvent(new Event("input", { bubbles: true }));
+                        }
+                    } catch (err) { console.error("Browse error:", err); }
+                };
+            }
+            row.appendChild(pathInput);
+            row.appendChild(browseBtn);
+            sec.appendChild(lbl);
+            sec.appendChild(row);
+            return sec;
+        };
 
-                guidedSection.appendChild(guidedLabel);
-                guidedSection.appendChild(guidedRow);
-                guidedSection.appendChild(guidedHelp);
-                card.appendChild(guidedSection);
+        if (isNas) {
+            body.appendChild(buildPathSection());
+            const testRow = document.createElement("div");
+            testRow.className = "mw-storage-actions-row";
+            const btnCheckNas = document.createElement("button");
+            btnCheckNas.type = "button";
+            btnCheckNas.className = "btn btn-secondary btn-sm mw-storage-test-btn";
+            btnCheckNas.textContent = "NAS-Verbindung prüfen";
+            const testResultBox = document.createElement("div");
+            testResultBox.className = "nas-test-result-box mw-nas-test-result hidden";
 
-                // Button-Bereich
-                const testBtnSection = document.createElement("div");
-                testBtnSection.style.display = "flex";
-                testBtnSection.style.gap = "10px";
-                testBtnSection.style.marginTop = "10px";
-                testBtnSection.style.marginBottom = "12px";
-
-                const btnCheckNas = document.createElement("button");
-                btnCheckNas.type = "button";
-                btnCheckNas.className = "btn btn-secondary btn-sm";
-                btnCheckNas.style.display = "inline-flex";
-                btnCheckNas.style.alignItems = "center";
-                btnCheckNas.style.gap = "6px";
-                btnCheckNas.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-activity"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>NAS-Verbindung prüfen`;
-
-                const testResultContainer = document.createElement("div");
-                testResultContainer.className = "nas-test-result-box hidden";
-                testResultContainer.style.marginTop = "10px";
-                testResultContainer.style.padding = "10px 14px";
-                testResultContainer.style.borderRadius = "var(--radius-sm)";
-                testResultContainer.style.fontSize = "12px";
-                testResultContainer.style.lineHeight = "1.5";
-                testResultContainer.style.background = "rgba(255,255,255,0.02)";
-                testResultContainer.style.border = "1px solid var(--border-glass)";
-
-                testBtnSection.appendChild(btnCheckNas);
-                card.appendChild(testBtnSection);
-                card.appendChild(testResultContainer);
-
-                // Erweitert-Bereich für NAS
-                const detailsEl = document.createElement("details");
-                detailsEl.style.marginTop = "15px";
-                detailsEl.style.border = "1px solid rgba(255,255,255,0.05)";
-                detailsEl.style.borderRadius = "var(--radius-sm)";
-                detailsEl.style.padding = "8px 12px";
-                detailsEl.style.background = "rgba(0,0,0,0.1)";
-
-                const summaryEl = document.createElement("summary");
-                summaryEl.style.fontSize = "11px";
-                summaryEl.style.fontWeight = "bold";
-                summaryEl.style.color = "var(--text-muted)";
-                summaryEl.style.cursor = "pointer";
-                summaryEl.style.outline = "none";
-                summaryEl.textContent = "Erweiterte technische Einstellungen";
-                detailsEl.appendChild(summaryEl);
-
-                const detailGrid = document.createElement("div");
-                detailGrid.style.marginTop = "10px";
-                detailGrid.style.display = "grid";
-                detailGrid.style.gridTemplateColumns = "repeat(auto-fit, minmax(200px, 1fr))";
-                detailGrid.style.gap = "12px";
-
-                // Enabled checkbox
-                const nasEnabledWrap = document.createElement("div");
-                nasEnabledWrap.style.display = "flex";
-                nasEnabledWrap.style.alignItems = "center";
-                nasEnabledWrap.style.gap = "8px";
-                nasEnabledWrap.appendChild(enabledCheckbox);
-                nasEnabledWrap.appendChild(enabledLabel);
-
-                detailGrid.appendChild(nameField.wrap);
-                detailGrid.appendChild(idField.wrap);
-                detailGrid.appendChild(typeWrap);
-                detailGrid.appendChild(nasEnabledWrap);
-
-                const pathWrapDiv = document.createElement("div");
-                pathWrapDiv.appendChild(pathLabel);
-                pathWrapDiv.appendChild(pathRow);
-                detailGrid.appendChild(pathWrapDiv);
-
-                detailGrid.appendChild(rcloneField.wrap);
-
-                const smbWrapDiv = document.createElement("div");
-                smbWrapDiv.appendChild(smbTitle);
-                smbWrapDiv.appendChild(smbGrid);
-                smbWrapDiv.appendChild(smbExample);
-                detailGrid.appendChild(smbWrapDiv);
-
-                detailsEl.appendChild(detailGrid);
-                card.appendChild(detailsEl);
-
-                // Handler für die guided Eingabe
-                guidedInput.addEventListener("input", (e) => {
-                    const val = e.target.value.trim();
-                    if (!val) {
-                        target.root_path = "";
-                        pathInput.value = "";
+            btnCheckNas.addEventListener("click", async () => {
+                btnCheckNas.disabled = true;
+                btnCheckNas.textContent = "Prüfe…";
+                testResultBox.classList.remove("hidden");
+                testResultBox.textContent = "Verbindungstest läuft…";
+                try {
+                    const res = await fetch("/api/nas/test", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            nas_ip: target.nas_ip || "",
+                            nas_ip_backup: target.nas_ip_backup || "",
+                            nas_share: target.nas_share || "",
+                            root_path: target.root_path || ""
+                        })
+                    });
+                    const result = await res.json();
+                    testResultBox.innerHTML = "";
+                    if (result.error) {
+                        const errDiv = document.createElement("div");
+                        errDiv.className = "mw-nas-test-summary-err";
+                        errDiv.textContent = `Fehler beim Test: ${result.error}`;
+                        testResultBox.appendChild(errDiv);
                         return;
                     }
-                    const parsed = parseNasInputJs(val);
-
-                    if (parsed.host) {
-                        target.nas_ip = parsed.host;
-                        if (ipField) ipField.input.value = parsed.host;
+                    const checks = [
+                        [result.server_reachable, result.reachable_ip === "Container-Pfad erreichbar" ? "Container-Pfad erreichbar" : `Server erreichbar (${result.reachable_ip || target.nas_ip || "lokal"})`],
+                        [result.share_specified, result.share_required === false && !target.nas_share ? "Freigabe (nicht erforderlich)" : `Freigabe (${target.nas_share || "fehlt"})`],
+                        [result.local_path_exists, `${isDockerMode ? "Container-Pfad" : "Lokaler Pfad"} vorhanden (${target.root_path || "fehlt"})`],
+                        [result.local_path_readable, `${isDockerMode ? "Container-Pfad" : "Lokaler Pfad"} lesbar`],
+                        [result.categories_found, "Kategoriepfade gefunden"],
+                        [result.media_folders_found, "Bibliotheksordner (Serien/Filme) gefunden"],
+                    ];
+                    checks.forEach(([ok, text]) => {
+                        const line = document.createElement("div");
+                        line.className = `mw-nas-test-line ${ok ? "mw-nas-test-ok" : "mw-nas-test-err"}`;
+                        line.textContent = `${ok ? "✓" : "✕"} ${text}`;
+                        testResultBox.appendChild(line);
+                    });
+                    if (Array.isArray(result.missing_categories) && result.missing_categories.length > 0) {
+                        const warn = document.createElement("div");
+                        warn.className = "mw-nas-test-warn";
+                        warn.textContent = `Fehlende Kategorie-Ordner: ${result.missing_categories.join(", ")}`;
+                        testResultBox.appendChild(warn);
                     }
-
-                    if (parsed.share) {
-                        target.nas_share = parsed.share;
-                        if (shareField) shareField.input.value = parsed.share;
-                    }
-                    if (parsed.root_path) {
-                        target.root_path = parsed.root_path;
-                        pathInput.value = parsed.root_path;
-                    }
-                });
-
-                btnCheckNas.addEventListener("click", async () => {
-                    btnCheckNas.disabled = true;
-                    btnCheckNas.innerHTML = "Prüfe...";
-                    testResultContainer.classList.remove("hidden");
-                    testResultContainer.innerHTML = `<div id="nas-test-status-msg" style="color:var(--text-muted);">Verbindungstest läuft...</div>`;
-
-                    const longWaitTimer = setTimeout(() => {
-                        const statusMsgEl = document.getElementById("nas-test-status-msg");
-                        if (statusMsgEl) {
-                            statusMsgEl.innerHTML = `Verbindungstest läuft...<br><span style="color:#f59e0b; font-size:11px;">Die Prüfung dauert länger, weil das Netzlaufwerk durchsucht wird. Bitte warten...</span>`;
-                        }
-                    }, 8000);
-
-                    try {
-                        const res = await fetch('/api/nas/test', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                nas_ip: target.nas_ip || "",
-                                nas_ip_backup: target.nas_ip_backup || "",
-                                nas_share: target.nas_share || "",
-                                root_path: target.root_path || ""
-                            })
-                        });
-
-                        const result = await res.json();
-                        clearTimeout(longWaitTimer);
-                        btnCheckNas.disabled = false;
-                        btnCheckNas.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-activity"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>NAS-Verbindung prüfen`;
-
-                        if (result.error) {
-                            testResultContainer.innerHTML = `<div style="color:var(--danger); font-weight:bold;">Fehler beim Test: ${result.error}</div>`;
-                            return;
-                        }
-
-                        let html = `<div style="font-weight:bold; margin-bottom:6px; color:var(--accent);">Prüfungsergebnisse:</div>`;
-                        const renderCheckLine = (isOk, text) => {
-                            const icon = isOk
-                                ? `<span style="color:var(--success); margin-right:6px; font-weight:bold;">✔</span>`
-                                : `<span style="color:var(--danger); margin-right:6px; font-weight:bold;">✘</span>`;
-                            return `<div style="display:flex; align-items:center; margin-bottom:4px;">${icon}<span>${text}</span></div>`;
-                        };
-
-                        // Server erreichbar
-                        let serverStatusText = `Server erreichbar (${result.reachable_ip || target.nas_ip || 'keine IP angegeben'})`;
-                        if (result.reachable_ip === "Lokal gemountet (keine IP erforderlich)") {
-                            serverStatusText = "Server erreichbar (Lokal gemountet, keine IP erforderlich)";
-                        } else if (result.reachable_ip === "Container-Pfad erreichbar") {
-                            serverStatusText = "Container-Pfad erreichbar";
-                        }
-                        html += renderCheckLine(result.server_reachable, serverStatusText);
-
-                        let shareText = `Freigabe angegeben (${target.nas_share || 'fehlt'})`;
-                        if (result.share_required === false && !target.nas_share) {
-                            shareText = "Freigabe angegeben (Nicht erforderlich)";
-                        }
-                        html += renderCheckLine(result.share_specified, shareText);
-                        let pathLabel = isDocker ? "Container-Pfad vorhanden" : "Lokaler Pfad vorhanden";
-                        html += renderCheckLine(result.local_path_exists, `${pathLabel} (${target.root_path || 'fehlt'})`);
-                        let readableLabel = isDocker ? "Container-Pfad lesbar" : "Lokaler Pfad lesbar";
-                        html += renderCheckLine(result.local_path_readable, readableLabel);
-                        html += renderCheckLine(result.categories_found, `Kategoriepfade gefunden`);
-
-                        if (result.missing_categories && result.missing_categories.length > 0) {
-                            html += `<div style="color:var(--warning); margin-left:20px; font-size:11px; margin-bottom:4px;">Geprüfte Kategorien fehlen auf dem NAS: ${result.missing_categories.join(', ')}</div>`;
-                        }
-
-                        html += renderCheckLine(result.media_folders_found, `Bibliotheksordner (Serien/Filme) gefunden`);
-
-                        if (result.server_reachable && result.share_specified && result.local_path_exists && result.local_path_readable && result.categories_found && result.media_folders_found) {
-                            html += `<div style="color:var(--success); font-weight:bold; margin-top:6px;">✔ NAS ist voll funktionsfähig und bereit!</div>`;
-                        } else {
-                            html += `<div style="color:var(--danger); font-weight:bold; margin-top:6px; margin-bottom: 6px;">✘ NAS ist unvollständig konfiguriert.</div>`;
-
-                            // Konkrete Handlungsempfehlungen für den Nutzer
-                            if (!result.server_reachable) {
-                                html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Binde das Netzlaufwerk lokal auf deinem Mac im Finder ein oder trage eine gültige IP-Adresse ein.</div>`;
-                            }
-                            if (!result.share_specified && result.share_required) {
-                                html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Trage den Namen der Freigabe (z.B. <code>media</code> oder <code>Kino</code>) ein.</div>`;
-                            }
-                            if (!result.local_path_exists) {
-                                if (isDocker) {
-                                    html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Der angegebene Pfad <code>${target.root_path || '/media'}</code> existiert nicht im Container. Bitte überprüfe das Volume-Mapping in deiner docker-compose.yml.</div>`;
-                                } else {
-                                    html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Binde die Freigabe auf dem Mac unter dem passenden Pfad ein, damit <code>${target.root_path || '/Volumes/...'}</code> existiert.</div>`;
-                                }
-                            } else if (!result.local_path_readable) {
-                                if (isDocker) {
-                                    html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Der Pfad existiert, ist aber nicht lesbar. Bitte überprüfe die Benutzer- und Gruppenberechtigungen (UID/GID) für das gemountete Verzeichnis auf dem Host und im Docker-Container.</div>`;
-                                } else {
-                                    html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Der Pfad existiert, ist aber nicht lesbar. Bitte überprüfe die Zugriffsrechte des angemeldeten Mac-Benutzers auf diesen Ordner.</div>`;
-                                }
-                            } else if (!result.categories_found) {
-                                html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Der Pfad existiert, aber Kategorie-Unterordner (wie <code>Filme</code>, <code>Serien</code>) fehlen darin. Bitte erstelle diese Ordner auf dem NAS oder passe die Kategorie-Zuordnungen weiter unten unter „Sync-Kategorien“ an. <a href="#" id="jump-to-categories-link" style="color:var(--accent); text-decoration:underline; font-weight:500;">Zu Sync-Kategorien springen</a></div>`;
-                            } else if (!result.media_folders_found) {
-                                html += `<div style="color:var(--text-muted); font-size:11px; margin-left:6px; margin-bottom:4px;">• <strong>Nächster Schritt:</strong> Es wurden keine Medienordner (Serien- oder Filmordner) gefunden. Bitte lege mindestens einen Medienordner an.</div>`;
-                            }
-                        }
-
-                        testResultContainer.innerHTML = html;
-
-                        const jumpLink = document.getElementById("jump-to-categories-link");
-                        if (jumpLink) {
-                            jumpLink.addEventListener("click", (e) => {
-                                e.preventDefault();
-                                const catCard = document.getElementById("settings-sync-categories-section");
-                                if (catCard) {
-                                    catCard.scrollIntoView({ behavior: "smooth" });
-                                }
-                            });
-                        }
-                    } catch (err) {
-                        clearTimeout(longWaitTimer);
-                        btnCheckNas.disabled = false;
-                        btnCheckNas.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-activity"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>NAS-Verbindung prüfen`;
-                        testResultContainer.innerHTML = `<div style="color:var(--danger);">Fehler beim Aufruf der Test-API: ${err}</div>`;
-                    }
-                });
-            } else {
-                // pcloud
-                const grid = document.createElement("div");
-                grid.style.display = "grid";
-                grid.style.gridTemplateColumns = "repeat(auto-fit, minmax(200px, 1fr))";
-                grid.style.gap = "12px";
-
-                grid.appendChild(nameField.wrap);
-                grid.appendChild(idField.wrap);
-                grid.appendChild(typeWrap);
-                grid.appendChild(enabledWrap);
-                card.appendChild(grid);
-
-                card.appendChild(pathLabel);
-                card.appendChild(pathRow);
-                card.appendChild(rcloneField.wrap);
-
-                card.appendChild(smbTitle);
-                card.appendChild(smbGrid);
-                card.appendChild(smbExample);
-            }
+                    const allOk = checks.every(([ok]) => Boolean(ok));
+                    const summary = document.createElement("div");
+                    summary.className = allOk ? "mw-nas-test-summary-ok" : "mw-nas-test-summary-err";
+                    summary.textContent = allOk ? "✓ NAS-Ordner ist bereit." : "✕ NAS-Ordner ist noch unvollständig konfiguriert.";
+                    testResultBox.appendChild(summary);
+                } catch (err) {
+                    testResultBox.innerHTML = "";
+                    const errDiv = document.createElement("div");
+                    errDiv.className = "mw-nas-test-summary-err";
+                    errDiv.textContent = `Fehler beim Verbindungstest: ${err?.message || err}`;
+                    testResultBox.appendChild(errDiv);
+                } finally {
+                    btnCheckNas.disabled = false;
+                    btnCheckNas.textContent = "NAS-Verbindung prüfen";
+                }
+            });
+            testRow.appendChild(btnCheckNas);
+            body.appendChild(testRow);
+            body.appendChild(testResultBox);
         } else {
-            // Normales Speicherziel
-            const grid = document.createElement("div");
-            grid.style.display = "grid";
-            grid.style.gridTemplateColumns = "repeat(auto-fit, minmax(200px, 1fr))";
-            grid.style.gap = "12px";
-
-            grid.appendChild(nameField.wrap);
-            grid.appendChild(idField.wrap);
-            grid.appendChild(typeWrap);
-            grid.appendChild(enabledWrap);
-            card.appendChild(grid);
-
-            card.appendChild(pathLabel);
-            card.appendChild(pathRow);
-            card.appendChild(rcloneField.wrap);
+            body.appendChild(rcloneField.wrap);
+            body.appendChild(buildPathSection());
         }
 
+        // Desktop-only Mac SMB mount details (never rendered under Docker or on Cloud cards)
+        if (isNas && openLocalEnabled) {
+            const smbDetails = document.createElement("details");
+            smbDetails.className = "mw-settings-advanced mw-storage-smb-advanced";
+            const smbSummary = document.createElement("summary");
+            smbSummary.className = "mw-settings-advanced-summary";
+            smbSummary.textContent = "Erweitert: Automatischer Mac-SMB-Mount";
+            const smbBody = document.createElement("div");
+            smbBody.className = "mw-settings-advanced-body mw-storage-advanced-grid";
+            const cleanAddr = (raw) => {
+                const trimmed = String(raw || "").trim();
+                if (trimmed.toLowerCase().startsWith("smb://")) {
+                    const parts = trimmed.substring(6).split("/");
+                    return { host: parts[0] || "", share: parts.slice(1).join("/") || null };
+                }
+                return { host: trimmed, share: null };
+            };
+            ipField = makeField("Lokale Serveradresse:", target.nas_ip, "z. B. 192.168.2.208", (val) => {
+                const c = cleanAddr(val);
+                target.nas_ip = c.host;
+                if (c.share) { target.nas_share = c.share; if (shareField) shareField.input.value = c.share; }
+            });
+            backupIpField = makeField("Alternative Serveradresse (Tailscale/VPN):", target.nas_ip_backup, "z. B. 100.74.187.125", (val) => {
+                const c = cleanAddr(val);
+                target.nas_ip_backup = c.host;
+                if (c.share) { target.nas_share = c.share; if (shareField) shareField.input.value = c.share; }
+            });
+            shareField = makeField("Freigabename:", target.nas_share, "z. B. media", (val) => { target.nas_share = val; });
+            smbBody.appendChild(ipField.wrap);
+            smbBody.appendChild(backupIpField.wrap);
+            smbBody.appendChild(shareField.wrap);
+            smbDetails.appendChild(smbSummary);
+            smbDetails.appendChild(smbBody);
+            body.appendChild(smbDetails);
+        }
+
+        // Advanced details: unique ID, custom type switch, optional rclone fallback (for NAS)
+        const advDetails = document.createElement("details");
+        advDetails.className = "mw-settings-advanced mw-storage-target-advanced";
+        const advSummary = document.createElement("summary");
+        advSummary.className = "mw-settings-advanced-summary";
+        advSummary.textContent = isNas ? "Erweitert: Schlüssel & Cloud-Fallback" : "Erweitert: Schlüssel & Typ";
+        const advBody = document.createElement("div");
+        advBody.className = "mw-settings-advanced-body mw-storage-advanced-grid";
+
+        idFieldRef = makeField("Eindeutige ID (Schlüssel):", target.id, "z. B. nas_dokus", (val) => {
+            manualTargetIdObjects.add(target);
+            target.id = val.toLowerCase().replace(/[^a-z0-9_]/g, "");
+            idFieldRef.input.value = target.id;
+        });
+        if (isDefaultSlot) {
+            idFieldRef.input.disabled = true;
+            idFieldRef.input.title = "Standard-IDs können nicht umbenannt werden.";
+        }
+        advBody.appendChild(idFieldRef.wrap);
+
+        if (!isDefaultSlot) {
+            const typeWrap = document.createElement("div");
+            typeWrap.className = "mw-storage-field";
+            const typeLbl = document.createElement("label");
+            typeLbl.className = "mw-storage-field-label";
+            typeLbl.textContent = "Typ des Speichers:";
+            const typeSelect = document.createElement("select");
+            typeSelect.className = "form-select mw-storage-input";
+            [
+                ["nas", "NAS / Bibliotheks-Ordner"],
+                ["cloud", "Cloud via rclone"]
+            ].forEach(([val, txt]) => {
+                const opt = document.createElement("option");
+                opt.value = val;
+                opt.textContent = txt;
+                if ((isNas && val === "nas") || (isCloud && val === "cloud")) opt.selected = true;
+                typeSelect.appendChild(opt);
+            });
+            typeSelect.addEventListener("change", (e) => {
+                target.type = e.target.value;
+                setSettingsDirty(true);
+                renderStorageTargets();
+                renderSyncCategories();
+            });
+            typeWrap.appendChild(typeLbl);
+            typeWrap.appendChild(typeSelect);
+            advBody.appendChild(typeWrap);
+        }
+
+        if (isNas) {
+            advBody.appendChild(rcloneField.wrap);
+        }
+        advDetails.appendChild(advSummary);
+        advDetails.appendChild(advBody);
+        body.appendChild(advDetails);
+
+        card.appendChild(body);
         container.appendChild(card);
     });
 }
@@ -9223,64 +9322,47 @@ function renderImportSources() {
     const container = document.getElementById("settings-import-sources-container");
     if (!container) return;
     container.innerHTML = "";
+    const openLocalEnabled = isOpenLocalFolderEnabled();
 
-    currentSettings.import_sources.forEach((source, index) => {
+    (currentSettings.import_sources || []).forEach((source, index) => {
         const row = document.createElement("div");
-        row.style.display = "flex";
-        row.style.gap = "10px";
+        row.className = "mw-settings-inline-row";
 
         const input = document.createElement("input");
         input.type = "text";
-        input.className = "form-select";
-        input.style.flex = "1";
-        input.style.padding = "10px 14px";
-        input.style.borderRadius = "var(--radius-sm)";
-        input.style.border = "1px solid var(--border-glass)";
-        input.style.background = "var(--bg-surface)";
-        input.style.color = "var(--text-main)";
+        input.className = "form-select mw-settings-inline-input";
         input.value = source;
         input.onchange = (e) => { currentSettings.import_sources[index] = e.target.value; setSettingsDirty(true); };
 
         const browseBtn = document.createElement("button");
-        browseBtn.className = "btn btn-secondary";
-        const caps = window.AppCapabilities;
-        const openLocalEnabled = caps && caps.capabilities && caps.capabilities.open_local_folder;
-        if (!openLocalEnabled) {
-            browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-            browseBtn.title = "Ordner auf dem NAS auswählen";
-            browseBtn.onclick = (e) => {
-                e.preventDefault();
-                const nasTarget = (currentSettings.storage_targets || []).find(t => t.id === "nas");
-                const dockerRoot = (nasTarget && nasTarget.root_path) || "/media";
-                window.openFolderPicker(input.value || dockerRoot, dockerRoot, null, "Ordner für Downloads/Import auswählen", (selectedPath) => {
+        browseBtn.type = "button";
+        browseBtn.className = "btn btn-secondary btn-sm";
+        browseBtn.textContent = "Ordner wählen";
+        browseBtn.title = openLocalEnabled ? "Ordner auswählen" : "Ordner im Container auswählen";
+        browseBtn.onclick = async (e) => {
+            e.preventDefault();
+            if (!openLocalEnabled) {
+                if (typeof window.openFolderPicker !== "function") return;
+                const startPath = input.value.trim() || getPrimaryNasRoot() || "/media";
+                window.openFolderPicker(startPath, "", null, "Ordner für Downloads/Import auswählen", (selectedPath) => {
                     input.value = selectedPath;
                     currentSettings.import_sources[index] = selectedPath;
                     setSettingsDirty(true);
-                });
-            };
-        } else {
-            browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-            browseBtn.onclick = async () => {
+                }, { multiRoot: true });
+            } else {
                 try {
-                    const response = await fetch("/api/browse-folder");
-                    const data = await response.json();
-                    if (data.path) {
-                        input.value = data.path;
-                        currentSettings.import_sources[index] = data.path;
-                        setSettingsDirty(true);
-                    }
-                } catch (e) { console.error("Browse error:", e); }
-            };
-        }
+                    const data = await (await fetch("/api/browse-folder")).json();
+                    if (data.path) { input.value = data.path; currentSettings.import_sources[index] = data.path; setSettingsDirty(true); }
+                } catch (err) { console.error("Browse error:", err); }
+            }
+        };
 
         const removeBtn = document.createElement("button");
-        removeBtn.className = "btn btn-danger";
+        removeBtn.type = "button";
+        removeBtn.className = "btn btn-danger btn-sm";
         removeBtn.textContent = "✕";
-        removeBtn.onclick = () => {
-            currentSettings.import_sources.splice(index, 1);
-            setSettingsDirty(true);
-            renderImportSources();
-        };
+        removeBtn.setAttribute("aria-label", "Import-Quelle entfernen");
+        removeBtn.onclick = () => { currentSettings.import_sources.splice(index, 1); setSettingsDirty(true); renderImportSources(); };
 
         row.appendChild(input);
         row.appendChild(browseBtn);
@@ -9293,87 +9375,61 @@ function renderLocalFolders() {
     const container = document.getElementById("settings-local-folders-container");
     if (!container) return;
     container.innerHTML = "";
-
     if (!currentSettings.local_download_folders) currentSettings.local_download_folders = [];
+    const openLocalEnabled = isOpenLocalFolderEnabled();
 
     currentSettings.local_download_folders.forEach((folder, index) => {
         const row = document.createElement("div");
-        row.style.display = "flex";
-        row.style.gap = "10px";
+        row.className = "mw-settings-inline-row";
 
         const nameInput = document.createElement("input");
         nameInput.type = "text";
-        nameInput.className = "form-select";
-        nameInput.style.width = "140px";
-        nameInput.style.padding = "10px 14px";
-        nameInput.style.borderRadius = "var(--radius-sm)";
-        nameInput.style.border = "1px solid var(--border-glass)";
-        nameInput.style.background = "var(--bg-surface)";
-        nameInput.style.color = "var(--text-main)";
+        nameInput.className = "form-select mw-settings-inline-name";
         nameInput.placeholder = "Name";
         nameInput.value = folder.name || "";
-        nameInput.onchange = (e) => { currentSettings.local_download_folders[index].name = e.target.value; };
+        nameInput.onchange = (e) => { currentSettings.local_download_folders[index].name = e.target.value; setSettingsDirty(true); };
 
         const pathInput = document.createElement("input");
         pathInput.type = "text";
-        pathInput.className = "form-select";
-        pathInput.style.flex = "1";
-        pathInput.style.padding = "10px 14px";
-        pathInput.style.borderRadius = "var(--radius-sm)";
-        pathInput.style.border = "1px solid var(--border-glass)";
-        pathInput.style.background = "var(--bg-surface)";
-        pathInput.style.color = "var(--text-main)";
-        pathInput.placeholder = "Pfad (z.B. /Users/benutzer/Videos)";
+        pathInput.className = "form-select mw-settings-inline-input";
+        pathInput.placeholder = openLocalEnabled ? "Pfad (z. B. /Users/benutzer/Videos)" : "Pfad (z. B. /downloads)";
         pathInput.value = folder.path || "";
-        pathInput.onchange = (e) => { currentSettings.local_download_folders[index].path = e.target.value; };
+        pathInput.onchange = (e) => { currentSettings.local_download_folders[index].path = e.target.value; setSettingsDirty(true); };
+
+        const applyPicked = (picked) => {
+            pathInput.value = picked;
+            currentSettings.local_download_folders[index].path = picked;
+            if (!nameInput.value) {
+                const parts = picked.split("/").filter(Boolean);
+                nameInput.value = parts[parts.length - 1] || "Ordner";
+                currentSettings.local_download_folders[index].name = nameInput.value;
+            }
+            setSettingsDirty(true);
+        };
 
         const browseBtn = document.createElement("button");
-        browseBtn.className = "btn btn-secondary";
-        const caps = window.AppCapabilities;
-        const openLocalEnabled = caps && caps.capabilities && caps.capabilities.open_local_folder;
-        if (!openLocalEnabled) {
-            browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-            browseBtn.title = "Ordner auf dem NAS auswählen";
-            browseBtn.onclick = (e) => {
-                e.preventDefault();
-                const nasTarget = (currentSettings.storage_targets || []).find(t => t.id === "nas");
-                const dockerRoot = (nasTarget && nasTarget.root_path) || "/media";
-                window.openFolderPicker(pathInput.value || dockerRoot, dockerRoot, null, "Lokalen Ordner auswählen", (selectedPath) => {
-                    pathInput.value = selectedPath;
-                    currentSettings.local_download_folders[index].path = selectedPath;
-                    if (!nameInput.value) {
-                        const parts = selectedPath.split("/");
-                        nameInput.value = parts[parts.length - 1] || parts[parts.length - 2] || "Ordner";
-                        currentSettings.local_download_folders[index].name = nameInput.value;
-                    }
-                });
-            };
-        } else {
-            browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-            browseBtn.onclick = async () => {
+        browseBtn.type = "button";
+        browseBtn.className = "btn btn-secondary btn-sm";
+        browseBtn.textContent = "Ordner wählen";
+        browseBtn.onclick = async (e) => {
+            e.preventDefault();
+            if (!openLocalEnabled) {
+                if (typeof window.openFolderPicker !== "function") return;
+                window.openFolderPicker(pathInput.value.trim() || getPrimaryNasRoot() || "/media", "", null, "Lokalen Ordner auswählen", applyPicked, { multiRoot: true });
+            } else {
                 try {
-                    const response = await fetch("/api/browse-folder");
-                    const data = await response.json();
-                    if (data.path) {
-                        pathInput.value = data.path;
-                        currentSettings.local_download_folders[index].path = data.path;
-                        if (!nameInput.value) {
-                            const parts = data.path.split("/");
-                            nameInput.value = parts[parts.length - 1] || parts[parts.length - 2] || "Ordner";
-                            currentSettings.local_download_folders[index].name = nameInput.value;
-                        }
-                    }
-                } catch (e) { console.error("Browse error:", e); }
-            };
-        }
+                    const data = await (await fetch("/api/browse-folder")).json();
+                    if (data.path) applyPicked(data.path);
+                } catch (err) { console.error("Browse error:", err); }
+            }
+        };
 
         const removeBtn = document.createElement("button");
-        removeBtn.className = "btn btn-danger";
+        removeBtn.type = "button";
+        removeBtn.className = "btn btn-danger btn-sm";
         removeBtn.textContent = "✕";
-        removeBtn.onclick = () => {
-            currentSettings.local_download_folders.splice(index, 1);
-            renderLocalFolders();
-        };
+        removeBtn.setAttribute("aria-label", "Lokalen Ordner entfernen");
+        removeBtn.onclick = () => { currentSettings.local_download_folders.splice(index, 1); setSettingsDirty(true); renderLocalFolders(); };
 
         row.appendChild(nameInput);
         row.appendChild(pathInput);
@@ -9385,189 +9441,204 @@ function renderLocalFolders() {
 
 function renderSyncCategories() {
     const container = document.getElementById("settings-sync-categories-container");
-    if(!container) return;
+    if (!container) return;
     container.innerHTML = "";
+    const cloudHintEl = document.getElementById("settings-sync-cloud-hint");
+    if (cloudHintEl) { cloudHintEl.textContent = ""; cloudHintEl.classList.add("hidden"); }
 
-    // Get enabled storage targets
-    const activeTargets = (currentSettings.storage_targets || []).filter(t => t.enabled !== false);
+    const categories = Array.isArray(currentSettings.sync_categories) ? currentSettings.sync_categories : [];
+    const activeTargets = (currentSettings.storage_targets || []).filter(t => t && t.enabled !== false);
+    const openLocalEnabled = isOpenLocalFolderEnabled();
 
-    currentSettings.sync_categories.forEach((cat, index) => {
-        const row = document.createElement("div");
-        row.style.display = "flex";
-        row.style.gap = "8px";
-        row.style.marginBottom = "8px";
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "mw-sync-categories-table-wrap";
+    const table = document.createElement("table");
+    table.className = "mw-sync-categories-table";
 
-        const createInput = (val, placeholder, width, onchangeCallback) => {
-            const input = document.createElement("input");
-            input.type = "text";
-            input.className = "form-select";
-            input.style.flex = width;
-            input.style.padding = "10px";
-            input.style.borderRadius = "var(--radius-sm)";
-            input.style.border = "1px solid var(--border-glass)";
-            input.style.background = "var(--bg-surface)";
-            input.style.color = "var(--text-main)";
-            input.placeholder = placeholder;
-            input.value = val || "";
-            input.onchange = onchangeCallback;
-            return input;
-        };
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    const thName = document.createElement("th");
+    thName.textContent = "Kategorie";
+    headRow.appendChild(thName);
+    activeTargets.forEach((target) => {
+        const th = document.createElement("th");
+        const isCloud = classifyStorageTarget(target) === "cloud";
+        th.textContent = `${target.name || target.id} (${isCloud ? "rclone" : "Ordner"})`;
+        headRow.appendChild(th);
+    });
+    const thAct = document.createElement("th");
+    thAct.className = "mw-sync-cat-col-actions";
+    thAct.setAttribute("aria-label", "Aktionen");
+    headRow.appendChild(thAct);
+    thead.appendChild(headRow);
+    table.appendChild(thead);
 
-        row.appendChild(createInput(cat.id, "ID (z.B. 1)", "0.5", (e) => { currentSettings.sync_categories[index].id = e.target.value; }));
-        row.appendChild(createInput(cat.name, "Name", "1", (e) => { currentSettings.sync_categories[index].name = e.target.value; }));
+    const tbody = document.createElement("tbody");
+    categories.forEach((cat, index) => {
+        const tr = document.createElement("tr");
 
-        activeTargets.forEach(target => {
-            const targetWrapper = document.createElement("div");
-            const isCloud = target.id === "pcloud" || target.type === "pcloud" || target.type === "cloud";
-            const isNas = target.id === "nas" || target.type === "nas";
+        const tdName = document.createElement("td");
+        const nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.className = "form-select mw-sync-cat-input";
+        nameInput.placeholder = "z. B. Filme";
+        nameInput.value = cat.name || "";
+        nameInput.addEventListener("change", (e) => {
+            cat.name = e.target.value;
+            setSettingsDirty(true);
+            updateDestinationDropdowns();
+        });
+        tdName.appendChild(nameInput);
+        tr.appendChild(tdName);
 
-            // Normalize rclone remote to avoid double colons
-            let remotePrefix = "";
-            if (isCloud) {
-                const rawRemote = target.rclone_remote || "pcloud";
-                remotePrefix = rawRemote.endsWith(":") ? rawRemote : rawRemote + ":";
-            }
-
-            targetWrapper.style.flex = isCloud ? "1.5" : "1";
-            targetWrapper.style.display = "flex";
-            targetWrapper.style.gap = "5px";
+        activeTargets.forEach((target) => {
+            const td = document.createElement("td");
+            const cell = document.createElement("div");
+            cell.className = "mw-sync-cat-cell";
+            const isCloud = classifyStorageTarget(target) === "cloud";
+            const isNas = !isCloud;
+            const rawRemote = target.rclone_remote || "pcloud";
+            const remotePrefix = rawRemote.endsWith(":") ? rawRemote : rawRemote + ":";
 
             let val = "";
-            if (cat.targets && cat.targets[target.id] !== undefined) {
-                val = cat.targets[target.id];
-            } else if (isNas) {
-                val = cat.nas_sub || "";
-            } else if (isCloud) {
-                val = cat.pcloud_remote || "";
-            }
+            if (cat.targets && cat.targets[target.id] !== undefined) val = cat.targets[target.id];
+            else if (isNas) val = cat.nas_sub || "";
+            else if (isCloud) val = cat.pcloud_remote || "";
 
-            let placeholder = `${target.name || target.id}`;
+            const applyCatVal = (newVal) => {
+                if (!cat.targets || typeof cat.targets !== "object") cat.targets = {};
+                cat.targets[target.id] = newVal;
+                if (isNas) cat.nas_sub = newVal;
+                else if (isCloud) cat.pcloud_remote = newVal;
+                setSettingsDirty(true);
+                updateMediaserverPathZone();
+            };
+
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "form-select mw-sync-cat-input";
+            input.placeholder = isCloud ? `${remotePrefix}04_${cat.name || "Filme"}` : `/${cat.name || "Filme"}`;
+            input.value = val || "";
+            input.addEventListener("change", (e) => applyCatVal(e.target.value));
+            cell.appendChild(input);
+
             if (isNas) {
-                placeholder += ` (z.B. /${cat.name || "Filme"})`;
-            } else if (isCloud) {
-                placeholder += ` (z.B. ${remotePrefix}04_${cat.name || "Filme"})`;
-            } else {
-                placeholder += ` (z.B. /${cat.name || "Filme"})`;
-            }
-
-            const input = createInput(val, placeholder, "1", (e) => {
-                const newVal = e.target.value;
-                if (!currentSettings.sync_categories[index].targets) {
-                    currentSettings.sync_categories[index].targets = {};
-                }
-                currentSettings.sync_categories[index].targets[target.id] = newVal;
-
-                // Backwards compatibility spiegeln
-                if (isNas) {
-                    currentSettings.sync_categories[index].nas_sub = newVal;
-                } else if (isCloud) {
-                    currentSettings.sync_categories[index].pcloud_remote = newVal;
-                }
-            });
-            targetWrapper.appendChild(input);
-
-            const browseBtn = document.createElement("button");
-            browseBtn.className = "btn btn-secondary";
-            browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-            browseBtn.title = `${target.name || target.id}-Ordner auswählen`;
-            browseBtn.style.padding = "5px 10px";
-
-            // Check capability for opening local folder (disable browse under Docker runtime)
-            const caps = window.AppCapabilities;
-            const openLocalEnabled = caps && caps.capabilities && caps.capabilities.open_local_folder;
-            if (!openLocalEnabled) {
-                if (isNas) {
-                    browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-                    browseBtn.title = "Ordner auf dem NAS auswählen";
-                    browseBtn.onclick = (e) => {
-                        e.preventDefault();
+                const browseBtn = document.createElement("button");
+                browseBtn.type = "button";
+                browseBtn.className = "btn btn-secondary btn-xs mw-sync-cat-browse-btn";
+                browseBtn.textContent = "Ordner";
+                browseBtn.title = `Unterordner auf ${target.name || target.id} auswählen`;
+                browseBtn.onclick = async (e) => {
+                    e.preventDefault();
+                    if (!openLocalEnabled) {
+                        if (typeof window.openFolderPicker !== "function") return;
                         const rootPath = normalizePickerPath(target.root_path || "/media") || "/media";
-                        let startPath = rootPath;
-                        if (val && val.startsWith("/")) {
-                            startPath = rootPath + val;
-                        } else if (val) {
-                            startPath = rootPath + "/" + val;
-                        }
-                        const titleStr = cat.name ? `Ordner für ${cat.name} auswählen` : `Ordner auswählen`;
+                        const cur = input.value.trim();
+                        const startPath = cur ? (cur.startsWith("/") ? rootPath + cur : `${rootPath}/${cur}`) : rootPath;
+                        const titleStr = cat.name ? `Ordner für ${cat.name} auswählen` : "Unterordner auswählen";
                         window.openFolderPicker(startPath, rootPath, target, titleStr, (selectedPath) => {
                             let subPath = selectedPath;
-                            if (subPath.startsWith(rootPath)) {
-                                subPath = subPath.substring(rootPath.length);
-                            }
-                            if (!subPath.startsWith("/")) {
-                                subPath = "/" + subPath;
-                            }
+                            if (subPath.startsWith(rootPath)) subPath = subPath.substring(rootPath.length);
+                            if (!subPath.startsWith("/")) subPath = "/" + subPath;
                             input.value = subPath;
-                            if (!currentSettings.sync_categories[index].targets) {
-                                currentSettings.sync_categories[index].targets = {};
-                            }
-                            currentSettings.sync_categories[index].targets[target.id] = subPath;
-                            currentSettings.sync_categories[index].nas_sub = subPath;
+                            applyCatVal(subPath);
                         });
-                    };
-                } else if (isCloud) {
-                    browseBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info" style="height: 14px; width: 14px;"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>';
-                    browseBtn.title = "Hinweis zur Cloud-Pfadeingabe";
-                    browseBtn.onclick = (e) => {
-                        e.preventDefault();
-                        alert(`${target.name || "Cloud"} ist im Docker-Container nicht als Ordner durchsuchbar. Trage hier einen rclone-Zielpfad ein, z. B. ${remotePrefix}04_${cat.name || "Serien"}. rclone legt fehlende Zielordner beim ersten Upload normalerweise automatisch an. Prüfe den Pfad trotzdem sorgfältig, weil Tippfehler sonst neue, falsch benannte Ordner erzeugen können.`);
-                    };
-                } else {
-                    browseBtn.disabled = true;
-                    browseBtn.style.opacity = "0.5";
-                    browseBtn.title = "Ordnerauswahl unter Docker deaktiviert";
-                }
-            } else {
-                browseBtn.onclick = async () => {
-                    try {
-                        const response = await fetch("/api/browse-folder");
-                        const data = await response.json();
-                        if (data.path) {
-                            let subPath = data.path;
-                            if (isNas) {
+                    } else {
+                        try {
+                            const data = await (await fetch("/api/browse-folder")).json();
+                            if (data.path) {
+                                let subPath = data.path;
                                 const nasRoot = target.root_path || currentSettings.nas_root || "";
                                 if (nasRoot && subPath.startsWith(nasRoot)) {
                                     subPath = subPath.substring(nasRoot.length);
                                     if (!subPath.startsWith("/")) subPath = "/" + subPath;
                                 }
-                            } else if (isCloud) {
-                                const pcloudRoot = currentSettings.pcloud_dir || "";
-                                if (pcloudRoot && subPath.startsWith(pcloudRoot)) {
-                                    subPath = subPath.substring(pcloudRoot.length);
-                                    if (subPath.startsWith("/")) subPath = subPath.substring(1);
-                                    subPath = remotePrefix + subPath;
-                                }
+                                input.value = subPath;
+                                applyCatVal(subPath);
                             }
-                            input.value = subPath;
-                            if (!currentSettings.sync_categories[index].targets) {
-                                currentSettings.sync_categories[index].targets = {};
-                            }
-                            currentSettings.sync_categories[index].targets[target.id] = subPath;
-                            if (isNas) {
-                                currentSettings.sync_categories[index].nas_sub = subPath;
-                            } else if (isCloud) {
-                                currentSettings.sync_categories[index].pcloud_remote = subPath;
-                            }
-                        }
-                    } catch (e) { console.error("Browse error:", e); }
+                        } catch (err) { console.error("Browse error:", err); }
+                    }
                 };
+                cell.appendChild(browseBtn);
+            } else {
+                const infoBtn = document.createElement("button");
+                infoBtn.type = "button";
+                infoBtn.className = "btn btn-secondary btn-xs mw-sync-cat-info-btn";
+                infoBtn.textContent = "Hinweis";
+                infoBtn.title = "Hinweis zur Cloud-Pfadeingabe";
+                infoBtn.onclick = async (e) => {
+                    e.preventDefault();
+                    if (openLocalEnabled) {
+                        try {
+                            const data = await (await fetch("/api/browse-folder")).json();
+                            if (data.path) {
+                                let subPath = data.path;
+                                const pcloudRoot = target.root_path || currentSettings.pcloud_dir || "";
+                                if (pcloudRoot && subPath.startsWith(pcloudRoot)) {
+                                    subPath = remotePrefix + subPath.substring(pcloudRoot.length).replace(/^\/+/, "");
+                                }
+                                input.value = subPath;
+                                applyCatVal(subPath);
+                            }
+                        } catch (err) { console.error("Browse error:", err); }
+                        return;
+                    }
+                    if (cloudHintEl) {
+                        cloudHintEl.textContent = `${target.name || "Cloud"} wird per rclone synchronisiert und ist nicht als lokaler Ordner durchsuchbar. Trage den Zielpfad direkt ein (z. B. ${remotePrefix}04_${cat.name || "Serien"}).`;
+                        cloudHintEl.classList.remove("hidden");
+                    }
+                };
+                cell.appendChild(infoBtn);
             }
 
-            targetWrapper.appendChild(browseBtn);
-            row.appendChild(targetWrapper);
+            td.appendChild(cell);
+            tr.appendChild(td);
         });
 
+        const tdAct = document.createElement("td");
+        tdAct.className = "mw-sync-cat-col-actions";
         const removeBtn = document.createElement("button");
-        removeBtn.className = "btn btn-danger";
+        removeBtn.type = "button";
+        removeBtn.className = "btn btn-danger btn-xs";
         removeBtn.textContent = "✕";
-        removeBtn.onclick = () => {
-            currentSettings.sync_categories.splice(index, 1);
-            renderSyncCategories();
-        };
-
-        row.appendChild(removeBtn);
-        container.appendChild(row);
+        removeBtn.setAttribute("aria-label", `Kategorie ${cat.name || index + 1} entfernen`);
+        removeBtn.onclick = () => { currentSettings.sync_categories.splice(index, 1); setSettingsDirty(true); renderSyncCategories(); };
+        tdAct.appendChild(removeBtn);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
     });
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    container.appendChild(tableWrap);
+
+    if (categories.length > 0) {
+        const idsDetails = document.createElement("details");
+        idsDetails.className = "mw-settings-advanced mw-sync-categories-ids-details";
+        const summary = document.createElement("summary");
+        summary.className = "mw-settings-advanced-summary";
+        summary.textContent = "Erweitert: Interne Kategorie-IDs";
+        idsDetails.appendChild(summary);
+        const idsGrid = document.createElement("div");
+        idsGrid.className = "mw-settings-advanced-body mw-sync-categories-ids-grid";
+        categories.forEach((cat, idx) => {
+            const field = document.createElement("label");
+            field.className = "mw-storage-field";
+            const lbl = document.createElement("span");
+            lbl.className = "mw-storage-field-label";
+            lbl.textContent = `${cat.name || `Kategorie ${idx + 1}`} — ID:`;
+            const idIn = document.createElement("input");
+            idIn.type = "text";
+            idIn.className = "form-select mw-sync-cat-id-input";
+            idIn.value = cat.id || "";
+            idIn.placeholder = String(idx + 1);
+            idIn.addEventListener("change", (e) => { cat.id = e.target.value.trim(); setSettingsDirty(true); });
+            field.appendChild(lbl);
+            field.appendChild(idIn);
+            idsGrid.appendChild(field);
+        });
+        idsDetails.appendChild(idsGrid);
+        container.appendChild(idsDetails);
+    }
 }
 
 const SERVER_RESTART_BUTTON_HTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-power" style="height:12px; width:12px; margin-right:6px;"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>Server neu starten';
@@ -9631,7 +9702,7 @@ function updateEmbySettingsVisibility() {
         if (dis) el.setAttribute?.("disabled", "true");
         else el.removeAttribute?.("disabled");
     };
-    const controls = new Set(["settings-emby-url", "settings-emby-api-key", "settings-emby-api-key-delete", "settings-emby-api-key-confirm-yes", "settings-emby-api-key-confirm-no", "settings-emby-allow-self-signed", "settings-emby-auto-sync", "settings-emby-local-prefix", "settings-emby-remote-prefix", "btn-settings-emby-test", "btn-settings-emby-paths-toggle"].map($id).filter(Boolean));
+    const controls = new Set(["settings-emby-url", "settings-emby-api-key", "settings-emby-api-key-delete", "settings-emby-api-key-confirm-yes", "settings-emby-api-key-confirm-no", "settings-emby-allow-self-signed", "settings-emby-auto-sync", "settings-emby-local-prefix", "settings-emby-remote-prefix", "btn-settings-browse-emby-local", "btn-settings-emby-test", "btn-settings-emby-paths-toggle"].map($id).filter(Boolean));
     for (const sel of ["input", "button", "select", "textarea"]) for (const el of fields?.querySelectorAll?.(sel) || []) controls.add(el);
     for (const el of controls) {
         if (el === delBtn) setDis(el, !(on && hasActiveKey));
@@ -9639,6 +9710,7 @@ function updateEmbySettingsVisibility() {
         else setDis(el, !on);
     }
     updateEmbyPasswordHint();
+    updateMediaserverPathZone();
 }
 
 async function runEmbyConnectionTest() {
@@ -9710,6 +9782,7 @@ async function runEmbyConnectionTest() {
                 if (localIn) localIn.value = String(pm.local_prefix);
                 if (remoteIn) remoteIn.value = String(pm.remote_prefix);
                 setEmbyPathsPanelOpen(false);
+                updateMediaserverPathZone();
                 addNote(`Bibliotheks-Ordner automatisch erkannt: ${pm.local_prefix} ↔ ${pm.remote_prefix}`);
                 appendMappingDetails(pm);
             } else {
@@ -9720,6 +9793,7 @@ async function runEmbyConnectionTest() {
                     if (remoteIn) remoteIn.value = String(pm.remote_prefix);
                     note.textContent = `Bibliotheks-Ordner automatisch erkannt: ${pm.local_prefix} ↔ ${pm.remote_prefix}`;
                     setEmbyPathsPanelOpen(true);
+                    updateMediaserverPathZone();
                 }));
             }
             row.appendChild(mkBtn("mw-emby-details-btn", "Details anpassen", disNow, () => setEmbyPathsPanelOpen(true)));
@@ -9774,6 +9848,13 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("settings-emby-enabled")?.addEventListener("change", updateEmbySettingsVisibility);
     document.getElementById("settings-emby-url")?.addEventListener("input", updateEmbySettingsVisibility);
     document.getElementById("settings-emby-url")?.addEventListener("change", updateEmbySettingsVisibility);
+    document.getElementById("settings-emby-local-prefix")?.addEventListener("input", updateMediaserverPathZone);
+    document.getElementById("settings-emby-local-prefix")?.addEventListener("change", updateMediaserverPathZone);
+    document.getElementById("settings-emby-remote-prefix")?.addEventListener("input", updateMediaserverPathZone);
+    document.getElementById("settings-emby-remote-prefix")?.addEventListener("change", updateMediaserverPathZone);
+    document.getElementById("btn-settings-jump-emby")?.addEventListener("click", () => {
+        openSettingsSection("settings-emby-block");
+    });
     document.getElementById("btn-settings-emby-paths-toggle")?.addEventListener("click", () => {
         if (!document.getElementById("settings-emby-enabled")?.checked) return;
         setEmbyPathsPanelOpen(Boolean(document.getElementById("settings-emby-paths-panel")?.classList?.contains("hidden")));
@@ -10096,41 +10177,81 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    const nextNumericCategoryId = () => {
+        const used = new Set((currentSettings.sync_categories || []).map(c => String(c?.id || "").trim()));
+        let n = 1;
+        while (used.has(String(n))) n += 1;
+        return String(n);
+    };
+
     const btnGenerateDefaults = document.getElementById("btn-settings-generate-default-categories");
     if (btnGenerateDefaults) {
         btnGenerateDefaults.addEventListener("click", async () => {
-            const confirmed = await openSettingsConfirmDialog({
-                title: "Standard-Kategorien hinzufügen",
-                message: "Dies fügt ‚Filme‘, ‚Serien‘ und ‚Dokus‘ als Standard-Kategorien hinzu. Fortfahren?",
-                confirmLabel: "Kategorien hinzufügen",
-                cancelLabel: "Abbrechen"
-            });
-            if (confirmed) {
-                if (!currentSettings.sync_categories) currentSettings.sync_categories = [];
+            if (!Array.isArray(currentSettings.sync_categories)) currentSettings.sync_categories = [];
+            const nasTarget = (currentSettings.storage_targets || []).find(t => t && (t.id === "nas" || classifyStorageTarget(t) === "nas"));
+            const nasId = nasTarget?.id || "nas";
+            const primaryRoot = getPrimaryNasRoot(currentSettings) || "/media";
 
-                const defaults = [
-                    { id: "movies", name: "Filme", nas_sub: "/Filme" },
-                    { id: "series", name: "Serien", nas_sub: "/Serien" },
-                    { id: "docs", name: "Dokus", nas_sub: "/Dokus" }
-                ];
-
-                defaults.forEach(def => {
-                    const existing = currentSettings.sync_categories.find(c => c.id === def.id || c.name === def.name);
-                    if (existing) {
-                        if (!existing.nas_sub) existing.nas_sub = def.nas_sub;
-                        if (!existing.targets) existing.targets = {};
-                        if (!existing.targets.nas) existing.targets.nas = def.nas_sub;
-                    } else {
-                        currentSettings.sync_categories.push({
-                            ...def,
-                            pcloud_remote: "",
-                            targets: { nas: def.nas_sub, pcloud: "" }
-                        });
-                    }
-                });
-                setSettingsDirty(true);
-                renderSyncCategories();
+            let detectedSubfolders = [];
+            try {
+                const res = await fetch(`/api/list-subfolders?path=${encodeURIComponent(primaryRoot)}`);
+                if (res && res.ok) {
+                    const data = await res.json();
+                    if (Array.isArray(data?.subfolders)) detectedSubfolders = data.subfolders;
+                }
+            } catch (err) {
+                console.warn("Konnte Unterordner für Standard-Kategorien nicht abrufen:", err);
             }
+
+            const findMatchingSub = (aliases) => {
+                const lowerMap = new Map(detectedSubfolders.map(s => [String(s).trim().toLowerCase(), String(s).trim()]));
+                for (const alias of aliases) {
+                    if (lowerMap.has(alias)) return "/" + lowerMap.get(alias);
+                }
+                return null;
+            };
+
+            const presets = [
+                { name: "Filme", fallbackSub: "/Filme", aliases: ["filme", "movies", "kino", "spielfilme"] },
+                { name: "Serien", fallbackSub: "/Serien", aliases: ["serien", "series", "tv", "tv-shows", "tv shows"] },
+                { name: "Dokus", fallbackSub: "/Dokus", aliases: ["dokus", "dokumentationen", "documentaries", "doku"] },
+                { name: "Doku-Serien", fallbackSub: null, aliases: ["doku-serien", "dokuserien", "doku serien"] },
+            ];
+
+            let matchedCount = 0;
+            presets.forEach((preset) => {
+                const detected = findMatchingSub(preset.aliases);
+                const chosenSub = detected || preset.fallbackSub;
+                if (!chosenSub) return;
+                if (detected) matchedCount += 1;
+                const existing = currentSettings.sync_categories.find(
+                    c => c && (String(c.name || "").trim().toLowerCase() === preset.name.toLowerCase())
+                );
+                if (existing) {
+                    if (!existing.targets || typeof existing.targets !== "object") existing.targets = {};
+                    if (detected || !existing.targets[nasId]) existing.targets[nasId] = chosenSub;
+                    if (detected || !existing.nas_sub) existing.nas_sub = chosenSub;
+                } else {
+                    const targetsObj = { [nasId]: chosenSub };
+                    currentSettings.sync_categories.push({
+                        id: nextNumericCategoryId(),
+                        name: preset.name,
+                        nas_sub: chosenSub,
+                        pcloud_remote: "",
+                        targets: targetsObj
+                    });
+                }
+            });
+
+            setSettingsDirty(true);
+            renderSyncCategories();
+            updateMediaserverPathZone();
+            showSettingsFeedback(
+                matchedCount > 0
+                    ? `${matchedCount} vorhandene Ordner unter ${primaryRoot} automatisch zugeordnet (noch nicht gespeichert).`
+                    : "Standard-Kategorien (Filme, Serien, Dokus) vorbelegt (noch nicht gespeichert).",
+                "info"
+            );
         });
     }
 
@@ -10138,29 +10259,53 @@ document.addEventListener("DOMContentLoaded", () => {
     if (btnAddCategory) {
         btnAddCategory.addEventListener("click", () => {
             if (!Array.isArray(currentSettings.sync_categories)) currentSettings.sync_categories = [];
-            currentSettings.sync_categories.push({id: "", name: "", nas_sub: "", pcloud_remote: "", targets: {}});
+            currentSettings.sync_categories.push({ id: nextNumericCategoryId(), name: "", nas_sub: "", pcloud_remote: "", targets: {} });
             setSettingsDirty(true);
             renderSyncCategories();
         });
     }
 
     const btnAddTarget = document.getElementById("btn-settings-add-target");
+    const addTargetChooser = document.getElementById("settings-add-target-chooser");
+    const closeTargetChooser = () => {
+        if (addTargetChooser) addTargetChooser.classList.add("hidden");
+        if (btnAddTarget) btnAddTarget.setAttribute("aria-expanded", "false");
+    };
+    const createStorageTarget = (kind) => {
+        if (!Array.isArray(currentSettings.storage_targets)) currentSettings.storage_targets = [];
+        const isCloud = kind === "cloud";
+        const basePrefix = isCloud ? "cloud" : "nas";
+        const usedIds = new Set(currentSettings.storage_targets.map(t => String(t?.id || "")));
+        let suffix = 2;
+        while (usedIds.has(`${basePrefix}_${suffix}`)) suffix += 1;
+        const newId = `${basePrefix}_${suffix}`;
+        currentSettings.storage_targets.push({
+            id: newId,
+            name: isCloud ? `Cloud-Speicher ${suffix}` : `Bibliotheks-Ordner ${suffix}`,
+            type: isCloud ? "cloud" : "nas",
+            root_path: "",
+            rclone_remote: "",
+            enabled: true
+        });
+        closeTargetChooser();
+        setSettingsDirty(true);
+        renderStorageTargets();
+        renderSyncCategories();
+    };
     if (btnAddTarget) {
         btnAddTarget.addEventListener("click", () => {
-            if (!currentSettings.storage_targets) currentSettings.storage_targets = [];
-            const newId = "target_" + Date.now();
-            currentSettings.storage_targets.push({
-                id: newId,
-                name: "Neues Speicherziel",
-                type: "cloud",
-                root_path: "",
-                rclone_remote: "",
-                enabled: true
-            });
-            setSettingsDirty(true);
-            renderStorageTargets();
+            if (addTargetChooser) {
+                const isHidden = addTargetChooser.classList.contains("hidden");
+                addTargetChooser.classList.toggle("hidden", !isHidden);
+                btnAddTarget.setAttribute("aria-expanded", isHidden ? "true" : "false");
+            } else {
+                createStorageTarget("nas");
+            }
         });
     }
+    document.getElementById("btn-settings-add-target-nas")?.addEventListener("click", () => createStorageTarget("nas"));
+    document.getElementById("btn-settings-add-target-cloud")?.addEventListener("click", () => createStorageTarget("cloud"));
+    document.getElementById("btn-settings-add-target-cancel")?.addEventListener("click", closeTargetChooser);
 
 
     const btnAddLocalFolder = document.getElementById("btn-settings-add-local-folder");
@@ -10213,6 +10358,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     bindBrowse("btn-settings-browse-inbox", "settings-inbox-dir");
     bindBrowse("btn-settings-browse-outbox", "settings-outbox-dir");
+    bindBrowse("btn-settings-browse-emby-local", "settings-emby-local-prefix");
 
     // Toggle Buttons (macOS Desktop only)
     const bindToggle = (btnId, inputId) => {
