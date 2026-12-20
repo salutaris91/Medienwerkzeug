@@ -1,9 +1,9 @@
 ---
 kind: plan
-status: draft
+status: approved
 approved_by: alex
 approved_on: 2026-12-20
-approval_quote: "<wird nach Alex' Plan-Freigabe wörtlich eingetragen>"
+approval_quote: "ja go"
 source: roadmap#121,#120
 session: "2026-12-19-einstellungen-neugestaltung-beratung"
 ---
