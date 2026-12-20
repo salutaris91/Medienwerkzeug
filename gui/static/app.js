@@ -8903,7 +8903,63 @@ function setupDestinationToggles() {
     });
 }
 
-const manualTargetIdObjects = new WeakSet();
+const autoSlugTargetObjects = new WeakSet();
+
+function migrateCategoryTargetKey(oldId, newId) {
+    if (!oldId || !newId || oldId === newId) return;
+    (currentSettings.sync_categories || []).forEach((cat) => {
+        if (cat && cat.targets && typeof cat.targets === "object" && Object.prototype.hasOwnProperty.call(cat.targets, oldId)) {
+            if (cat.targets[newId] === undefined) cat.targets[newId] = cat.targets[oldId];
+            delete cat.targets[oldId];
+        }
+    });
+}
+
+function allocateUniqueCustomTargetId(candidateRaw, excludeIndex, fallbackBase) {
+    const clean = String(candidateRaw || "").toLowerCase().replace(/[^a-z0-9_]/g, "").replace(/^_+|_+$/g, "");
+    const base = clean || fallbackBase || `ziel_${excludeIndex + 1}`;
+    const used = new Set(["nas", "pcloud"]);
+    (currentSettings.storage_targets || []).forEach((t, idx) => {
+        if (idx !== excludeIndex && t && t.id) used.add(String(t.id));
+    });
+    if (!used.has(base)) return base;
+    let suffix = excludeIndex + 1;
+    let next = `${base}_${suffix}`;
+    while (used.has(next)) {
+        suffix += 1;
+        next = `${base}_${suffix}`;
+    }
+    return next;
+}
+
+function parseStorageNasInput(inputVal) {
+    const val = String(inputVal || "").trim().replace(/\/+$/, "");
+    if (val.toLowerCase().startsWith("smb://")) {
+        const parts = val.substring(6).split("/");
+        const host = parts[0] || "";
+        const share = parts.slice(1).join("/");
+        return { host, share, root_path: share ? `/Volumes/${share}` : "" };
+    }
+    if (val.startsWith("/")) {
+        const parts = val.split("/").filter(Boolean);
+        return { host: "", share: parts[parts.length - 1] || "", root_path: val };
+    }
+    return { host: "", share: "", root_path: val };
+}
+
+function slugifyStorageTargetId(rawName, fallback) {
+    const base = String(rawName || "").toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    return base || fallback;
+}
+
+function cleanStorageSmbAddress(raw) {
+    const trimmed = String(raw || "").trim();
+    if (trimmed.toLowerCase().startsWith("smb://")) {
+        const parts = trimmed.substring(6).split("/");
+        return { host: parts[0] || "", share: parts.slice(1).join("/") || null };
+    }
+    return { host: trimmed, share: null };
+}
 
 function renderStorageTargets() {
     const container = document.getElementById("settings-storage-targets-container");
@@ -8912,26 +8968,6 @@ function renderStorageTargets() {
     if (!Array.isArray(currentSettings.storage_targets)) currentSettings.storage_targets = [];
     const openLocalEnabled = isOpenLocalFolderEnabled();
     const isDockerMode = !openLocalEnabled;
-
-    const parseNasInput = (inputVal) => {
-        const val = String(inputVal || "").trim().replace(/\/+$/, "");
-        if (val.toLowerCase().startsWith("smb://")) {
-            const parts = val.substring(6).split("/");
-            const host = parts[0] || "";
-            const share = parts.slice(1).join("/");
-            return { host, share, root_path: share ? `/Volumes/${share}` : "" };
-        }
-        if (val.startsWith("/")) {
-            const parts = val.split("/").filter(Boolean);
-            return { host: "", share: parts[parts.length - 1] || "", root_path: val };
-        }
-        return { host: "", share: "", root_path: val };
-    };
-
-    const slugifyTargetId = (rawName, fallback) => {
-        const base = String(rawName || "").toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-        return base || fallback;
-    };
 
     const makeField = (labelText, value, placeholder, onInput, helpText = "") => {
         const wrap = document.createElement("div");
@@ -9041,14 +9077,23 @@ function renderStorageTargets() {
         body.className = "mw-storage-target-body";
 
         let idFieldRef = null;
+        const applyTargetIdRename = (newId) => {
+            const oldId = target.id;
+            if (!newId || newId === oldId) return;
+            target.id = newId;
+            card.dataset.targetId = newId;
+            migrateCategoryTargetKey(oldId, newId);
+            if (idFieldRef && idFieldRef.input.value !== newId) idFieldRef.input.value = newId;
+            renderSyncCategories();
+        };
         const nameField = makeField("Name des Speicherziels:", target.name, isCloud ? "z. B. pCloud Backup" : "z. B. NAS Filme", (val) => {
             target.name = val;
             titleEl.textContent = val || target.id || "Speicherziel";
-            if (!isDefaultSlot && !manualTargetIdObjects.has(target)) {
-                const candidate = slugifyTargetId(val, target.id || `ziel_${index + 1}`);
-                const used = new Set(currentSettings.storage_targets.filter((_, i) => i !== index).map(t => t.id));
-                target.id = used.has(candidate) ? `${candidate}_${index + 1}` : candidate;
-                if (idFieldRef) idFieldRef.input.value = target.id;
+            if (!isDefaultSlot && autoSlugTargetObjects.has(target)) {
+                const slug = slugifyStorageTargetId(val, `ziel_${index + 1}`);
+                applyTargetIdRename(allocateUniqueCustomTargetId(slug, index, `ziel_${index + 1}`));
+            } else {
+                renderSyncCategories();
             }
         });
         body.appendChild(nameField.wrap);
@@ -9087,7 +9132,7 @@ function renderStorageTargets() {
                 if (!raw) {
                     target.root_path = "";
                 } else if (isNas) {
-                    const parsed = parseNasInput(raw);
+                    const parsed = parseStorageNasInput(raw);
                     if (parsed.host) { target.nas_ip = parsed.host; if (ipField) ipField.input.value = parsed.host; }
                     if (parsed.share && !target.nas_share) { target.nas_share = parsed.share; if (shareField) shareField.input.value = parsed.share; }
                     target.root_path = parsed.root_path || raw;
@@ -9230,21 +9275,13 @@ function renderStorageTargets() {
             smbSummary.textContent = "Erweitert: Automatischer Mac-SMB-Mount";
             const smbBody = document.createElement("div");
             smbBody.className = "mw-settings-advanced-body mw-storage-advanced-grid";
-            const cleanAddr = (raw) => {
-                const trimmed = String(raw || "").trim();
-                if (trimmed.toLowerCase().startsWith("smb://")) {
-                    const parts = trimmed.substring(6).split("/");
-                    return { host: parts[0] || "", share: parts.slice(1).join("/") || null };
-                }
-                return { host: trimmed, share: null };
-            };
             ipField = makeField("Lokale Serveradresse:", target.nas_ip, "z. B. 192.168.2.208", (val) => {
-                const c = cleanAddr(val);
+                const c = cleanStorageSmbAddress(val);
                 target.nas_ip = c.host;
                 if (c.share) { target.nas_share = c.share; if (shareField) shareField.input.value = c.share; }
             });
             backupIpField = makeField("Alternative Serveradresse (Tailscale/VPN):", target.nas_ip_backup, "z. B. 100.74.187.125", (val) => {
-                const c = cleanAddr(val);
+                const c = cleanStorageSmbAddress(val);
                 target.nas_ip_backup = c.host;
                 if (c.share) { target.nas_share = c.share; if (shareField) shareField.input.value = c.share; }
             });
@@ -9267,10 +9304,25 @@ function renderStorageTargets() {
         advBody.className = "mw-settings-advanced-body mw-storage-advanced-grid";
 
         idFieldRef = makeField("Eindeutige ID (Schlüssel):", target.id, "z. B. nas_dokus", (val) => {
-            manualTargetIdObjects.add(target);
-            target.id = val.toLowerCase().replace(/[^a-z0-9_]/g, "");
-            idFieldRef.input.value = target.id;
+            autoSlugTargetObjects.delete(target);
+            const clean = val.toLowerCase().replace(/[^a-z0-9_]/g, "");
+            idFieldRef.input.value = clean;
+            if (!clean) return;
+            const used = new Set(["nas", "pcloud", ...currentSettings.storage_targets.filter((_, i) => i !== index).map(t => String(t?.id || ""))]);
+            if (!used.has(clean)) applyTargetIdRename(clean);
         });
+        if (!isDefaultSlot) {
+            idFieldRef.input.addEventListener("change", () => {
+                const clean = idFieldRef.input.value.toLowerCase().replace(/[^a-z0-9_]/g, "");
+                if (!clean) {
+                    idFieldRef.input.value = target.id;
+                    return;
+                }
+                const resolved = allocateUniqueCustomTargetId(clean, index, target.id || `ziel_${index + 1}`);
+                idFieldRef.input.value = resolved;
+                applyTargetIdRename(resolved);
+            });
+        }
         if (isDefaultSlot) {
             idFieldRef.input.disabled = true;
             idFieldRef.input.title = "Standard-IDs können nicht umbenannt werden.";
@@ -9332,7 +9384,9 @@ function renderImportSources() {
         input.type = "text";
         input.className = "form-select mw-settings-inline-input";
         input.value = source;
-        input.onchange = (e) => { currentSettings.import_sources[index] = e.target.value; setSettingsDirty(true); };
+        const onSourceEdit = (e) => { currentSettings.import_sources[index] = e.target.value; setSettingsDirty(true); };
+        input.addEventListener("input", onSourceEdit);
+        input.addEventListener("change", onSourceEdit);
 
         const browseBtn = document.createElement("button");
         browseBtn.type = "button";
@@ -9387,14 +9441,18 @@ function renderLocalFolders() {
         nameInput.className = "form-select mw-settings-inline-name";
         nameInput.placeholder = "Name";
         nameInput.value = folder.name || "";
-        nameInput.onchange = (e) => { currentSettings.local_download_folders[index].name = e.target.value; setSettingsDirty(true); };
+        const onLocalName = (e) => { currentSettings.local_download_folders[index].name = e.target.value; setSettingsDirty(true); };
+        nameInput.addEventListener("input", onLocalName);
+        nameInput.addEventListener("change", onLocalName);
 
         const pathInput = document.createElement("input");
         pathInput.type = "text";
         pathInput.className = "form-select mw-settings-inline-input";
         pathInput.placeholder = openLocalEnabled ? "Pfad (z. B. /Users/benutzer/Videos)" : "Pfad (z. B. /downloads)";
         pathInput.value = folder.path || "";
-        pathInput.onchange = (e) => { currentSettings.local_download_folders[index].path = e.target.value; setSettingsDirty(true); };
+        const onLocalPath = (e) => { currentSettings.local_download_folders[index].path = e.target.value; setSettingsDirty(true); };
+        pathInput.addEventListener("input", onLocalPath);
+        pathInput.addEventListener("change", onLocalPath);
 
         const applyPicked = (picked) => {
             pathInput.value = picked;
@@ -9483,11 +9541,13 @@ function renderSyncCategories() {
         nameInput.className = "form-select mw-sync-cat-input";
         nameInput.placeholder = "z. B. Filme";
         nameInput.value = cat.name || "";
-        nameInput.addEventListener("change", (e) => {
+        const onCatName = (e) => {
             cat.name = e.target.value;
             setSettingsDirty(true);
             updateDestinationDropdowns();
-        });
+        };
+        nameInput.addEventListener("input", onCatName);
+        nameInput.addEventListener("change", onCatName);
         tdName.appendChild(nameInput);
         tr.appendChild(tdName);
 
@@ -9502,14 +9562,14 @@ function renderSyncCategories() {
 
             let val = "";
             if (cat.targets && cat.targets[target.id] !== undefined) val = cat.targets[target.id];
-            else if (isNas) val = cat.nas_sub || "";
-            else if (isCloud) val = cat.pcloud_remote || "";
+            else if (target.id === "nas") val = cat.nas_sub || "";
+            else if (target.id === "pcloud") val = cat.pcloud_remote || "";
 
             const applyCatVal = (newVal) => {
                 if (!cat.targets || typeof cat.targets !== "object") cat.targets = {};
                 cat.targets[target.id] = newVal;
-                if (isNas) cat.nas_sub = newVal;
-                else if (isCloud) cat.pcloud_remote = newVal;
+                if (target.id === "nas") cat.nas_sub = newVal;
+                else if (target.id === "pcloud") cat.pcloud_remote = newVal;
                 setSettingsDirty(true);
                 updateMediaserverPathZone();
             };
@@ -9519,6 +9579,7 @@ function renderSyncCategories() {
             input.className = "form-select mw-sync-cat-input";
             input.placeholder = isCloud ? `${remotePrefix}04_${cat.name || "Filme"}` : `/${cat.name || "Filme"}`;
             input.value = val || "";
+            input.addEventListener("input", (e) => applyCatVal(e.target.value));
             input.addEventListener("change", (e) => applyCatVal(e.target.value));
             cell.appendChild(input);
 
@@ -9631,7 +9692,9 @@ function renderSyncCategories() {
             idIn.className = "form-select mw-sync-cat-id-input";
             idIn.value = cat.id || "";
             idIn.placeholder = String(idx + 1);
-            idIn.addEventListener("change", (e) => { cat.id = e.target.value.trim(); setSettingsDirty(true); });
+            const onCatId = (e) => { const v = e.target.value.trim(); if (v) cat.id = v; setSettingsDirty(true); };
+            idIn.addEventListener("input", onCatId);
+            idIn.addEventListener("change", onCatId);
             field.appendChild(lbl);
             field.appendChild(idIn);
             idsGrid.appendChild(field);
@@ -10279,14 +10342,16 @@ document.addEventListener("DOMContentLoaded", () => {
         let suffix = 2;
         while (usedIds.has(`${basePrefix}_${suffix}`)) suffix += 1;
         const newId = `${basePrefix}_${suffix}`;
-        currentSettings.storage_targets.push({
+        const newTarget = {
             id: newId,
             name: isCloud ? `Cloud-Speicher ${suffix}` : `Bibliotheks-Ordner ${suffix}`,
             type: isCloud ? "cloud" : "nas",
             root_path: "",
             rclone_remote: "",
             enabled: true
-        });
+        };
+        autoSlugTargetObjects.add(newTarget);
+        currentSettings.storage_targets.push(newTarget);
         closeTargetChooser();
         setSettingsDirty(true);
         renderStorageTargets();

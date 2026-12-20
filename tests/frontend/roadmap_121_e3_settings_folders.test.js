@@ -506,3 +506,83 @@ test('E3-AK2: classifyStorageTarget, zero-inline-style cards, Mac-SMB hiding, ca
     }
   }
 });
+
+test('E3-AK2 End-HEAD regressions: saved custom target ID stability, category target-key migration, secondary target isolation & live input sync', async () => {
+  const env = bootE3App({
+    caps: { runtime: 'docker', capabilities: { open_local_folder: false } },
+    settings: {
+      inbox_dir: '/media/Input',
+      outbox_dir: '/media/Output',
+      storage_targets: [
+        { id: 'nas', name: 'Haupt-NAS', type: 'nas', root_path: '/media', enabled: true },
+        { id: 'archiv_box', name: 'Archiv Alt', type: 'nas', root_path: '/archiv', enabled: true },
+      ],
+      sync_categories: [
+        { id: '1', name: 'Filme', nas_sub: '/Filme', pcloud_remote: '', targets: { nas: '/Filme', archiv_box: '/Klassiker' } },
+      ],
+      import_sources: ['/downloads/a'],
+      local_download_folders: [{ name: 'DL', path: '/downloads/b' }],
+    },
+  });
+
+  try {
+    const $ = (id) => env.doc.getElementById(id);
+    await env.sb.__ex.loadSettings();
+    await flush();
+
+    // 1. Saved custom target keeps its ID when only its display name changes after loadSettings()
+    let cards = $('settings-storage-targets-container').querySelectorAll('.mw-storage-target-card');
+    const savedCustomNameIn = cards[1].querySelectorAll('.mw-storage-input')[0];
+    savedCustomNameIn.value = 'Archiv Neu Umbenannt';
+    savedCustomNameIn.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(env.sb.__ex.getCur().storage_targets[1].id, 'archiv_box', 'Already-saved custom target ID stays stable on rename');
+    assert.equal(env.sb.__ex.getCur().sync_categories[0].targets.archiv_box, '/Klassiker');
+
+    // 2. Newly added custom target auto-slugs ID from name AND migrates sync_categories[*].targets[oldId -> newId]
+    $('btn-settings-add-target').click();
+    $('btn-settings-add-target-nas').click();
+    const initialNewId = env.sb.__ex.getCur().storage_targets[2].id;
+    // Type into the new target's column in sync_categories via 'input' event (no blur/change!)
+    let catRowInputs = $('settings-sync-categories-container').querySelectorAll('tbody tr')[0].querySelectorAll('.mw-sync-cat-input');
+    catRowInputs[3].value = '/Kinderfilme';
+    catRowInputs[3].dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(env.sb.__ex.getCur().sync_categories[0].targets[initialNewId], '/Kinderfilme');
+    assert.equal(env.sb.__ex.getCur().sync_categories[0].nas_sub, '/Filme', 'Secondary NAS target must NOT overwrite primary cat.nas_sub');
+
+    cards = $('settings-storage-targets-container').querySelectorAll('.mw-storage-target-card');
+    const newTargetInputs = cards[2].querySelectorAll('.mw-storage-input');
+    newTargetInputs[0].value = 'Kinder Kino';
+    newTargetInputs[0].dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(env.sb.__ex.getCur().storage_targets[2].id, 'kinder_kino');
+    assert.equal(env.sb.__ex.getCur().sync_categories[0].targets.kinder_kino, '/Kinderfilme', 'Migrated category mapping to new auto-slugged ID');
+    assert.equal(env.sb.__ex.getCur().sync_categories[0].targets[initialNewId], undefined);
+
+    // 3. Manual ID edit prevents empty ID and reserved 'nas' collision while migrating category keys
+    const idInput = cards[2].querySelector('.mw-storage-target-advanced .mw-storage-input');
+    idInput.value = '';
+    idInput.dispatchEvent({ type: 'input', bubbles: true });
+    idInput.dispatchEvent({ type: 'change', bubbles: true });
+    assert.equal(env.sb.__ex.getCur().storage_targets[2].id, 'kinder_kino', 'Empty ID edit restores valid ID instead of dropping target');
+
+    idInput.value = 'nas';
+    idInput.dispatchEvent({ type: 'input', bubbles: true });
+    idInput.dispatchEvent({ type: 'change', bubbles: true });
+    const disambiguatedId = env.sb.__ex.getCur().storage_targets[2].id;
+    assert.notEqual(disambiguatedId, 'nas');
+    assert.ok(disambiguatedId.startsWith('nas_'));
+    assert.equal(env.sb.__ex.getCur().sync_categories[0].targets[disambiguatedId], '/Kinderfilme');
+
+    // 4. Live 'input' events on dynamic import_sources & local_download_folders update currentSettings without blur
+    const srcIn = $('settings-import-sources-container').querySelector('.mw-settings-inline-input');
+    srcIn.value = '/downloads/live-typed';
+    srcIn.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(env.sb.__ex.getCur().import_sources[0], '/downloads/live-typed');
+
+    const localPathIn = $('settings-local-folders-container').querySelector('.mw-settings-inline-input');
+    localPathIn.value = '/downloads/local-live';
+    localPathIn.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(env.sb.__ex.getCur().local_download_folders[0].path, '/downloads/local-live');
+  } finally {
+    env.cleanup();
+  }
+});
