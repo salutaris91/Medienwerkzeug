@@ -5,7 +5,7 @@ import {
     removeCollectionFromCache, resetCollectionsCache, ensureCollectionsLoaded,
     renderCollectionsPicker, openCollectionsNewDialog, openCollectionsManageDialog,
     openCollectionsKeywordsDialog,
-} from './collections_ui.js?v=154';
+} from './collections_ui.js?v=155';
 
 const VALID_FSK_VALUES = new Set(["0", "6", "12", "16", "18"]);
 const ALL_FIELDS = ["title", "year", "plot", "fsk", "genres"];

@@ -58,7 +58,7 @@ function mockDom(html = '') {
 }
 
 test('E2-AK1: Emby settings block, toggle, masked key, password hint, test & 1-click path', async () => {
-  const html = readRepo('gui/static/index.html'), s = html.indexOf('<select id="settings-media-server"'), e = html.indexOf('<!-- TAB: DOCKER & HARDWARE -->', s);
+  const html = readRepo('gui/static/index.html'), s = html.indexOf('<select id="settings-media-server"'), e = html.indexOf('<!-- TAB 3: VERARBEITUNG & ANSICHT -->', s);
   const doc = mockDom(`<select id="settings-app-theme"><option value="deep-space">D</option><option value="nordic-slate">N</option></select><div id="settings-app-theme-error" class="hidden"></div>${html.slice(s, e)}<button id="btn-save-settings" type="button">Save</button>`);
   const posts = [], tests = [], SEC = 'tok-secret-999', noop = () => {}, E = 'settings-emby-';
   let authReq = false, testOk = true, storedMask = '****9999';

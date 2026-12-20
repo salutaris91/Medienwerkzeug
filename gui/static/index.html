@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=154">
+    <link rel="stylesheet" href="style.css?v=155">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1228,131 +1228,168 @@
                 <div class="card inline-style-60" >
                     <div class="inline-style-61"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings" style="color: var(--accent);"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></div>
                     <h2>Einstellungen</h2>
-                    <p class="section-desc mb-20" id="settings-tab-desc">Passe die globalen Pfade für das Medienwerkzeug an. Diese Werte werden für das Importieren und Verschieben verwendet.</p>
+                    <p class="section-desc mb-20" id="settings-tab-desc">Lege fest, wo das Medienwerkzeug arbeitet, wo Filme und Serien gespeichert werden und welche Ordner importiert werden.</p>
 
-                    <!-- Sub-Tabs Navigation -->
-                    <div class="settings-tabs-nav">
-                        <button class="settings-tab-btn active" data-settings-tab="tab-paths">Lokale Arbeitsordner</button>
-                        <button class="settings-tab-btn" data-settings-tab="tab-sync">Speicher & Sync</button>
-                        <button class="settings-tab-btn" data-settings-tab="tab-docker-hardware">Docker & Hardware</button>
-                        <button class="settings-tab-btn" data-settings-tab="tab-notifications">Benachrichtigungen</button>
-                        <button class="settings-tab-btn" data-settings-tab="tab-appearance">Darstellung & Tools</button>
-                        <button class="settings-tab-btn" data-settings-tab="tab-security">Sicherheit</button>
+                    <!-- Sub-Tabs Navigation (4 Alltags-Reiter) -->
+                    <div class="settings-tabs-nav" role="tablist" aria-label="Einstellungs-Bereiche">
+                        <button type="button" id="settings-tab-btn-paths" class="settings-tab-btn active" role="tab" aria-selected="true" aria-controls="settings-tab-paths" tabindex="0" data-settings-tab="tab-paths">Ordner &amp; Bibliothek</button>
+                        <button type="button" id="settings-tab-btn-sync" class="settings-tab-btn" role="tab" aria-selected="false" aria-controls="settings-tab-sync" tabindex="-1" data-settings-tab="tab-sync">Dienste &amp; Verbindungen</button>
+                        <button type="button" id="settings-tab-btn-appearance" class="settings-tab-btn" role="tab" aria-selected="false" aria-controls="settings-tab-appearance" tabindex="-1" data-settings-tab="tab-appearance">Verarbeitung &amp; Ansicht</button>
+                        <button type="button" id="settings-tab-btn-security" class="settings-tab-btn" role="tab" aria-selected="false" aria-controls="settings-tab-security" tabindex="-1" data-settings-tab="tab-security">System &amp; Schutz</button>
                     </div>
 
-                    <!-- TAB 1: PATHS & DIRECTORIES -->
-                    <div id="settings-tab-paths" class="settings-tab-panel">
-                        <div class="form-group inline-style-114" >
-                            <label for="settings-inbox-dir" class="inline-style-63">Medien Input (Inbox):</label>
-                            <div class="inline-style-64">
-                                <input type="text" id="settings-inbox-dir" class="form-select inline-style-115" >
-                                <button id="btn-settings-browse-inbox" class="btn btn-secondary" aria-label="Inbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
-                                <button id="btn-settings-toggle-inbox" class="btn btn-secondary" title="Im Finder sichtbar/unsichtbar machen" aria-label="Inbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                    <!-- TAB 1: ORDNER & BIBLIOTHEK -->
+                    <div id="settings-tab-paths" class="settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-btn-paths">
+                        <div class="settings-tab-panel-inner">
+                            <div class="form-group inline-style-114" >
+                                <label for="settings-inbox-dir" class="inline-style-63">Medien Input (Inbox):</label>
+                                <div class="inline-style-64">
+                                    <input type="text" id="settings-inbox-dir" class="form-select inline-style-115" >
+                                    <button type="button" id="btn-settings-browse-inbox" class="btn btn-secondary" aria-label="Inbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
+                                    <button type="button" id="btn-settings-toggle-inbox" class="btn btn-secondary mw-desktop-only" title="Im Finder sichtbar/unsichtbar machen" aria-label="Inbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                                </div>
+                                <p class="inline-style-116">Ordner, in dem du neue Film- und Seriendateien ablegst, die gescannt und verarbeitet werden sollen.</p>
                             </div>
-                            <p class="inline-style-116">Ordner, in dem du neue Film- und Seriendateien ablegst, die gescannt und verarbeitet werden sollen.</p>
-                        </div>
 
-                        <div class="form-group inline-style-114" >
-                            <label for="settings-outbox-dir" class="inline-style-63">Medien Output (Outbox):</label>
-                            <div class="inline-style-64">
-                                <input type="text" id="settings-outbox-dir" class="form-select inline-style-115" >
-                                <button id="btn-settings-browse-outbox" class="btn btn-secondary" aria-label="Outbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
-                                <button id="btn-settings-toggle-outbox" class="btn btn-secondary" title="Im Finder sichtbar/unsichtbar machen" aria-label="Outbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                            <div class="form-group inline-style-114" >
+                                <label for="settings-outbox-dir" class="inline-style-63">Medien Output (Outbox):</label>
+                                <div class="inline-style-64">
+                                    <input type="text" id="settings-outbox-dir" class="form-select inline-style-115" >
+                                    <button type="button" id="btn-settings-browse-outbox" class="btn btn-secondary" aria-label="Outbox-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
+                                    <button type="button" id="btn-settings-toggle-outbox" class="btn btn-secondary mw-desktop-only" title="Im Finder sichtbar/unsichtbar machen" aria-label="Outbox Sichtbarkeit im Finder umschalten"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-eye" style="height: 14px; width: 14px;"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                                </div>
+                                <p class="inline-style-116">Lokaler Puffer-Ordner, in dem konvertierte MKV-Dateien und Metadaten gesammelt werden, bevor sie übertragen werden.</p>
                             </div>
-                            <p class="inline-style-116">Lokaler Puffer-Ordner, in dem konvertierte MKV-Dateien und Metadaten gesammelt werden, bevor sie übertragen werden.</p>
-                        </div>
 
-                        <div class="form-group inline-style-114">
-                            <label for="settings-profiles-path" class="inline-style-63">Profile Ordner (Optional):</label>
-                            <div class="inline-style-64">
-                                <input type="text" id="settings-profiles-path" placeholder="Standard: /data/profiles" class="form-select inline-style-115">
-                                <button id="btn-settings-browse-profiles" class="btn btn-secondary" aria-label="Profile-Pfad durchsuchen"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
+                            <div class="form-group inline-style-126" >
+                                <span class="form-label-style">Download- &amp; Import-Quellen:</span>
+                                <div class="docker-only-info mw-docker-info-note" role="note">
+                                    <span class="mw-docker-info-text"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info mw-docker-info-icon" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg><span>Hier wählst du Ordner aus, die für die App freigegeben sind (z.&nbsp;B. <code>/media</code> oder <code>/downloads</code>).</span></span>
+                                    <button type="button" id="btn-docker-import-pick" class="btn btn-secondary btn-sm">Ordner auswählen…</button>
+                                </div>
+                                <div id="settings-import-sources-container" class="inline-style-119">
+                                    <!-- Dynamically populated -->
+                                </div>
+                                <button type="button" id="btn-settings-add-source" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Quelle hinzufügen</button>
                             </div>
-                            <p class="inline-style-116">Verzeichnis für Serien-Erkennungsprofile. Lass leer, um den Standard zu nutzen.</p>
-                        </div>
 
-
-                        <div class="form-group inline-style-117" >
-                            <span class="form-label-style">Zusätzliche lokale Ordner (Ordner-Browser):</span>
-                            <p class="inline-style-118">Diese Ordner stehen im Ordner-Browser als zusätzliche lokale Wurzelpfade zur Verfügung.</p>
-                            <div id="settings-local-folders-container" class="inline-style-119">
-                                <!-- Dynamically populated -->
+                            <div class="form-group inline-style-123" >
+                                <span class="form-label-style inline-style-124" >
+                                    Speicherziele verwalten:
+                                    <button id="btn-storage-help" class="help-icon"  title="Erklärung der Felder anzeigen" type="button" aria-label="Hilfe">?</button>
+                                </span>
+                                <p class="inline-style-118">Konfiguriere deine primären und sekundären Speicherorte (z.&nbsp;B. NAS-Ordner oder Cloud via rclone). Jedes Ziel besitzt einen Namen, einen eingebundenen Ordner (auf dem NAS/in der App bzw. auf dem Mac) und optional einen Cloud-Zugang via <code>rclone</code> (z.&nbsp;B. <code>pcloud:</code> oder <code>gdrive:</code>) für Direkt- oder Fallback-Übertragungen. <span id="link-rclone-setup" class="inline-help-link" title="Klicken für rclone Schritt-für-Schritt-Anleitung"><span class="help-icon" aria-hidden="true">?</span><span>rclone einrichten</span></span></p>
+                                <div id="settings-storage-targets-container" class="inline-style-119">
+                                    <!-- Dynamically populated -->
+                                </div>
+                                <button type="button" id="btn-settings-add-target" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neues Speicherziel hinzufügen</button>
                             </div>
-                            <button id="btn-settings-add-local-folder" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neuen Ordner hinzufügen</button>
-                        </div>
 
-                        <div class="form-group inline-style-120" >
-                            <span class="form-label-style">Verarbeitungs-Abschluss (Auto-Finder):</span>
-                            <p class="inline-style-121">Wähle aus, welche Verzeichnisse nach erfolgreicher Verarbeitung automatisch im Finder geöffnet werden sollen.</p>
-                            <div class="options-grid inline-style-122" >
-                                <label class="checkbox-container" for="settings-open-outbox-finder">
-                                    <input type="checkbox" id="settings-open-outbox-finder">
-                                    <span class="checkmark"></span> Output (Outbox) öffnen
-                                </label>
-                                <label class="checkbox-container" for="settings-open-nas-finder">
-                                    <input type="checkbox" id="settings-open-nas-finder">
-                                    <span class="checkmark"></span> NAS-Ordner öffnen
-                                </label>
-                                <label class="checkbox-container" for="settings-open-pcloud-finder">
-                                    <input type="checkbox" id="settings-open-pcloud-finder">
-                                    <span class="checkmark"></span> Cloud-Ordner öffnen
-                                </label>
+                            <div id="settings-sync-categories-section" class="form-group inline-style-126" >
+                                <span class="form-label-style">Kategorie-Unterordner (Filme, Serien, Dokus):</span>
+                                <p class="inline-style-118">Lege die Unterordner für jede Medienkategorie fest. Die Spalten passen sich automatisch deinen aktivierten Speicherzielen an.</p>
+                                <div id="settings-sync-categories-container" class="inline-style-127">
+                                    <!-- Dynamically populated -->
+                                </div>
+                                <div style="display:flex; gap: 10px; align-items:center;">
+                                    <button type="button" id="btn-settings-add-category" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Kategorie hinzufügen</button>
+                                    <button type="button" id="btn-settings-generate-default-categories" class="btn btn-secondary btn-sm" style="background: rgba(0, 184, 148, 0.2); border-color: #00b894; color: #00b894;">✨ Standard-Kategorien generieren</button>
+                                </div>
                             </div>
+
+                            <details class="mw-settings-advanced">
+                                <summary class="mw-settings-advanced-summary">Erweiterte Ordner-Optionen</summary>
+                                <div class="mw-settings-advanced-body">
+                                    <div class="form-group inline-style-117" >
+                                        <span class="form-label-style">Zusätzliche lokale Ordner (Ordner-Browser):</span>
+                                        <p class="inline-style-118">Diese Ordner stehen im Ordner-Browser als zusätzliche lokale Wurzelpfade zur Verfügung.</p>
+                                        <div id="settings-local-folders-container" class="inline-style-119">
+                                            <!-- Dynamically populated -->
+                                        </div>
+                                        <button type="button" id="btn-settings-add-local-folder" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neuen Ordner hinzufügen</button>
+                                    </div>
+
+                                    <div class="form-group inline-style-120 mw-desktop-only" >
+                                        <span class="form-label-style">Verarbeitungs-Abschluss (Auto-Finder):</span>
+                                        <p class="inline-style-121">Wähle aus, welche Verzeichnisse nach erfolgreicher Verarbeitung automatisch im Finder geöffnet werden sollen.</p>
+                                        <div class="options-grid inline-style-122" >
+                                            <label class="checkbox-container" for="settings-open-outbox-finder">
+                                                <input type="checkbox" id="settings-open-outbox-finder">
+                                                <span class="checkmark"></span> Output (Outbox) öffnen
+                                            </label>
+                                            <label class="checkbox-container" for="settings-open-nas-finder">
+                                                <input type="checkbox" id="settings-open-nas-finder">
+                                                <span class="checkmark"></span> NAS-Ordner öffnen
+                                            </label>
+                                            <label class="checkbox-container" for="settings-open-pcloud-finder">
+                                                <input type="checkbox" id="settings-open-pcloud-finder">
+                                                <span class="checkmark"></span> Cloud-Ordner öffnen
+                                            </label>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                     </div>
 
-                    <!-- TAB 2: IMPORT & SYNC -->
-                    <div id="settings-tab-sync" class="settings-tab-panel hidden">
-                        <div class="form-group inline-style-123" >
-                            <span class="form-label-style inline-style-124" >
-                                Speicherziele verwalten:
-                                <button id="btn-storage-help" class="help-icon"  title="Erklärung der Felder anzeigen" type="button" aria-label="Hilfe">?</button>
-                            </span>
-                            <p class="inline-style-118">Konfiguriere deine primären und sekundären Speicherorte (z.&nbsp;B. NAS-Ordner oder Cloud via rclone). Jedes Ziel besitzt einen Namen, einen eingebundenen Ordner (auf dem NAS/in der App bzw. auf dem Mac) und optional einen Cloud-Zugang via <code>rclone</code> (z.&nbsp;B. <code>pcloud:</code> oder <code>gdrive:</code>) für Direkt- oder Fallback-Übertragungen. <span id="link-rclone-setup" class="inline-help-link" title="Klicken für rclone Schritt-für-Schritt-Anleitung"><span class="help-icon" aria-hidden="true">?</span><span>rclone einrichten</span></span></p>
-                            <div id="settings-storage-targets-container" class="inline-style-119">
-                                <!-- Dynamically populated -->
-                             </div>
-                             <button id="btn-settings-add-target" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neues Speicherziel hinzufügen</button>
-                        </div>
+                    <!-- TAB 2: DIENSTE & VERBINDUNGEN -->
+                    <div id="settings-tab-sync" class="settings-tab-panel hidden" hidden="until-found" role="tabpanel" aria-labelledby="settings-tab-btn-sync">
+                        <div class="settings-tab-panel-inner">
+                            <!-- Film- & Serien-Datenbanken (TMDb / TVDb) -->
+                            <div class="form-group inline-style-128">
+                                <span class="form-label-style">Film- &amp; Serien-Datenbanken:</span>
+                                <p class="inline-style-118">Mit diesen kostenlosen Schlüsseln ruft das Medienwerkzeug Titel, Beschreibungen, Cover und Episodenlisten automatisch ab.</p>
+                                <div class="inline-style-129">
+                                    <div class="inline-style-135">
+                                        <div class="inline-style-138 masked-key-field" data-field-id="settings-tmdb-key" style="margin-bottom: 10px;">
+                                            <label for="settings-tmdb-key" class="inline-style-134">TMDb API-Key:</label>
+                                            <div class="masked-key-input-wrapper">
+                                                <input type="text" id="settings-tmdb-key" class="inline-style-40 masked-key-input" placeholder="Lade Konfiguration..." aria-describedby="settings-tmdb-key-helper settings-tmdb-key-error">
+                                                <button type="button" class="masked-key-delete-btn" id="settings-tmdb-key-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
+                                                <span class="masked-key-badge" id="settings-tmdb-key-badge" aria-hidden="true">○</span>
+                                            </div>
+                                            <div class="masked-key-confirm" id="settings-tmdb-key-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
+                                                <span class="masked-key-confirm-text">Key wirklich löschen?</span>
+                                                <button type="button" class="btn-confirm-delete" id="settings-tmdb-key-confirm-yes">Löschen</button>
+                                                <button type="button" class="btn-confirm-cancel" id="settings-tmdb-key-confirm-no">Abbrechen</button>
+                                            </div>
+                                            <span class="masked-key-helper" id="settings-tmdb-key-helper">Für Filme, Cover und Serien-Basisdaten. Kostenlos unter themoviedb.org.</span>
+                                            <span class="masked-key-error" id="settings-tmdb-key-error" role="alert" aria-live="polite"></span>
+                                        </div>
+                                        <div class="inline-style-139 masked-key-field" data-field-id="settings-tvdb-key">
+                                            <label for="settings-tvdb-key" class="inline-style-134">TVDb API-Key:</label>
+                                            <div class="masked-key-input-wrapper">
+                                                <input type="text" id="settings-tvdb-key" class="inline-style-40 masked-key-input" placeholder="Lade Konfiguration..." aria-describedby="settings-tvdb-key-helper settings-tvdb-key-error">
+                                                <button type="button" class="masked-key-delete-btn" id="settings-tvdb-key-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
+                                                <span class="masked-key-badge" id="settings-tvdb-key-badge" aria-hidden="true">○</span>
+                                            </div>
+                                            <div class="masked-key-confirm" id="settings-tvdb-key-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
+                                                <span class="masked-key-confirm-text">Key wirklich löschen?</span>
+                                                <button type="button" class="btn-confirm-delete" id="settings-tvdb-key-confirm-yes">Löschen</button>
+                                                <button type="button" class="btn-confirm-cancel" id="settings-tvdb-key-confirm-no">Abbrechen</button>
+                                            </div>
+                                            <span class="masked-key-helper" id="settings-tvdb-key-helper">Optional für zusätzliche Serien-Episodenlisten. Kostenlos unter thetvdb.com.</span>
+                                            <span class="masked-key-error" id="settings-tvdb-key-error" role="alert" aria-live="polite"></span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
 
-                        <div class="form-group inline-style-126" >
-                            <span class="form-label-style">Globale Import-Quellen:</span>
-                            <div class="docker-only-info mw-docker-info-note" role="note">
-                                <span class="mw-docker-info-text"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info mw-docker-info-icon" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg><span>Hier wählst du Ordner aus, die für die App freigegeben sind (z.&nbsp;B. <code>/media</code> oder <code>/downloads</code>).</span></span>
-                                <button type="button" id="btn-docker-import-pick" class="btn btn-secondary btn-sm">Ordner auswählen…</button>
+                            <!-- Medienserver & Emby -->
+                            <div class="form-group inline-style-126">
+                                <span class="form-label-style">Medienserver:</span>
+                                <p class="inline-style-118">Wähle deinen Medienserver. Die Einstellung steuert, wie Artwork-Dateien benannt werden (z.&nbsp;B. <code>fanart.jpg</code> vs. <code>backdrop.jpg</code>) und welche Artwork-Typen beim Download und beim Health-Scan erwartet werden.</p>
+                                <select id="settings-media-server" class="inline-style-141">
+                                    <option value="">-- Bitte wählen --</option>
+                                    <option value="emby">Emby</option>
+                                    <option value="jellyfin">Jellyfin</option>
+                                    <option value="plex">Plex</option>
+                                </select>
                             </div>
-                            <div id="settings-import-sources-container" class="inline-style-119">
-                                <!-- Dynamically populated -->
-                            </div>
-                            <button id="btn-settings-add-source" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Quelle hinzufügen</button>
-                        </div>
-
-                        <div id="settings-sync-categories-section" class="form-group inline-style-126" >
-                            <span class="form-label-style">Sync-Kategorien (Zuordnungen):</span>
-                            <p class="inline-style-118">Lege die Unterordner für jede Medienkategorie fest. Die Spalten passen sich automatisch deinen aktivierten Speicherzielen an.</p>
-                            <div id="settings-sync-categories-container" class="inline-style-127">
-                                <!-- Dynamically populated -->
-                            </div>
-                            <div style="display:flex; gap: 10px; align-items:center;">
-                                <button id="btn-settings-add-category" class="btn btn-secondary btn-sm" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus" style="height: 12px; width: 12px;"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Neue Kategorie hinzufügen</button>
-                                <button id="btn-settings-generate-default-categories" class="btn btn-secondary btn-sm" style="background: rgba(0, 184, 148, 0.2); border-color: #00b894; color: #00b894;">✨ Standard-Kategorien generieren</button>
-                            </div>
-                        </div>
-
-                        <div class="form-group inline-style-126">
-                            <span class="form-label-style">Medienserver:</span>
-                            <p class="inline-style-118">Wähle deinen Medienserver. Die Einstellung steuert, wie Artwork-Dateien benannt werden (z.&nbsp;B. <code>fanart.jpg</code> vs. <code>backdrop.jpg</code>) und welche Artwork-Typen beim Download und beim Health-Scan erwartet werden.</p>
-                            <select id="settings-media-server" class="inline-style-141">
-                                <option value="">-- Bitte wählen --</option>
-                                <option value="emby">Emby</option>
-                                <option value="jellyfin">Jellyfin</option>
-                                <option value="plex">Plex</option>
-                            </select>
-                        </div>
 
 <div id="settings-emby-block" class="mw-emby-settings-block hidden">
   <div class="mw-emby-settings-header"><span class="form-label-style">Emby-Anbindung (Sammlungen &amp; Cover)</span><label class="checkbox-container inline-style-34" for="settings-emby-enabled"><input type="checkbox" id="settings-emby-enabled"><span class="checkmark"></span> Emby-Anbindung aktivieren</label></div>
-  <div id="settings-emby-password-hint" class="mw-emby-password-hint hidden" role="note">Hinweis: Kein App-Passwort gesetzt. Mutierende Emby-Anfragen bleiben im Heimnetz per Cross-Site-Herkunftsschutz abgesichert; optional kannst du im Tab „Sicherheit“ ein App-Passwort setzen.</div>
+  <div id="settings-emby-password-hint" class="mw-emby-password-hint hidden" role="note">Hinweis: Kein App-Passwort gesetzt. Mutierende Emby-Anfragen bleiben im Heimnetz per Cross-Site-Herkunftsschutz abgesichert; optional kannst du im Tab „System &amp; Schutz“ ein App-Passwort setzen.</div>
   <div id="settings-emby-fields" class="mw-emby-fields">
     <div class="mw-emby-field"><label for="settings-emby-url" class="mw-collections-form-label">Emby-Server-URL:</label><input type="url" id="settings-emby-url" class="mw-collections-form-input" placeholder="http://192.168.178.10:8096" autocomplete="off"><p class="mw-collections-hint">Adresse deines Emby-Servers im Heimnetz oder Tailscale, z.&nbsp;B. <code>http://192.168.178.10:8096</code>.</p></div>
     <div class="masked-key-field mw-emby-field" data-field-id="settings-emby-api-key">
@@ -1383,426 +1420,398 @@
     </div>
   </div>
 </div>
-                    </div>
 
-                    <!-- TAB: DOCKER & HARDWARE -->
-                    <div id="settings-tab-docker-hardware" class="settings-tab-panel hidden">
-                        <div class="form-group" style="margin-bottom: 20px;">
-                            <span class="form-label-style">Hardware-Encoding Diagnose:</span>
-                            <p style="font-size: 0.9em; color: var(--text-muted); margin-bottom: 10px;">Überprüft die Verfügbarkeit von VAAPI Hardware-Beschleunigung im aktuellen System.</p>
+                            <!-- Benachrichtigungen -->
+                            <div class="form-group inline-style-128" style="margin-top: 24px;">
+                                <span class="form-label-style">Benachrichtigungen:</span>
+                                <div class="inline-style-129">
+                                    <!-- macOS System Notifications -->
+                                    <div class="inline-style-130 mw-desktop-only">
+                                        <label class="checkbox-container inline-style-34" for="settings-notify-macos" >
+                                            <input type="checkbox" id="settings-notify-macos">
+                                            <span class="checkmark"></span> macOS Systembenachrichtigung senden
+                                        </label>
+                                        <div class="inline-style-131">
+                                            <label for="settings-notify-min-size-macos" class="inline-style-132">ab Job-Größe:</label>
+                                            <input type="number" id="settings-notify-min-size-macos" min="0" value="10" class="inline-style-133">
+                                            <span class="inline-style-134">GB</span>
+                                        </div>
+                                    </div>
 
-                            <div id="hardware-diagnostics-container" style="background: var(--bg-surface-2); border: 1px solid var(--border-light); border-radius: 6px; padding: 15px; margin-top: 10px;">
-                                <div style="display: flex; flex-direction: column; gap: 8px;" id="hardware-diagnostics-list">
-                                    <div style="display: flex; align-items: center; gap: 10px;">
-                                        <span class="status-indicator loading"></span>
-                                        <span>Lade Diagnose-Daten...</span>
+                                    <!-- Telegram -->
+                                    <div class="inline-style-135">
+                                        <div class="inline-style-136">
+                                            <label class="checkbox-container inline-style-34" for="settings-notify-telegram" >
+                                                <input type="checkbox" id="settings-notify-telegram">
+                                                <span class="checkmark"></span> Telegram-Nachricht senden
+                                            </label>
+                                            <div class="inline-style-131">
+                                                <label for="settings-notify-min-size-telegram" class="inline-style-132">ab Job-Größe:</label>
+                                                <input type="number" id="settings-notify-min-size-telegram" min="0" value="10" class="inline-style-133">
+                                                <span class="inline-style-134">GB</span>
+                                            </div>
+                                        </div>
+                                        <div class="inline-style-137">
+                                            <div class="inline-style-138 masked-key-field" data-field-id="settings-telegram-token">
+                                                <label for="settings-telegram-token" class="inline-style-134">Bot Token:</label>
+                                                <div class="masked-key-input-wrapper">
+                                                    <input type="text" id="settings-telegram-token" class="inline-style-40 masked-key-input" placeholder="z.B. 123456:ABC-DEF..." aria-describedby="settings-telegram-token-helper settings-telegram-token-error">
+                                                    <button type="button" class="masked-key-delete-btn" id="settings-telegram-token-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
+                                                    <span class="masked-key-badge" id="settings-telegram-token-badge" aria-hidden="true">○</span>
+                                                </div>
+                                                <div class="masked-key-confirm" id="settings-telegram-token-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
+                                                    <span class="masked-key-confirm-text">Key wirklich löschen?</span>
+                                                    <button type="button" class="btn-confirm-delete" id="settings-telegram-token-confirm-yes">Löschen</button>
+                                                    <button type="button" class="btn-confirm-cancel" id="settings-telegram-token-confirm-no">Abbrechen</button>
+                                                </div>
+                                                <span class="masked-key-helper" id="settings-telegram-token-helper">Erstellen über @BotFather auf Telegram</span>
+                                                <span class="masked-key-error" id="settings-telegram-token-error" role="alert" aria-live="polite"></span>
+                                            </div>
+                                            <div class="inline-style-139 masked-key-field" data-field-id="settings-telegram-chat-id">
+                                                <label class="inline-style-134" for="settings-telegram-chat-id">Chat ID:</label>
+                                                <div class="masked-key-input-wrapper">
+                                                    <input type="text" id="settings-telegram-chat-id" class="inline-style-40 masked-key-input" placeholder="z.B. -100123456789" aria-describedby="settings-telegram-chat-id-helper settings-telegram-chat-id-error">
+                                                    <button type="button" class="masked-key-delete-btn" id="settings-telegram-chat-id-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
+                                                    <span class="masked-key-badge" id="settings-telegram-chat-id-badge" aria-hidden="true">○</span>
+                                                </div>
+                                                <div class="masked-key-confirm" id="settings-telegram-chat-id-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
+                                                    <span class="masked-key-confirm-text">Key wirklich löschen?</span>
+                                                    <button type="button" class="btn-confirm-delete" id="settings-telegram-chat-id-confirm-yes">Löschen</button>
+                                                    <button type="button" class="btn-confirm-cancel" id="settings-telegram-chat-id-confirm-no">Abbrechen</button>
+                                                </div>
+                                                <span class="masked-key-helper" id="settings-telegram-chat-id-helper">Für Gruppen: ID beginnt mit -100. Nutze @userinfobot.</span>
+                                                <span class="masked-key-error" id="settings-telegram-chat-id-error" role="alert" aria-live="polite"></span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- WhatsApp -->
+                                    <div class="inline-style-135">
+                                        <div class="inline-style-136">
+                                            <label class="checkbox-container inline-style-34" for="settings-notify-whatsapp" >
+                                                <input type="checkbox" id="settings-notify-whatsapp">
+                                                <span class="checkmark"></span> WhatsApp-Nachricht senden (CallMeBot)
+                                            </label>
+                                            <div class="inline-style-131">
+                                                <label for="settings-notify-min-size-whatsapp" class="inline-style-132">ab Job-Größe:</label>
+                                                <input type="number" id="settings-notify-min-size-whatsapp" min="0" value="10" class="inline-style-133">
+                                                <span class="inline-style-134">GB</span>
+                                            </div>
+                                        </div>
+                                        <div class="inline-style-137">
+                                            <div class="inline-style-138 masked-key-field" data-field-id="settings-whatsapp-apikey">
+                                                <label for="settings-whatsapp-apikey" class="inline-style-134">API Key:</label>
+                                                <div class="masked-key-input-wrapper">
+                                                    <input type="text" id="settings-whatsapp-apikey" class="inline-style-40 masked-key-input" placeholder="apikey von CallMeBot" aria-describedby="settings-whatsapp-apikey-helper settings-whatsapp-apikey-error">
+                                                    <button type="button" class="masked-key-delete-btn" id="settings-whatsapp-apikey-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
+                                                    <span class="masked-key-badge" id="settings-whatsapp-apikey-badge" aria-hidden="true">○</span>
+                                                </div>
+                                                <div class="masked-key-confirm" id="settings-whatsapp-apikey-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
+                                                    <span class="masked-key-confirm-text">Key wirklich löschen?</span>
+                                                    <button type="button" class="btn-confirm-delete" id="settings-whatsapp-apikey-confirm-yes">Löschen</button>
+                                                    <button type="button" class="btn-confirm-cancel" id="settings-whatsapp-apikey-confirm-no">Abbrechen</button>
+                                                </div>
+                                                <span class="masked-key-helper" id="settings-whatsapp-apikey-helper">API-Key aus der CallMeBot-App</span>
+                                                <span class="masked-key-error" id="settings-whatsapp-apikey-error" role="alert" aria-live="polite"></span>
+                                            </div>
+                                            <div class="inline-style-139 masked-key-field" data-field-id="settings-whatsapp-phone">
+                                                <label for="settings-whatsapp-phone" class="inline-style-134">Handynummer:</label>
+                                                <div class="masked-key-input-wrapper">
+                                                    <input type="text" id="settings-whatsapp-phone" class="inline-style-40 masked-key-input" placeholder="+49123456789" aria-describedby="settings-whatsapp-phone-helper settings-whatsapp-phone-error">
+                                                    <button type="button" class="masked-key-delete-btn" id="settings-whatsapp-phone-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
+                                                    <span class="masked-key-badge" id="settings-whatsapp-phone-badge" aria-hidden="true">○</span>
+                                                </div>
+                                                <div class="masked-key-confirm" id="settings-whatsapp-phone-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
+                                                    <span class="masked-key-confirm-text">Key wirklich löschen?</span>
+                                                    <button type="button" class="btn-confirm-delete" id="settings-whatsapp-phone-confirm-yes">Löschen</button>
+                                                    <button type="button" class="btn-confirm-cancel" id="settings-whatsapp-phone-confirm-no">Abbrechen</button>
+                                                </div>
+                                                <span class="masked-key-helper" id="settings-whatsapp-phone-helper">Internationales Format, z.B. +49 für Deutschland</span>
+                                                <span class="masked-key-error" id="settings-whatsapp-phone-error" role="alert" aria-live="polite"></span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="inline-style-140">
+                                        <label class="checkbox-container inline-style-34" for="settings-notify-only-end" >
+                                            <input type="checkbox" id="settings-notify-only-end" checked>
+                                            <span class="checkmark"></span> Nur am Ende des gesamten Jobs benachrichtigen
+                                        </label>
                                     </div>
                                 </div>
                             </div>
                         </div>
+                    </div>
 
-                        <hr style="border-color: var(--border-light); margin: 25px 0;">
-
-                        <div class="form-group" style="margin-bottom: 20px;">
-                            <span class="form-label-style">Papierkorb & Quarantäne (Docker):</span>
-                            <p style="font-size: 0.9em; color: var(--text-muted); margin-bottom: 15px;">
-                                Steuert die automatische und manuelle Bereinigung des Anwendungs-Papierkorbs (`.medienwerkzeug-trash`).
-                            </p>
-
-                            <!-- Settings -->
-                            <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px;">
-                                <label class="checkbox-container" for="settings-trash-auto-empty">
-                                    <input type="checkbox" id="settings-trash-auto-empty">
-                                    <span class="checkmark"></span> Automatische Bereinigung aktivieren
-                                </label>
-
-                                <div style="display: flex; align-items: center; gap: 10px; padding-left: 28px;">
-                                    <label for="settings-trash-retention-days" style="font-size: 0.9em;">Elemente aufbewahren für:</label>
-                                    <input type="number" id="settings-trash-retention-days" min="0" value="7" style="width: 70px; padding: 4px 8px; background: var(--bg-surface); border: 1px solid var(--border-light); border-radius: 4px; color: var(--text);">
-                                    <span style="font-size: 0.9em; color: var(--text-muted);">Tage</span>
+                    <!-- TAB 3: VERARBEITUNG & ANSICHT -->
+                    <div id="settings-tab-appearance" class="settings-tab-panel hidden" hidden="until-found" role="tabpanel" aria-labelledby="settings-tab-btn-appearance">
+                        <div class="settings-tab-panel-inner">
+                            <div class="form-group inline-style-128" >
+                                <span class="form-label-style">Farbthema (App Design):</span>
+                                <p class="inline-style-121">Passe das Aussehen des Medienwerkzeugs nach deinem Geschmack an. Änderungen werden direkt übernommen und gespeichert.</p>
+                                <div class="mw-theme-select-row">
+                                    <select id="settings-app-theme" class="inline-style-141">
+                                        <option value="deep-space">🌌 Deep Space (Standard)</option>
+                                        <option value="nordic-slate">🏔️ Nordic Slate (Kühles Anthrazit)</option>
+                                        <option value="amber-warmth">🍂 Amber Warmth (Gemütliches Braun)</option>
+                                        <option value="apple-black">🍎 Apple Obsidian (MacBook Pro Schwarz)</option>
+                                        <option value="superfood-light">🌸 Superfood Light (Sagenhaft Fruchtig)</option>
+                                    </select>
+                                    <span id="settings-app-theme-saved" class="mw-theme-autosave-saved hidden" role="status" aria-live="polite">✓ Gespeichert</span>
                                 </div>
+                                <div id="settings-app-theme-error" class="hidden theme-autosave-error"></div>
                             </div>
 
-                            <!-- Actions & Stats -->
-                            <div style="background: var(--bg-surface-2); border: 1px solid var(--border-light); border-radius: 6px; padding: 15px;">
-                                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
+                            <div class="form-group inline-style-120" >
+                                <span class="form-label-style">Video-Umwandlung (Smart-Konvertierung):</span>
+                                <p class="inline-style-121">Steuert die automatische Aktivierung der H.265-Konvertierung beim Laden von Projekten basierend auf dem vorhandenen Videoformat.</p>
+                                <label class="checkbox-container" for="settings-smart-conversion-default">
+                                    <input type="checkbox" id="settings-smart-conversion-default" checked>
+                                    <span class="checkmark"></span> Konvertierung standardmäßig aktivieren bei ineffizienten Quellformaten (z. B. H.264)
+                                </label>
+                            </div>
+
+                            <div class="form-group inline-style-120" >
+                                <span class="form-label-style">Zusammenführungs-Bestätigung:</span>
+                                <p class="inline-style-121">Setze die Bestätigungsabfrage zurück, falls du "Zukünftig nicht mehr fragen" beim Zusammenführen von Ordnern gewählt hast.</p>
+                                <button type="button" id="btn-reset-merge-confirm" class="btn btn-secondary btn-sm" style="margin-top: 6px; display: inline-flex; align-items: center; gap: 6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Bestätigungs-Abfragen reaktivieren</button>
+                            </div>
+
+                            <!-- Speicherplatz-Wächter für Arbeitsordner -->
+                            <div class="form-group inline-style-128" style="margin-top: 24px;">
+                                <span class="form-label-style">Speicherplatz-Wächter für Arbeitsordner:</span>
+                                <div class="inline-style-129">
+                                    <div class="inline-style-130">
+                                        <label class="checkbox-container inline-style-34" for="set-monitor-enabled">
+                                            <input type="checkbox" id="set-monitor-enabled">
+                                            <span class="checkmark"></span> Überwachung aktivieren
+                                        </label>
+                                        <p class="inline-style-118" style="margin-top:4px;">Warnt, wenn Inbox oder Outbox zu groß werden</p>
+                                    </div>
+                                    <div class="inline-style-135">
+                                        <div class="inline-style-131">
+                                            <label for="set-monitor-inbox-gb" class="inline-style-132">Inbox Schwelle:</label>
+                                            <input type="number" id="set-monitor-inbox-gb" min="1" value="50" class="inline-style-133">
+                                            <span class="inline-style-134">GB</span>
+                                        </div>
+                                        <div class="inline-style-131">
+                                            <label for="set-monitor-outbox-gb" class="inline-style-132">Outbox Schwelle:</label>
+                                            <input type="number" id="set-monitor-outbox-gb" min="1" value="50" class="inline-style-133">
+                                            <span class="inline-style-134">GB</span>
+                                        </div>
+                                        <div class="inline-style-131">
+                                            <label for="set-monitor-interval" class="inline-style-132">Intervall (Minuten):</label>
+                                            <input type="number" id="set-monitor-interval" min="5" value="30" class="inline-style-133">
+                                        </div>
+                                    </div>
+                                    <div class="inline-style-135" style="margin-top: 12px; display: flex; gap: 16px; flex-wrap: wrap;">
+                                        <label class="checkbox-container inline-style-34 mw-desktop-only" for="set-monitor-notify-macos">
+                                            <input type="checkbox" id="set-monitor-notify-macos">
+                                            <span class="checkmark"></span> macOS Warnung
+                                        </label>
+                                        <label class="checkbox-container inline-style-34" for="set-monitor-notify-telegram">
+                                            <input type="checkbox" id="set-monitor-notify-telegram">
+                                            <span class="checkmark"></span> Telegram Warnung
+                                        </label>
+                                        <label class="checkbox-container inline-style-34" for="set-monitor-notify-whatsapp">
+                                            <input type="checkbox" id="set-monitor-notify-whatsapp">
+                                            <span class="checkmark"></span> WhatsApp Warnung
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TAB 4: SYSTEM & SCHUTZ -->
+                    <div id="settings-tab-security" class="settings-tab-panel hidden" hidden="until-found" role="tabpanel" aria-labelledby="settings-tab-btn-security">
+                        <div class="settings-tab-panel-inner">
+                            <!-- Heimnetz-Passwortschutz -->
+                            <div class="form-group inline-style-120">
+                                <span class="form-label-style">Heimnetz-Passwortschutz:</span>
+                                <p class="inline-style-121">Schütze den Zugriff auf das Medienwerkzeug im lokalen Netzwerk. Wenn kein Passwort gesetzt ist, ist die App für jeden im LAN frei zugänglich.</p>
+
+                                <div style="display: flex; flex-direction: column; gap: 15px; max-width: 500px; margin-top: 15px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); padding: 20px; border-radius: 8px;">
+                                    <div id="settings-password-status-area" style="font-weight: 500; font-size: 0.95em; color: var(--text-main); margin-bottom: 5px;">
+                                        Status: <span id="settings-password-status-text" style="color: #ef4444;">Ungeschützt (Kein Passwort gesetzt)</span>
+                                    </div>
+
+                                    <div class="form-group" id="settings-current-password-group" style="margin: 0;">
+                                        <label for="settings-current-password" style="font-size: 0.85em; margin-bottom: 5px; color: var(--text-muted);">Aktuelles Passwort:</label>
+                                        <input type="password" id="settings-current-password" placeholder="Aktuelles Passwort bestätigen..." style="width: 100%; box-sizing: border-box;">
+                                    </div>
+
+                                    <div class="form-group" style="margin: 0;">
+                                        <label for="settings-new-password" style="font-size: 0.85em; margin-bottom: 5px; color: var(--text-muted);">Neues Passwort (leer lassen zum Deaktivieren):</label>
+                                        <input type="password" id="settings-new-password" placeholder="Neues Passwort oder PIN..." style="width: 100%; box-sizing: border-box;">
+                                    </div>
+
+                                    <div id="settings-password-error-message" class="hidden" style="color: #ef4444; font-size: 0.85em;"></div>
+                                    <div id="settings-password-success-message" class="hidden" style="color: #10b981; font-size: 0.85em;"></div>
+
                                     <div>
-                                        <div style="font-weight: 500; font-size: 0.95em; margin-bottom: 4px;">Aktueller Status:</div>
-                                        <div id="trash-stats-text" style="font-size: 0.9em; color: var(--text-muted);">
-                                            Lade Papierkorb-Statistiken...
-                                        </div>
+                                        <button id="btn-update-password" class="btn btn-primary" type="button" style="font-weight: 600; display: inline-flex; align-items: center; gap: 6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-lock" style="height: 14px; width: 14px;"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Passwort aktualisieren</button>
                                     </div>
-                                    <div style="display: flex; gap: 10px;">
-                                        <button id="btn-trash-probe" class="btn btn-secondary btn-sm" type="button" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Prüfen</button>
-                                        <button id="btn-trash-cleanup" class="btn btn-danger btn-sm" type="button" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2" style="height: 14px; width: 14px;"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>Abgelaufene jetzt löschen</button>
-                                    </div>
-                                </div>
 
-                                <!-- Stuck Warning -->
-                                <div id="trash-stuck-warning" class="alert alert-warning hidden" style="margin-top: 15px; font-size: 0.85em; padding: 10px 15px; border-radius: 4px; display: flex; align-items: center; gap: 10px; background: rgba(243, 156, 18, 0.15); border: 1px solid rgba(243, 156, 18, 0.3); color: #f39c12;">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-triangle" style="display:inline-block; vertical-align:middle; margin-right: 6px; color: #f39c12;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg> <span>Löschvorgang läuft ungewöhnlich lange. Möglicherweise blockiert ein Netzwerk-Mount.</span>
-                                </div>
-
-                                <!-- Progress bar / detailed status -->
-                                <div id="trash-cleanup-progress" class="hidden" style="margin-top: 15px; padding-top: 15px; border-top: 1px solid var(--border-light);">
-                                    <div style="display: flex; justify-content: space-between; font-size: 0.85em; margin-bottom: 6px;">
-                                        <span id="trash-cleanup-status-title" style="font-weight: 500;">Bereinigung läuft...</span>
-                                        <span id="trash-cleanup-status-info" style="color: var(--text-muted);">0 gelöscht</span>
-                                    </div>
-                                    <div style="width: 100%; height: 6px; background: var(--bg-surface); border-radius: 3px; overflow: hidden;">
-                                        <div id="trash-cleanup-progress-bar" style="width: 0%; height: 100%; background: var(--accent); transition: width 0.3s;"></div>
+                                    <div id="settings-logout-area" class="hidden" style="margin-top: 15px; border-top: 1px solid var(--border-light); padding-top: 15px;">
+                                        <button id="btn-logout" class="btn btn-secondary" type="button" style="font-weight: 600; color: #ef4444; border-color: rgba(239, 68, 68, 0.25); display: inline-flex; align-items: center; gap: 6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-log-out" style="height: 14px; width: 14px;"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>Abmelden (Logout)</button>
                                     </div>
                                 </div>
                             </div>
-                        </div>
-                    </div>
 
-                    <!-- TAB 3: NOTIFICATIONS -->
-                    <div id="settings-tab-notifications" class="settings-tab-panel hidden">
-                        <div class="form-group inline-style-128" >
-                            <span class="form-label-style">Benachrichtigungen:</span>
-                            <div class="inline-style-129">
-                                <!-- macOS System Notifications -->
-                                <div class="inline-style-130">
-                                    <label class="checkbox-container inline-style-34" for="settings-notify-macos" >
-                                        <input type="checkbox" id="settings-notify-macos">
-                                        <span class="checkmark"></span> macOS Systembenachrichtigung senden
+                            <!-- Papierkorb & Quarantäne -->
+                            <div class="form-group" style="margin-top: 25px; margin-bottom: 20px; border-top: 1px solid var(--border-light); padding-top: 20px;">
+                                <span class="form-label-style">Papierkorb &amp; Quarantäne:</span>
+                                <p style="font-size: 0.9em; color: var(--text-muted); margin-bottom: 15px;">
+                                    Steuert die automatische und manuelle Bereinigung des Anwendungs-Papierkorbs für sicher entfernte Dateien.
+                                </p>
+
+                                <!-- Settings -->
+                                <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px;">
+                                    <label class="checkbox-container" for="settings-trash-auto-empty">
+                                        <input type="checkbox" id="settings-trash-auto-empty">
+                                        <span class="checkmark"></span> Automatische Bereinigung aktivieren
                                     </label>
-                                    <div class="inline-style-131">
-                                        <label for="settings-notify-min-size-macos" class="inline-style-132">ab Job-Größe:</label>
-                                        <input type="number" id="settings-notify-min-size-macos" min="0" value="10" class="inline-style-133">
-                                        <span class="inline-style-134">GB</span>
+
+                                    <div style="display: flex; align-items: center; gap: 10px; padding-left: 28px;">
+                                        <label for="settings-trash-retention-days" style="font-size: 0.9em;">Elemente aufbewahren für:</label>
+                                        <input type="number" id="settings-trash-retention-days" min="0" value="7" style="width: 70px; padding: 4px 8px; background: var(--bg-surface); border: 1px solid var(--border-light); border-radius: 4px; color: var(--text);">
+                                        <span style="font-size: 0.9em; color: var(--text-muted);">Tage</span>
                                     </div>
                                 </div>
 
-                                <!-- Telegram -->
-                                <div class="inline-style-135">
-                                    <div class="inline-style-136">
-                                        <label class="checkbox-container inline-style-34" for="settings-notify-telegram" >
-                                            <input type="checkbox" id="settings-notify-telegram">
-                                            <span class="checkmark"></span> Telegram-Nachricht senden
+                                <!-- Actions & Stats -->
+                                <div style="background: var(--bg-surface-2); border: 1px solid var(--border-light); border-radius: 6px; padding: 15px;">
+                                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
+                                        <div>
+                                            <div style="font-weight: 500; font-size: 0.95em; margin-bottom: 4px;">Aktueller Status:</div>
+                                            <div id="trash-stats-text" style="font-size: 0.9em; color: var(--text-muted);">
+                                                Lade Papierkorb-Statistiken...
+                                            </div>
+                                        </div>
+                                        <div style="display: flex; gap: 10px;">
+                                            <button id="btn-trash-probe" class="btn btn-secondary btn-sm" type="button" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search" style="height: 14px; width: 14px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>Prüfen</button>
+                                            <button id="btn-trash-cleanup" class="btn btn-danger btn-sm" type="button" style="display:inline-flex; align-items:center; gap:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-trash-2" style="height: 14px; width: 14px;"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>Abgelaufene jetzt löschen</button>
+                                        </div>
+                                    </div>
+
+                                    <!-- Stuck Warning -->
+                                    <div id="trash-stuck-warning" class="alert alert-warning hidden" style="margin-top: 15px; font-size: 0.85em; padding: 10px 15px; border-radius: 4px; display: flex; align-items: center; gap: 10px; background: rgba(243, 156, 18, 0.15); border: 1px solid rgba(243, 156, 18, 0.3); color: #f39c12;">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-triangle" style="display:inline-block; vertical-align:middle; margin-right: 6px; color: #f39c12;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg> <span>Löschvorgang läuft ungewöhnlich lange. Möglicherweise blockiert ein Netzwerk-Mount.</span>
+                                    </div>
+
+                                    <!-- Progress bar / detailed status -->
+                                    <div id="trash-cleanup-progress" class="hidden" style="margin-top: 15px; padding-top: 15px; border-top: 1px solid var(--border-light);">
+                                        <div style="display: flex; justify-content: space-between; font-size: 0.85em; margin-bottom: 6px;">
+                                            <span id="trash-cleanup-status-title" style="font-weight: 500;">Bereinigung läuft...</span>
+                                            <span id="trash-cleanup-status-info" style="color: var(--text-muted);">0 gelöscht</span>
+                                        </div>
+                                        <div style="width: 100%; height: 6px; background: var(--bg-surface); border-radius: 3px; overflow: hidden;">
+                                            <div id="trash-cleanup-progress-bar" style="width: 0%; height: 100%; background: var(--accent); transition: width 0.3s;"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Aktualisierung & Neustart -->
+                            <div class="form-group inline-style-120" id="settings-group-system-update" style="margin-top: 25px; border-top: 1px solid var(--border-light); padding-top: 20px;">
+                                <span class="form-label-style">Aktualisierung &amp; Neustart:</span>
+                                <p class="inline-style-121">Prüfe, ob eine Aktualisierung für die Medienwerkzeug-App bzw. das Docker-Image verfügbar ist, oder starte den Server bei Bedarf neu.</p>
+
+                                <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 15px; flex-wrap: wrap;">
+                                    <button type="button" id="btn-check-app-update" class="btn btn-primary btn-sm" style="display: inline-flex; align-items: center; gap: 6px;">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Auf Aktualisierung prüfen
+                                    </button>
+                                    <span id="app-update-status-badge" class="badge" style="display: none; padding: 4px 8px; border-radius: 4px; font-weight: 500; font-size: 0.85em;"></span>
+                                    <button type="button" id="btn-restart-server" class="btn btn-danger btn-sm inline-style-145" style="display: inline-flex; align-items: center; gap: 6px;">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-power" style="height: 12px; width: 12px;"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>Server neu starten
+                                    </button>
+                                </div>
+
+                                <div id="app-update-details-area" style="display: none; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); padding: 15px; border-radius: 8px; font-size: 0.9em; line-height: 1.5; margin-bottom: 10px;">
+                                    <div style="display: grid; grid-template-columns: 140px 1fr; gap: 8px;">
+                                        <span style="color: var(--text-muted);">Installierte Version:</span>
+                                        <span id="app-current-version-val" style="font-weight: 500;">-</span>
+                                        <span style="color: var(--text-muted);">Verfügbare Version:</span>
+                                        <span id="app-latest-version-val" style="font-weight: 500;">-</span>
+                                    </div>
+                                    <div id="app-update-instruction-box" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border-light);">
+                                        <span style="font-weight: 500; display: block; margin-bottom: 6px; color: var(--warning);">Empfohlener Update-Befehl:</span>
+                                        <code id="app-update-command-val" style="background: rgba(0,0,0,0.3); padding: 6px 10px; border-radius: 4px; font-family: monospace; display: block; word-break: break-all; color: #a3e635; border: 1px solid rgba(255,255,255,0.05);">-</code>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Erweitert: Hardware-Diagnose, Entwickler-Konsole, System-Werkzeuge & Telemetrie -->
+                            <details class="mw-settings-advanced">
+                                <summary class="mw-settings-advanced-summary">Diagnose, Entwickler-Konsole &amp; System-Werkzeuge</summary>
+                                <div class="mw-settings-advanced-body">
+                                    <div class="form-group" style="margin-bottom: 20px;">
+                                        <span class="form-label-style">Hardware-Encoding Diagnose:</span>
+                                        <p style="font-size: 0.9em; color: var(--text-muted); margin-bottom: 10px;">Überprüft die Verfügbarkeit von VAAPI Hardware-Beschleunigung im aktuellen System.</p>
+
+                                        <div id="hardware-diagnostics-container" style="background: var(--bg-surface-2); border: 1px solid var(--border-light); border-radius: 6px; padding: 15px; margin-top: 10px;">
+                                            <div style="display: flex; flex-direction: column; gap: 8px;" id="hardware-diagnostics-list">
+                                                <div style="display: flex; align-items: center; gap: 10px;">
+                                                    <span class="status-indicator loading"></span>
+                                                    <span>Lade Diagnose-Daten...</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="form-group inline-style-120" >
+                                        <span class="form-label-style">Debug-Modus (Konsole):</span>
+                                        <p class="inline-style-121">Steuert die Sichtbarkeit der Log-Konsole am unteren Bildschirmrand.</p>
+                                        <label class="checkbox-container" for="settings-show-console">
+                                            <input type="checkbox" id="settings-show-console">
+                                            <span class="checkmark"></span> Entwickler-Konsole dauerhaft einblenden
                                         </label>
-                                        <div class="inline-style-131">
-                                            <label for="settings-notify-min-size-telegram" class="inline-style-132">ab Job-Größe:</label>
-                                            <input type="number" id="settings-notify-min-size-telegram" min="0" value="10" class="inline-style-133">
-                                            <span class="inline-style-134">GB</span>
-                                        </div>
                                     </div>
-                                    <div class="inline-style-137">
-                                        <div class="inline-style-138 masked-key-field" data-field-id="settings-telegram-token">
-                                            <label for="settings-telegram-token" class="inline-style-134">Bot Token:</label>
-                                            <div class="masked-key-input-wrapper">
-                                                <input type="text" id="settings-telegram-token" class="inline-style-40 masked-key-input" placeholder="z.B. 123456:ABC-DEF..." aria-describedby="settings-telegram-token-helper settings-telegram-token-error">
-                                                <button type="button" class="masked-key-delete-btn" id="settings-telegram-token-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
-                                                <span class="masked-key-badge" id="settings-telegram-token-badge" aria-hidden="true">○</span>
-                                            </div>
-                                            <div class="masked-key-confirm" id="settings-telegram-token-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
-                                                <span class="masked-key-confirm-text">Key wirklich löschen?</span>
-                                                <button type="button" class="btn-confirm-delete" id="settings-telegram-token-confirm-yes">Löschen</button>
-                                                <button type="button" class="btn-confirm-cancel" id="settings-telegram-token-confirm-no">Abbrechen</button>
-                                            </div>
-                                            <span class="masked-key-helper" id="settings-telegram-token-helper">Erstellen über @BotFather auf Telegram</span>
-                                            <span class="masked-key-error" id="settings-telegram-token-error" role="alert" aria-live="polite"></span>
-                                        </div>
-                                        <div class="inline-style-139 masked-key-field" data-field-id="settings-telegram-chat-id">
-                                            <label class="inline-style-134" for="settings-telegram-chat-id">Chat ID:</label>
-                                            <div class="masked-key-input-wrapper">
-                                                <input type="text" id="settings-telegram-chat-id" class="inline-style-40 masked-key-input" placeholder="z.B. -100123456789" aria-describedby="settings-telegram-chat-id-helper settings-telegram-chat-id-error">
-                                                <button type="button" class="masked-key-delete-btn" id="settings-telegram-chat-id-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
-                                                <span class="masked-key-badge" id="settings-telegram-chat-id-badge" aria-hidden="true">○</span>
-                                            </div>
-                                            <div class="masked-key-confirm" id="settings-telegram-chat-id-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
-                                                <span class="masked-key-confirm-text">Key wirklich löschen?</span>
-                                                <button type="button" class="btn-confirm-delete" id="settings-telegram-chat-id-confirm-yes">Löschen</button>
-                                                <button type="button" class="btn-confirm-cancel" id="settings-telegram-chat-id-confirm-no">Abbrechen</button>
-                                            </div>
-                                            <span class="masked-key-helper" id="settings-telegram-chat-id-helper">Für Gruppen: ID beginnt mit -100. Nutze @userinfobot.</span>
-                                            <span class="masked-key-error" id="settings-telegram-chat-id-error" role="alert" aria-live="polite"></span>
-                                        </div>
-                                    </div>
-                                </div>
 
-                                <!-- WhatsApp -->
-                                <div class="inline-style-135">
-                                    <div class="inline-style-136">
-                                        <label class="checkbox-container inline-style-34" for="settings-notify-whatsapp" >
-                                            <input type="checkbox" id="settings-notify-whatsapp">
-                                            <span class="checkmark"></span> WhatsApp-Nachricht senden (CallMeBot)
+                                    <div class="form-group inline-style-120" >
+                                        <span class="form-label-style">System-Werkzeuge (Interne Tools):</span>
+                                        <p class="inline-style-121">Übersicht der internen System-Tools. (Bei Docker-Laufzeit sind diese fest im Image verbaut und werden über Container-Updates aktualisiert).</p>
+
+                                        <div class="inline-style-142">
+                                            <label for="settings-check-dependency-updates" class="inline-style-82 mw-desktop-only">
+                                                <input type="checkbox" id="settings-check-dependency-updates" class="inline-style-81">
+                                                <span>Abhängigkeiten beim Start auf Updates prüfen</span>
+                                            </label>
+                                            <button type="button" id="btn-check-dependencies" class="btn btn-secondary btn-sm inline-style-143" style="display: inline-flex; align-items: center; gap: 6px;">
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Jetzt prüfen
+                                            </button>
+                                        </div>
+
+                                        <!-- Status Grid Container -->
+                                        <div id="dependency-status-list" class="dependency-status-grid inline-style-144" >
+                                            <!-- Dynamically populated -->
+                                        </div>
+                                    </div>
+
+                                    <div class="form-group inline-style-120" style="margin-top: 20px; border-top: 1px solid var(--border-light); padding-top: 16px;">
+                                        <span class="form-label-style">Datenschutz &amp; Telemetrie:</span>
+                                        <p class="inline-style-121">Hilf mit, das Medienwerkzeug zu verbessern, indem du uns erlaubst, anonymisierte Telemetriedaten zu sammeln.</p>
+                                        <label class="checkbox-container" for="settings-telemetry-enabled">
+                                            <input type="checkbox" id="settings-telemetry-enabled">
+                                            <span class="checkmark"></span> Anonyme Telemetriedaten übertragen (Opt-In)
                                         </label>
-                                        <div class="inline-style-131">
-                                            <label for="settings-notify-min-size-whatsapp" class="inline-style-132">ab Job-Größe:</label>
-                                            <input type="number" id="settings-notify-min-size-whatsapp" min="0" value="10" class="inline-style-133">
-                                            <span class="inline-style-134">GB</span>
-                                        </div>
-                                    </div>
-                                    <div class="inline-style-137">
-                                        <div class="inline-style-138 masked-key-field" data-field-id="settings-whatsapp-apikey">
-                                            <label for="settings-whatsapp-apikey" class="inline-style-134">API Key:</label>
-                                            <div class="masked-key-input-wrapper">
-                                                <input type="text" id="settings-whatsapp-apikey" class="inline-style-40 masked-key-input" placeholder="apikey von CallMeBot" aria-describedby="settings-whatsapp-apikey-helper settings-whatsapp-apikey-error">
-                                                <button type="button" class="masked-key-delete-btn" id="settings-whatsapp-apikey-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
-                                                <span class="masked-key-badge" id="settings-whatsapp-apikey-badge" aria-hidden="true">○</span>
-                                            </div>
-                                            <div class="masked-key-confirm" id="settings-whatsapp-apikey-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
-                                                <span class="masked-key-confirm-text">Key wirklich löschen?</span>
-                                                <button type="button" class="btn-confirm-delete" id="settings-whatsapp-apikey-confirm-yes">Löschen</button>
-                                                <button type="button" class="btn-confirm-cancel" id="settings-whatsapp-apikey-confirm-no">Abbrechen</button>
-                                            </div>
-                                            <span class="masked-key-helper" id="settings-whatsapp-apikey-helper">API-Key aus der CallMeBot-App</span>
-                                            <span class="masked-key-error" id="settings-whatsapp-apikey-error" role="alert" aria-live="polite"></span>
-                                        </div>
-                                        <div class="inline-style-139 masked-key-field" data-field-id="settings-whatsapp-phone">
-                                            <label for="settings-whatsapp-phone" class="inline-style-134">Handynummer:</label>
-                                            <div class="masked-key-input-wrapper">
-                                                <input type="text" id="settings-whatsapp-phone" class="inline-style-40 masked-key-input" placeholder="+49123456789" aria-describedby="settings-whatsapp-phone-helper settings-whatsapp-phone-error">
-                                                <button type="button" class="masked-key-delete-btn" id="settings-whatsapp-phone-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
-                                                <span class="masked-key-badge" id="settings-whatsapp-phone-badge" aria-hidden="true">○</span>
-                                            </div>
-                                            <div class="masked-key-confirm" id="settings-whatsapp-phone-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
-                                                <span class="masked-key-confirm-text">Key wirklich löschen?</span>
-                                                <button type="button" class="btn-confirm-delete" id="settings-whatsapp-phone-confirm-yes">Löschen</button>
-                                                <button type="button" class="btn-confirm-cancel" id="settings-whatsapp-phone-confirm-no">Abbrechen</button>
-                                            </div>
-                                            <span class="masked-key-helper" id="settings-whatsapp-phone-helper">Internationales Format, z.B. +49 für Deutschland</span>
-                                            <span class="masked-key-error" id="settings-whatsapp-phone-error" role="alert" aria-live="polite"></span>
-                                        </div>
                                     </div>
                                 </div>
-
-                                <div class="inline-style-140">
-                                    <label class="checkbox-container inline-style-34" for="settings-notify-only-end" >
-                                        <input type="checkbox" id="settings-notify-only-end" checked>
-                                        <span class="checkmark"></span> Nur am Ende des gesamten Jobs benachrichtigen
-                                    </label>
-                                </div>
-                            </div>
-                        </div>
-
-
-                        <!-- API Keys (TMDb / TVDb) -->
-                        <div class="form-group inline-style-128" style="margin-top: 24px;">
-                            <span class="form-label-style">Metadaten API-Keys:</span>
-                            <div class="inline-style-129">
-                                <div class="inline-style-135">
-                                    <div class="inline-style-138 masked-key-field" data-field-id="settings-tmdb-key" style="margin-bottom: 10px;">
-                                        <label for="settings-tmdb-key" class="inline-style-134">TMDb API-Key:</label>
-                                        <div class="masked-key-input-wrapper">
-                                            <input type="text" id="settings-tmdb-key" class="inline-style-40 masked-key-input" placeholder="Lade Konfiguration..." aria-describedby="settings-tmdb-key-helper settings-tmdb-key-error">
-                                            <button type="button" class="masked-key-delete-btn" id="settings-tmdb-key-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
-                                            <span class="masked-key-badge" id="settings-tmdb-key-badge" aria-hidden="true">○</span>
-                                        </div>
-                                        <div class="masked-key-confirm" id="settings-tmdb-key-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
-                                            <span class="masked-key-confirm-text">Key wirklich löschen?</span>
-                                            <button type="button" class="btn-confirm-delete" id="settings-tmdb-key-confirm-yes">Löschen</button>
-                                            <button type="button" class="btn-confirm-cancel" id="settings-tmdb-key-confirm-no">Abbrechen</button>
-                                        </div>
-                                        <span class="masked-key-helper" id="settings-tmdb-key-helper">Kostenlos registrieren unter themoviedb.org</span>
-                                        <span class="masked-key-error" id="settings-tmdb-key-error" role="alert" aria-live="polite"></span>
-                                    </div>
-                                    <div class="inline-style-139 masked-key-field" data-field-id="settings-tvdb-key">
-                                        <label for="settings-tvdb-key" class="inline-style-134">TVDb API-Key:</label>
-                                        <div class="masked-key-input-wrapper">
-                                            <input type="text" id="settings-tvdb-key" class="inline-style-40 masked-key-input" placeholder="Lade Konfiguration..." aria-describedby="settings-tvdb-key-helper settings-tvdb-key-error">
-                                            <button type="button" class="masked-key-delete-btn" id="settings-tvdb-key-delete" title="Key löschen" aria-label="Key löschen" style="display: none;">&times;</button>
-                                            <span class="masked-key-badge" id="settings-tvdb-key-badge" aria-hidden="true">○</span>
-                                        </div>
-                                        <div class="masked-key-confirm" id="settings-tvdb-key-confirm" style="display: none;" role="group" aria-label="Löschbestätigung">
-                                            <span class="masked-key-confirm-text">Key wirklich löschen?</span>
-                                            <button type="button" class="btn-confirm-delete" id="settings-tvdb-key-confirm-yes">Löschen</button>
-                                            <button type="button" class="btn-confirm-cancel" id="settings-tvdb-key-confirm-no">Abbrechen</button>
-                                        </div>
-                                        <span class="masked-key-helper" id="settings-tvdb-key-helper">Optional. Kostenlos registrieren unter thetvdb.com</span>
-                                        <span class="masked-key-error" id="settings-tvdb-key-error" role="alert" aria-live="polite"></span>
-                                    </div>
-                                    <p class="inline-style-118" style="margin-top: 8px;">Keys können hier oder direkt in der lokalen Config (z.B. <code>/config/.env</code>) gepflegt werden.</p>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Ordner-Überwachung (Inbox/Outbox) -->
-                        <div class="form-group inline-style-128" style="margin-top: 24px;">
-                            <span class="form-label-style">Ordner-Überwachung (Inbox/Outbox):</span>
-                            <div class="inline-style-129">
-                                <div class="inline-style-130">
-                                    <label class="checkbox-container inline-style-34" for="set-monitor-enabled">
-                                        <input type="checkbox" id="set-monitor-enabled">
-                                        <span class="checkmark"></span> Überwachung aktivieren
-                                    </label>
-                                    <p class="inline-style-118" style="margin-top:4px;">Warnt, wenn Ordner zu groß werden</p>
-                                </div>
-                                <div class="inline-style-135">
-                                    <div class="inline-style-131">
-                                        <label for="set-monitor-inbox-gb" class="inline-style-132">Inbox Schwelle:</label>
-                                        <input type="number" id="set-monitor-inbox-gb" min="1" value="50" class="inline-style-133">
-                                        <span class="inline-style-134">GB</span>
-                                    </div>
-                                    <div class="inline-style-131">
-                                        <label for="set-monitor-outbox-gb" class="inline-style-132">Outbox Schwelle:</label>
-                                        <input type="number" id="set-monitor-outbox-gb" min="1" value="50" class="inline-style-133">
-                                        <span class="inline-style-134">GB</span>
-                                    </div>
-                                    <div class="inline-style-131">
-                                        <label for="set-monitor-interval" class="inline-style-132">Intervall (Minuten):</label>
-                                        <input type="number" id="set-monitor-interval" min="5" value="30" class="inline-style-133">
-                                    </div>
-                                </div>
-                                <div class="inline-style-135" style="margin-top: 12px; display: flex; gap: 16px; flex-wrap: wrap;">
-                                    <label class="checkbox-container inline-style-34" for="set-monitor-notify-macos">
-                                        <input type="checkbox" id="set-monitor-notify-macos">
-                                        <span class="checkmark"></span> macOS Warnung
-                                    </label>
-                                    <label class="checkbox-container inline-style-34" for="set-monitor-notify-telegram">
-                                        <input type="checkbox" id="set-monitor-notify-telegram">
-                                        <span class="checkmark"></span> Telegram Warnung
-                                    </label>
-                                    <label class="checkbox-container inline-style-34" for="set-monitor-notify-whatsapp">
-                                        <input type="checkbox" id="set-monitor-notify-whatsapp">
-                                        <span class="checkmark"></span> WhatsApp Warnung
-                                    </label>
-                                </div>
-                            </div>
+                            </details>
                         </div>
                     </div>
 
-                    <!-- TAB 4: APPEARANCE & TOOLS -->
-                    <div id="settings-tab-appearance" class="settings-tab-panel hidden">
-                        <div class="form-group inline-style-128" >
-                            <span class="form-label-style">Farbthema (App Design):</span>
-                            <p class="inline-style-121">Passe das Aussehen des Medienwerkzeugs nach deinem Geschmack an.</p>
-                            <select id="settings-app-theme" class="inline-style-141">
-                                <option value="deep-space">🌌 Deep Space (Standard)</option>
-                                <option value="nordic-slate">🏔️ Nordic Slate (Kühles Anthrazit)</option>
-                                <option value="amber-warmth">🍂 Amber Warmth (Gemütliches Braun)</option>
-                                <option value="apple-black">🍎 Apple Obsidian (MacBook Pro Schwarz)</option>
-                                <option value="superfood-light">🌸 Superfood Light (Sagenhaft Fruchtig)</option>
-                            </select>
-                            <div id="settings-app-theme-error" class="hidden theme-autosave-error"></div>
+                    <!-- Sticky Save Bar (Zwei-Klassen-Speichern ohne alert()) -->
+                    <div id="settings-save-bar" class="mw-settings-save-bar">
+                        <div class="mw-settings-save-bar-status">
+                            <span id="settings-save-bar-text" class="mw-settings-save-bar-text">Alle Änderungen sind gespeichert.</span>
+                            <div id="settings-save-feedback" class="mw-settings-save-feedback hidden" role="status" aria-live="polite"></div>
                         </div>
-
-                        <div class="form-group inline-style-120" >
-                            <span class="form-label-style">Smart-Konvertierung:</span>
-                            <p class="inline-style-121">Steuert die automatische Aktivierung der H.265-Konvertierung beim Laden von Projekten basierend auf dem vorhandenen Videoformat.</p>
-                            <label class="checkbox-container" for="settings-smart-conversion-default">
-                                <input type="checkbox" id="settings-smart-conversion-default" checked>
-                                <span class="checkmark"></span> Konvertierung standardmäßig aktivieren bei ineffizienten Quellformaten (z. B. H.264)
-                            </label>
+                        <div class="mw-settings-save-bar-actions">
+                            <button type="button" id="btn-discard-settings" class="btn btn-secondary">Verwerfen</button>
+                            <button type="button" class="btn btn-accent btn-lg inline-style-147" id="btn-save-settings" style="display: inline-flex; align-items: center; gap: 8px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-save" style="height: 16px; width: 16px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Einstellungen speichern</button>
                         </div>
-
-                        <div class="form-group inline-style-120" >
-                            <span class="form-label-style">Debug-Modus (Konsole):</span>
-                            <p class="inline-style-121">Steuert die Sichtbarkeit der Log-Konsole am unteren Bildschirmrand.</p>
-                            <label class="checkbox-container" for="settings-show-console">
-                                <input type="checkbox" id="settings-show-console">
-                                <span class="checkmark"></span> Entwickler-Konsole dauerhaft einblenden
-                            </label>
-                        </div>
-
-                        <div class="form-group inline-style-120" >
-                            <span class="form-label-style">Zusammenführungs-Bestätigung:</span>
-                            <p class="inline-style-121">Setze die Bestätigungsabfrage zurück, falls du "Zukünftig nicht mehr fragen" beim Zusammenführen von Ordnern gewählt hast.</p>
-                            <button id="btn-reset-merge-confirm" class="btn btn-secondary btn-sm" style="margin-top: 6px; display: inline-flex; align-items: center; gap: 6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Bestätigungs-Abfragen reaktivieren</button>
-                        </div>
-
-                        <div class="form-group inline-style-120" id="settings-group-system-update">
-                            <span class="form-label-style">System-Update:</span>
-                            <p class="inline-style-121">Prüfe, ob eine Aktualisierung für die Medienwerkzeug-App bzw. das Docker-Image verfügbar ist.</p>
-
-                            <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 15px;">
-                                <button id="btn-check-app-update" class="btn btn-primary btn-sm" style="display: inline-flex; align-items: center; gap: 6px;">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Auf Aktualisierung prüfen
-                                </button>
-                                <span id="app-update-status-badge" class="badge" style="display: none; padding: 4px 8px; border-radius: 4px; font-weight: 500; font-size: 0.85em;"></span>
-                            </div>
-
-                            <div id="app-update-details-area" style="display: none; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); padding: 15px; border-radius: 8px; font-size: 0.9em; line-height: 1.5; margin-bottom: 10px;">
-                                <div style="display: grid; grid-template-columns: 140px 1fr; gap: 8px;">
-                                    <span style="color: var(--text-muted);">Installierte Version:</span>
-                                    <span id="app-current-version-val" style="font-weight: 500;">-</span>
-                                    <span style="color: var(--text-muted);">Verfügbare Version:</span>
-                                    <span id="app-latest-version-val" style="font-weight: 500;">-</span>
-                                </div>
-                                <div id="app-update-instruction-box" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border-light);">
-                                    <span style="font-weight: 500; display: block; margin-bottom: 6px; color: var(--warning);">Empfohlener Update-Befehl:</span>
-                                    <code id="app-update-command-val" style="background: rgba(0,0,0,0.3); padding: 6px 10px; border-radius: 4px; font-family: monospace; display: block; word-break: break-all; color: #a3e635; border: 1px solid rgba(255,255,255,0.05);">-</code>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="form-group inline-style-120" >
-                            <span class="form-label-style">Entwickler-Diagnose / Interne Tools:</span>
-                            <p class="inline-style-121">Übersicht der internen System-Tools. (Bei Docker-Laufzeit sind diese fest im Image verbaut und werden über Container-Updates aktualisiert).</p>
-
-                            <div class="inline-style-142">
-                                <label for="settings-check-dependency-updates" class="inline-style-82">
-                                    <input type="checkbox" id="settings-check-dependency-updates" class="inline-style-81">
-                                    <span>Abhängigkeiten beim Start auf Updates prüfen</span>
-                                </label>
-                                <button id="btn-check-dependencies" class="btn btn-secondary btn-sm inline-style-143" style="display: inline-flex; align-items: center; gap: 6px;">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Jetzt prüfen
-                                </button>
-                            </div>
-
-                            <!-- Status Grid Container -->
-                            <div id="dependency-status-list" class="dependency-status-grid inline-style-144" >
-                                <!-- Dynamically populated -->
-                            </div>
-                        </div>
-
-                        <div class="form-group inline-style-120" >
-                            <span class="form-label-style">System-Aktionen:</span>
-                            <p class="inline-style-121">Starte den Server neu, wenn die App hängt oder der Server blockiert ist.</p>
-                            <button id="btn-restart-server" class="btn btn-danger inline-style-145" style="display: inline-flex; align-items: center; gap: 6px;">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-power" style="height: 12px; width: 12px;"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>Server neu starten
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- TAB 5: SECURITY -->
-                    <div id="settings-tab-security" class="settings-tab-panel hidden">
-                        <div class="form-group inline-style-120">
-                            <span class="form-label-style">LAN-Zugriffsschutz (Passwort):</span>
-                            <p class="inline-style-121">Schütze den Zugriff auf das Medienwerkzeug im lokalen Netzwerk. Wenn kein Passwort gesetzt ist, ist die App für jeden im LAN frei zugänglich.</p>
-
-                            <div style="display: flex; flex-direction: column; gap: 15px; max-width: 500px; margin-top: 15px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-light); padding: 20px; border-radius: 8px;">
-                                <div id="settings-password-status-area" style="font-weight: 500; font-size: 0.95em; color: var(--text-main); margin-bottom: 5px;">
-                                    Status: <span id="settings-password-status-text" style="color: #ef4444;">Ungeschützt (Kein Passwort gesetzt)</span>
-                                </div>
-
-                                <div class="form-group" id="settings-current-password-group" style="margin: 0;">
-                                    <label for="settings-current-password" style="font-size: 0.85em; margin-bottom: 5px; color: var(--text-muted);">Aktuelles Passwort:</label>
-                                    <input type="password" id="settings-current-password" placeholder="Aktuelles Passwort bestätigen..." style="width: 100%; box-sizing: border-box;">
-                                </div>
-
-                                <div class="form-group" style="margin: 0;">
-                                    <label for="settings-new-password" style="font-size: 0.85em; margin-bottom: 5px; color: var(--text-muted);">Neues Passwort (leer lassen zum Deaktivieren):</label>
-                                    <input type="password" id="settings-new-password" placeholder="Neues Passwort oder PIN..." style="width: 100%; box-sizing: border-box;">
-                                </div>
-
-                                <div id="settings-password-error-message" class="hidden" style="color: #ef4444; font-size: 0.85em;"></div>
-                                <div id="settings-password-success-message" class="hidden" style="color: #10b981; font-size: 0.85em;"></div>
-
-                                <div>
-                                    <button id="btn-update-password" class="btn btn-primary" type="button" style="font-weight: 600; display: inline-flex; align-items: center; gap: 6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-lock" style="height: 14px; width: 14px;"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Passwort aktualisieren</button>
-                                </div>
-
-                                <div id="settings-logout-area" class="hidden" style="margin-top: 15px; border-top: 1px solid var(--border-light); padding-top: 15px;">
-                                    <button id="btn-logout" class="btn btn-secondary" type="button" style="font-weight: 600; color: #ef4444; border-color: rgba(239, 68, 68, 0.25); display: inline-flex; align-items: center; gap: 6px;"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-log-out" style="height: 14px; width: 14px;"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>Abmelden (Logout)</button>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="form-group inline-style-120" style="margin-top: 25px; border-top: 1px solid var(--border-light); padding-top: 20px;">
-                            <span class="form-label-style">Datenschutz & Telemetrie:</span>
-                            <p class="inline-style-121">Hilf mit, das Medienwerkzeug zu verbessern, indem du uns erlaubst, anonymisierte Telemetriedaten zu sammeln.</p>
-                            <label class="checkbox-container" for="settings-telemetry-enabled">
-                                <input type="checkbox" id="settings-telemetry-enabled">
-                                <span class="checkmark"></span> Anonyme Telemetriedaten übertragen (Opt-In)
-                            </label>
-                        </div>
-                    </div>
-
-                    <div class="inline-style-146">
-                        <button class="btn btn-accent btn-lg inline-style-147" id="btn-save-settings" style="display: inline-flex; align-items: center; gap: 8px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-save" style="height: 16px; width: 16px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Speichern</button>
                     </div>
                 </div>
             </div>
@@ -2311,7 +2320,22 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=154"></script>
+<!-- Settings Confirm Dialog (ROADMAP #121 E2) -->
+<dialog id="settings-confirm-dialog" class="mw-collections-dialog mw-settings-confirm-dialog" aria-labelledby="settings-confirm-title" aria-describedby="settings-confirm-message">
+    <div class="mw-collections-dialog-header">
+        <h2 id="settings-confirm-title" class="mw-collections-dialog-title">Bestätigung</h2>
+        <button type="button" id="btn-settings-confirm-close" class="btn btn-secondary btn-sm mw-collections-close-btn" aria-label="Dialog schließen">&times;</button>
+    </div>
+    <div class="mw-collections-dialog-body">
+        <p id="settings-confirm-message" class="mw-settings-confirm-message"></p>
+    </div>
+    <div class="mw-collections-dialog-footer">
+        <button type="button" id="btn-settings-confirm-cancel" class="btn btn-secondary">Abbrechen</button>
+        <button type="button" id="btn-settings-confirm-ok" class="btn btn-danger">Bestätigen</button>
+    </div>
+</dialog>
+
+    <script type="module" src="app.js?v=155"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">

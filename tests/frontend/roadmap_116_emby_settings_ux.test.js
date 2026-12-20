@@ -59,8 +59,8 @@ function mockDom(html = '') {
 }
 
 function bootApp({ settings, caps, testResponder }) {
-  const html = readRepo('gui/static/index.html'), s = html.indexOf('<div id="settings-tab-sync"'), e = html.indexOf('<!-- TAB: DOCKER & HARDWARE -->', s);
-  const doc = mockDom(`<select id="settings-app-theme"><option value="deep-space">D</option><option value="nordic-slate">N</option></select><div id="settings-app-theme-error" class="hidden"></div><input id="settings-inbox-dir" value="/downloads"><button id="btn-settings-browse-inbox" type="button">B</button><input id="settings-nas-root" value="${settings.nas_root || ''}">${html.slice(s, e)}<button id="btn-save-settings" type="button">Save</button>`);
+  const html = readRepo('gui/static/index.html'), s = html.indexOf('<div id="settings-tab-paths"'), e = html.indexOf('<!-- TAB 3: VERARBEITUNG & ANSICHT -->', s);
+  const doc = mockDom(`<select id="settings-app-theme"><option value="deep-space">D</option><option value="nordic-slate">N</option></select><div id="settings-app-theme-error" class="hidden"></div>${html.slice(s, e)}<button id="btn-save-settings" type="button">Save</button>`);
   const posts = [], tests = [], alerts = [], picks = [], noop = () => {};
   const fetch = async (u, o = {}) => {
     const url = String(u), m = (o.method || 'GET').toUpperCase();
@@ -360,7 +360,7 @@ test('E2-AK3: Guided Emby block (http TLS hide/reset, auto path mapping, no over
 test('E2-AK4: Storage & Sync labels (Docker/Desktop, NAS/Cloud), .nas-guided-setup & web picker without alert()', async () => {
   const html = readRepo('gui/static/index.html'), css = readRepo('gui/static/style.css'), D = 'body.runtime-docker #btn-settings-browse-';
   assert.ok(!/border:\s*1px solid orange/i.test(html) && html.includes('id="btn-docker-import-pick"') && html.includes('id="folder-picker-docker-hint"'));
-  assert.ok(!css.includes(`${D}inbox`) && !css.includes(`${D}outbox`) && css.includes(`${D}profiles`));
+  assert.ok(!css.includes(`${D}inbox`) && !css.includes(`${D}outbox`) && !html.includes('settings-profiles-path') && !css.includes('#btn-settings-browse-profiles'));
 
   const base = { media_server: 'emby', nas_root: '/media', import_sources: [], local_download_folders: [], sync_categories: [], storage_targets: [{ id: 'nas', name: 'NAS', type: 'nas', root_path: '/media', rclone_remote: '', enabled: true }, { id: 'pcloud', name: 'pCloud', type: 'pcloud', root_path: '', rclone_remote: 'pcloud:', enabled: true }] };
   const dEnv = bootApp({ settings: structuredClone(base), caps: { runtime: 'docker', capabilities: { open_local_folder: false } } });

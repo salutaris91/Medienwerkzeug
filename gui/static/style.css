@@ -2272,43 +2272,78 @@ input[type="range"]::-moz-range-thumb:hover {
 /* Settings Sub-Tabs Styling */
 .settings-tabs-nav {
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 25px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 4px;
+    margin-bottom: 24px;
     border-bottom: 1px solid var(--border-glass);
-    padding-bottom: 10px;
+    padding-bottom: 0;
+    scrollbar-width: thin;
 }
 
 .settings-tab-btn {
+    position: relative;
     background: transparent;
     border: none;
-    padding: 10px 16px;
+    padding: 10px 16px 13px;
     font-size: 13px;
     font-weight: 600;
     color: var(--text-muted);
     cursor: pointer;
-    border-radius: var(--radius-sm);
-    transition: background-color 0.2s, color 0.2s, transform 0.1s;
-    display: flex;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    transition: background-color 0.2s, color 0.2s;
+    display: inline-flex;
     align-items: center;
     gap: 6px;
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .settings-tab-btn:hover {
     color: var(--text-main);
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--bg-hover);
 }
 
-.settings-tab-btn.active {
-    color: var(--accent);
-    background: rgba(var(--accent-rgb, 139, 92, 246), 0.15);
-    box-shadow: 0 0 10px rgba(var(--accent-rgb, 139, 92, 246), 0.05);
+.settings-tab-btn:focus-visible {
+    outline: 2px solid var(--artwork-focus-ring, var(--primary));
+    outline-offset: -2px;
+}
+
+.settings-tab-btn.active,
+.settings-tab-btn[aria-selected="true"] {
+    color: var(--text-main);
+    background: transparent;
+}
+
+.settings-tab-btn.active::after,
+.settings-tab-btn[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    background: var(--accent);
+    border-radius: 3px 3px 0 0;
 }
 
 .settings-tab-panel {
-    animation: settingsFadeIn 0.3s ease-out;
-    padding-bottom: 60px;
+    animation: settingsFadeIn 0.25s ease-out;
+    padding-bottom: 24px;
+}
+
+.settings-tab-panel-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+@supports (content-visibility: hidden) {
+    .settings-tab-panel[hidden="until-found"].hidden {
+        display: block !important;
+        content-visibility: hidden;
+    }
 }
 
 @keyframes settingsFadeIn {
@@ -2911,7 +2946,7 @@ button.tooltip-trigger {
 body.runtime-docker .project-item-delete,
 body.runtime-docker .dup-delete,
 body.runtime-docker #btn-connect-nas,
-body.runtime-docker #btn-settings-browse-profiles,
+body.runtime-docker .mw-desktop-only,
 body.runtime-docker [for="settings-notify-macos"],
 body.runtime-docker [for="set-monitor-notify-macos"],
 body.runtime-docker [for="settings-open-outbox-finder"],
@@ -6019,3 +6054,28 @@ body.runtime-docker .docker-only-info.mw-docker-info-note { display: flex !impor
 .mw-collection-conflict-btn:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
 .mw-emby-auto-sync-option { margin-top: 2px; }
 @media (forced-colors: active) { .mw-collections-emby-status-chip, .mw-collection-conflict-card, .mw-collection-conflict-warning, .mw-collection-conflict-btn { border: 1px solid ButtonText; forced-color-adjust: auto; } }
+
+/* ==========================================================================
+   ROADMAP #121 E2: 4-Reiter-Einstellungen, Erweitert-Details & Sticky-Speicherleiste
+   ========================================================================== */
+.mw-settings-advanced { margin-top: 20px; border: 1px solid var(--border-glass); border-radius: var(--radius-md); background: var(--bg-card); padding: 12px 16px; }
+.mw-settings-advanced-summary { cursor: pointer; font-weight: 600; font-size: 0.92rem; color: var(--text-main); list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; user-select: none; }
+.mw-settings-advanced-summary::-webkit-details-marker { display: none; }
+.mw-settings-advanced-summary::after { content: "▾"; font-size: 0.85rem; color: var(--text-muted); transition: transform 0.15s ease; }
+.mw-settings-advanced[open] .mw-settings-advanced-summary::after { transform: rotate(180deg); }
+.mw-settings-advanced-summary:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 3px; border-radius: var(--radius-sm); }
+.mw-settings-advanced-body { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-glass); }
+.mw-theme-select-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mw-theme-autosave-saved { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border: 1px solid var(--collection-badge-synced-border); }
+.mw-settings-save-bar { position: sticky; bottom: 0; z-index: 20; margin-top: 24px; padding: 14px 18px; border-radius: var(--radius-md); border: 1px solid var(--border-glass); background: var(--bg-sticky); display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; box-shadow: var(--shadow-md); }
+.mw-settings-save-bar.is-dirty { border-color: var(--collection-badge-pending-border); }
+.mw-settings-save-bar-status { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 240px; }
+.mw-settings-save-bar-text { font-size: 0.86rem; color: var(--text-muted); font-weight: 500; }
+.mw-settings-save-bar.is-dirty .mw-settings-save-bar-text { color: var(--text-main); font-weight: 600; }
+.mw-settings-save-bar-actions { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0; }
+.mw-settings-save-feedback { font-size: 0.84rem; line-height: 1.4; padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-light); background: var(--collection-badge-info-bg); color: var(--collection-badge-info-fg); }
+.mw-settings-save-feedback.is-success { background: var(--collection-badge-synced-bg); color: var(--collection-badge-synced-fg); border-color: var(--collection-badge-synced-border); }
+.mw-settings-save-feedback.is-error { background: var(--collection-badge-conflict-bg); color: var(--collection-badge-conflict-fg); border-color: var(--collection-badge-conflict-border); }
+.mw-settings-save-feedback.is-info { background: var(--collection-badge-info-bg); color: var(--collection-badge-info-fg); border-color: var(--collection-badge-info-border); }
+dialog.mw-settings-confirm-dialog { max-width: 460px; }
+.mw-settings-confirm-message { margin: 0; font-size: 0.92rem; line-height: 1.5; color: var(--text-main); }

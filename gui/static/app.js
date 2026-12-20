@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=154';
-import { cleanSeriesName } from './js/utils.js?v=154';
-import { formatBytes } from './js/format.js?v=154';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=154';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=154';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=154';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=154';
-import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=154';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=154';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=154';
+import { applyTheme } from './js/theme.js?v=155';
+import { cleanSeriesName } from './js/utils.js?v=155';
+import { formatBytes } from './js/format.js?v=155';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=155';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=155';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=155';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=155';
+import { updateMwDataPanel, prepareSeriesPayload } from './js/nfo_ui.js?v=155';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=155';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=155';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=154';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=154';
+} from './js/nfo_editor.js?v=155';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=155';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -765,25 +765,33 @@ document.addEventListener("DOMContentLoaded", () => {
     const themeSelect = document.getElementById("settings-app-theme");
     if (themeSelect) {
         let themeSaveController = null;
+        let themeSavedTimer = null;
         themeSelect.addEventListener("change", async function() {
             const newTheme = this.value;
             applyTheme(newTheme);
 
             const themeError = document.getElementById("settings-app-theme-error");
+            const themeSaved = document.getElementById("settings-app-theme-saved");
             if (themeError) {
                 themeError.textContent = "";
                 themeError.classList.add("hidden");
             }
+            if (themeSaved) {
+                themeSaved.classList.add("hidden");
+            }
 
-            // Auto-save setting to backend settings.json
-            if (currentSettings) {
+            // Auto-save setting to backend settings.json (snapshot-isolated against unsaved drafts)
+            const baseSettings = (typeof savedSettingsSnapshot !== "undefined" && savedSettingsSnapshot) ? savedSettingsSnapshot : currentSettings;
+            if (baseSettings) {
                 if (themeSaveController) {
                     themeSaveController.abort();
                 }
                 themeSaveController = new AbortController();
                 const signal = themeSaveController.signal;
 
-                currentSettings.app_theme = newTheme;
+                if (currentSettings) {
+                    currentSettings.app_theme = newTheme;
+                }
                 try {
                     const keyFields = [
                         "tmdb_api_key",
@@ -795,11 +803,11 @@ document.addEventListener("DOMContentLoaded", () => {
                         "whatsapp_phone"
                     ];
                     const payload = {
-                        ...currentSettings,
+                        ...baseSettings,
                         app_theme: newTheme,
-                        import_sources: (currentSettings.import_sources || []).filter(s => s.trim() !== ""),
-                        sync_categories: (currentSettings.sync_categories || []).filter(c => c.id.trim() !== "" && c.name.trim() !== ""),
-                        local_download_folders: (currentSettings.local_download_folders || []).filter(f => f.path && f.path.trim() !== "")
+                        import_sources: (baseSettings.import_sources || []).filter(s => s.trim() !== ""),
+                        sync_categories: (baseSettings.sync_categories || []).filter(c => c.id.trim() !== "" && c.name.trim() !== ""),
+                        local_download_folders: (baseSettings.local_download_folders || []).filter(f => f.path && f.path.trim() !== "")
                     };
                     for (const k of keyFields) {
                         delete payload[k];
@@ -815,6 +823,18 @@ document.addEventListener("DOMContentLoaded", () => {
                         if (themeError) {
                             themeError.textContent = "Farbthema konnte nicht gespeichert werden.";
                             themeError.classList.remove("hidden");
+                        }
+                    } else {
+                        if (typeof savedSettingsSnapshot !== "undefined" && savedSettingsSnapshot) {
+                            savedSettingsSnapshot.app_theme = newTheme;
+                        }
+                        if (themeSaved) {
+                            themeSaved.textContent = "✓ Gespeichert";
+                            themeSaved.classList.remove("hidden");
+                            if (themeSavedTimer) clearTimeout(themeSavedTimer);
+                            themeSavedTimer = setTimeout(() => {
+                                themeSaved.classList.add("hidden");
+                            }, 1800);
                         }
                     }
                 } catch (e) {
@@ -6131,18 +6151,7 @@ function initEventListeners() {
     if (heroConnectNasBtn) {
         heroConnectNasBtn.addEventListener("click", async () => {
             if (heroConnectNasBtn.textContent.trim() === "Einrichten") {
-                const navSettings = document.getElementById("nav-settings-dashboard");
-                if (navSettings) {
-                    navSettings.click();
-                    setTimeout(() => {
-                        const syncTabBtn = document.querySelector('.settings-tab-btn[data-settings-tab="tab-sync"]');
-                        if (syncTabBtn) syncTabBtn.click();
-                        setTimeout(() => {
-                            const targetEl = document.getElementById("settings-storage-targets-container");
-                            if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth' });
-                        }, 100);
-                    }, 150);
-                }
+                openSettingsSection("settings-storage-targets-container");
                 return;
             }
             const originalText = heroConnectNasBtn.textContent;
@@ -6188,35 +6197,7 @@ function initEventListeners() {
         });
     }
 
-    // Settings Sub-Tabs navigation click listeners
-    const settingsTabButtons = document.querySelectorAll(".settings-tab-btn");
-    const settingsTabDescriptions = {
-        "tab-paths": "Passe die globalen Pfade für das Medienwerkzeug an. Diese Werte werden für das Importieren und Verschieben verwendet.",
-        "tab-sync": "Verwalte deine Speicherziele, Import-Quellen und Sync-Kategorien für die automatische Medienverteilung.",
-        "tab-notifications": "Konfiguriere, wann und wie du über abgeschlossene Verarbeitungen benachrichtigt wirst.",
-        "tab-appearance": "Passe das Erscheinungsbild der App an und verwalte die Abhängigkeiten zu externen CLI-Tools."
-    };
-    settingsTabButtons.forEach(btn => {
-        btn.addEventListener("click", () => {
-            const targetTabId = btn.getAttribute("data-settings-tab");
-
-            settingsTabButtons.forEach(b => b.classList.remove("active"));
-            btn.classList.add("active");
-
-            document.querySelectorAll(".settings-tab-panel").forEach(panel => {
-                if (panel.id === `settings-${targetTabId}`) {
-                    panel.classList.remove("hidden");
-                } else {
-                    panel.classList.add("hidden");
-                }
-            });
-
-            const descEl = document.getElementById("settings-tab-desc");
-            if (descEl && settingsTabDescriptions[targetTabId]) {
-                descEl.textContent = settingsTabDescriptions[targetTabId];
-            }
-        });
-    });
+    // Settings Sub-Tabs navigation is wired centrally via initSettingsTabNavigation() on DOMContentLoaded.
 
     // Refresh & Clean
     document.getElementById("btn-scan-project").addEventListener("click", () => scanProject(currentProject));
@@ -7281,7 +7262,303 @@ function initEventListeners() {
 // SETTINGS DASHBOARD LOGIC
 // ==========================================================================
 let currentSettings = { import_sources: [] };
+let savedSettingsSnapshot = null;
 let conversionRecommendations = null;
+
+const SETTINGS_TAB_ALIASES = {
+    "tab-paths": "tab-paths",
+    "settings-tab-paths": "tab-paths",
+    "tab-sync": "tab-sync",
+    "settings-tab-sync": "tab-sync",
+    "tab-notifications": "tab-sync",
+    "settings-tab-notifications": "tab-sync",
+    "tab-appearance": "tab-appearance",
+    "settings-tab-appearance": "tab-appearance",
+    "tab-security": "tab-security",
+    "settings-tab-security": "tab-security",
+    "tab-docker-hardware": "tab-security",
+    "settings-tab-docker-hardware": "tab-security"
+};
+
+const SETTINGS_TAB_DESCRIPTIONS = {
+    "tab-paths": "Lege fest, wo das Medienwerkzeug arbeitet, wo Filme und Serien gespeichert werden und welche Ordner importiert werden.",
+    "tab-sync": "Verbinde Film- und Serien-Datenbanken, deinen Medienserver sowie Benachrichtigungen.",
+    "tab-appearance": "Passe Farbthema, Video-Umwandlung und den Speicherplatz-Wächter für deine Arbeitsordner an.",
+    "tab-security": "Verwalte Passwortschutz, Papierkorb, Updates, Neustart und System-Diagnose."
+};
+
+const SETTINGS_BACKEND_FIELD_MAP = {
+    inbox_dir: "settings-inbox-dir",
+    outbox_dir: "settings-outbox-dir",
+    tmdb_api_key: "settings-tmdb-key",
+    tvdb_api_key: "settings-tvdb-key",
+    emby_api_key: "settings-emby-api-key",
+    emby_url: "settings-emby-url",
+    emby_enabled: "settings-emby-enabled",
+    emby_allow_self_signed: "settings-emby-allow-self-signed",
+    emby_auto_sync: "settings-emby-auto-sync",
+    emby_local_path_prefix: "settings-emby-local-prefix",
+    emby_remote_path_prefix: "settings-emby-remote-prefix",
+    telegram_token: "settings-telegram-token",
+    telegram_chat_id: "settings-telegram-chat-id",
+    whatsapp_apikey: "settings-whatsapp-apikey",
+    whatsapp_phone: "settings-whatsapp-phone",
+    media_server: "settings-media-server",
+    storage_targets: "settings-storage-targets-container",
+    import_sources: "settings-import-sources-container",
+    local_download_folders: "settings-local-folders-container",
+    sync_categories: "settings-sync-categories-container",
+    app_theme: "settings-app-theme",
+    trash_retention_days: "settings-trash-retention-days"
+};
+
+function cloneSettingsData(data) {
+    if (!data || typeof data !== "object") return {};
+    try {
+        if (typeof structuredClone === "function") return structuredClone(data);
+    } catch (_) {
+        // Fallback to JSON round-trip below
+    }
+    return JSON.parse(JSON.stringify(data));
+}
+
+function resolveSettingsTabId(tabOrLegacyId) {
+    const raw = String(tabOrLegacyId || "").trim();
+    return SETTINGS_TAB_ALIASES[raw] || "tab-paths";
+}
+
+function activateSettingsTab(tabOrLegacyId) {
+    const targetTabId = resolveSettingsTabId(tabOrLegacyId);
+    const buttons = document.querySelectorAll(".settings-tab-btn");
+    buttons.forEach(btn => {
+        const isActive = btn.getAttribute("data-settings-tab") === targetTabId;
+        btn.classList?.toggle?.("active", isActive);
+        btn.setAttribute?.("aria-selected", isActive ? "true" : "false");
+        btn.setAttribute?.("tabindex", isActive ? "0" : "-1");
+    });
+
+    document.querySelectorAll(".settings-tab-panel").forEach(panel => {
+        const isTarget = panel.id === `settings-${targetTabId}`;
+        if (isTarget) {
+            panel.classList?.remove?.("hidden");
+            panel.removeAttribute?.("hidden");
+        } else {
+            panel.classList?.add?.("hidden");
+            panel.setAttribute?.("hidden", "until-found");
+        }
+    });
+
+    const descEl = document.getElementById("settings-tab-desc");
+    if (descEl && SETTINGS_TAB_DESCRIPTIONS[targetTabId]) {
+        descEl.textContent = SETTINGS_TAB_DESCRIPTIONS[targetTabId];
+    }
+    return targetTabId;
+}
+
+function findSettingsTabForElement(el) {
+    let cur = el;
+    while (cur) {
+        if (cur.classList?.contains?.("settings-tab-panel") && cur.id?.startsWith?.("settings-")) {
+            return resolveSettingsTabId(cur.id);
+        }
+        cur = cur.parentNode;
+    }
+    return null;
+}
+
+function revealAncestorDetails(el) {
+    let cur = el?.parentNode;
+    while (cur) {
+        if (cur.tagName && cur.tagName.toLowerCase() === "details") {
+            cur.open = true;
+            cur.setAttribute?.("open", "");
+        }
+        cur = cur.parentNode;
+    }
+}
+
+function openSettingsSection(sectionOrTabId) {
+    const navSettings = document.getElementById("nav-settings-dashboard");
+    if (navSettings && typeof navSettings.click === "function") {
+        navSettings.click();
+    }
+    const rawId = String(sectionOrTabId || "").replace(/^#/, "").trim();
+    if (!rawId) {
+        return activateSettingsTab("tab-paths");
+    }
+    if (SETTINGS_TAB_ALIASES[rawId]) {
+        return activateSettingsTab(rawId);
+    }
+    const targetEl = document.getElementById(rawId);
+    const resolvedTab = findSettingsTabForElement(targetEl) || (
+        rawId === "settings-media-server" || rawId.startsWith("settings-emby-") || rawId.includes("tmdb") || rawId.includes("tvdb")
+            ? "tab-sync"
+            : "tab-paths"
+    );
+    activateSettingsTab(resolvedTab);
+    if (targetEl) {
+        revealAncestorDetails(targetEl);
+        if (typeof targetEl.scrollIntoView === "function") {
+            targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+    }
+    return resolvedTab;
+}
+
+function focusSettingsField(fieldOrId) {
+    const raw = String(fieldOrId || "").trim();
+    if (!raw) return null;
+    const baseKey = raw.replace(/\[[^\]]*\].*$/, "").split(".")[0];
+    const domId = document.getElementById(raw)
+        ? raw
+        : (SETTINGS_BACKEND_FIELD_MAP[raw] || SETTINGS_BACKEND_FIELD_MAP[baseKey] || raw);
+    const el = document.getElementById(domId);
+    if (!el) return null;
+    const tabId = findSettingsTabForElement(el);
+    if (tabId) {
+        activateSettingsTab(tabId);
+    }
+    revealAncestorDetails(el);
+    if (typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    const focusTarget = (typeof el.focus === "function" && ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName))
+        ? el
+        : el.querySelector?.("input, select, textarea, button") || el;
+    if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
+    }
+    return focusTarget;
+}
+
+function setSettingsDirty(isDirty) {
+    const saveBar = document.getElementById("settings-save-bar");
+    const statusText = document.getElementById("settings-save-bar-text");
+    const dirty = Boolean(isDirty);
+    if (saveBar) {
+        saveBar.classList?.toggle?.("is-dirty", dirty);
+    }
+    if (statusText) {
+        statusText.textContent = dirty
+            ? "Ungespeicherte Änderungen vorhanden."
+            : "Alle Änderungen sind gespeichert.";
+    }
+    if (dirty) {
+        const feedbackEl = document.getElementById("settings-save-feedback");
+        if (feedbackEl && feedbackEl.classList?.contains?.("is-success")) {
+            feedbackEl.textContent = "";
+            feedbackEl.classList.add("hidden");
+            feedbackEl.classList.remove("is-success", "is-error", "is-info");
+        }
+    }
+}
+
+function showSettingsFeedback(message, type = "info") {
+    const feedbackEl = document.getElementById("settings-save-feedback");
+    if (!feedbackEl) return;
+    feedbackEl.textContent = String(message || "");
+    feedbackEl.classList?.remove?.("hidden", "is-success", "is-error", "is-info");
+    if (type === "success") feedbackEl.classList?.add?.("is-success");
+    else if (type === "error") feedbackEl.classList?.add?.("is-error");
+    else feedbackEl.classList?.add?.("is-info");
+}
+
+function openSettingsConfirmDialog({
+    title = "Bestätigung",
+    message = "",
+    confirmLabel = "Bestätigen",
+    cancelLabel = "Abbrechen"
+} = {}) {
+    const dlg = document.getElementById("settings-confirm-dialog");
+    if (!dlg || typeof dlg.showModal !== "function") {
+        return Promise.resolve(false);
+    }
+    const titleEl = document.getElementById("settings-confirm-title");
+    const msgEl = document.getElementById("settings-confirm-message");
+    const okBtn = document.getElementById("btn-settings-confirm-ok");
+    const cancelBtn = document.getElementById("btn-settings-confirm-cancel");
+    const closeBtn = document.getElementById("btn-settings-confirm-close");
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (okBtn) okBtn.textContent = confirmLabel;
+    if (cancelBtn) cancelBtn.textContent = cancelLabel;
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (accepted) => {
+            if (settled) return;
+            settled = true;
+            okBtn?.removeEventListener?.("click", onOk);
+            cancelBtn?.removeEventListener?.("click", onCancel);
+            closeBtn?.removeEventListener?.("click", onCancel);
+            dlg.removeEventListener?.("close", onClose);
+            if (dlg.open && typeof dlg.close === "function") {
+                dlg.close(accepted ? "confirm" : "cancel");
+            }
+            resolve(accepted);
+        };
+        const onOk = () => finish(true);
+        const onCancel = () => finish(false);
+        const onClose = () => finish(false);
+
+        okBtn?.addEventListener?.("click", onOk);
+        cancelBtn?.addEventListener?.("click", onCancel);
+        closeBtn?.addEventListener?.("click", onCancel);
+        dlg.addEventListener?.("close", onClose);
+        try {
+            dlg.showModal();
+        } catch (_) {
+            finish(false);
+        }
+    });
+}
+
+function initSettingsTabNavigation() {
+    const tabList = document.querySelector(".settings-tabs-nav");
+    const tabButtons = Array.from(document.querySelectorAll(".settings-tab-btn"));
+    tabButtons.forEach((btn, idx) => {
+        btn.addEventListener("click", () => {
+            const targetTabId = btn.getAttribute("data-settings-tab");
+            activateSettingsTab(targetTabId);
+        });
+        btn.addEventListener("keydown", (e) => {
+            if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+            e.preventDefault();
+            let nextIdx = idx;
+            if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabButtons.length;
+            else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+            else if (e.key === "Home") nextIdx = 0;
+            else if (e.key === "End") nextIdx = tabButtons.length - 1;
+            const nextBtn = tabButtons[nextIdx];
+            if (nextBtn) {
+                activateSettingsTab(nextBtn.getAttribute("data-settings-tab"));
+                nextBtn.focus?.();
+            }
+        });
+    });
+
+    if (tabList && tabButtons.length > 0) {
+        const activeBtn = tabButtons.find(b => b.classList?.contains?.("active")) || tabButtons[0];
+        if (activeBtn) {
+            activateSettingsTab(activeBtn.getAttribute("data-settings-tab"));
+        }
+    }
+
+    document.querySelectorAll(".settings-tab-panel").forEach(panel => {
+        panel.addEventListener("beforematch", () => {
+            if (panel.id && panel.id.startsWith("settings-")) {
+                activateSettingsTab(panel.id);
+            }
+        });
+    });
+}
+
+if (typeof window !== "undefined") {
+    window.activateSettingsTab = activateSettingsTab;
+    window.openSettingsSection = openSettingsSection;
+    window.focusSettingsField = focusSettingsField;
+    window.openSettingsConfirmDialog = openSettingsConfirmDialog;
+}
 
 async function checkAppUpdate() {
     const btn = document.getElementById("btn-check-app-update");
@@ -7924,185 +8201,174 @@ async function loadHomeLibrarySummary() {
     }
 }
 
+function applySettingsToForm(settingsObj) {
+    if (!settingsObj) return;
+
+    // Startseite Pfadanzeigen befüllen
+    const inboxPathDisplay = document.getElementById("inbox-path-display");
+    const outboxPathDisplay = document.getElementById("outbox-path-display");
+    if (inboxPathDisplay) {
+        inboxPathDisplay.textContent = settingsObj.inbox_dir || "-";
+        inboxPathDisplay.title = settingsObj.inbox_dir || "";
+    }
+    if (outboxPathDisplay) {
+        outboxPathDisplay.textContent = settingsObj.outbox_dir || "-";
+        outboxPathDisplay.title = settingsObj.outbox_dir || "";
+    }
+
+    const inboxEl = document.getElementById("settings-inbox-dir");
+    if (inboxEl) inboxEl.value = settingsObj.inbox_dir || "";
+    const outboxEl = document.getElementById("settings-outbox-dir");
+    if (outboxEl) outboxEl.value = settingsObj.outbox_dir || "";
+
+    const checkDepUpdatesEl = document.getElementById("settings-check-dependency-updates");
+    if (checkDepUpdatesEl) {
+        checkDepUpdatesEl.checked = !!settingsObj.check_dependency_updates;
+    }
+
+    const setCheckbox = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = !!val;
+    };
+    const setInputVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.value = val !== undefined ? val : "";
+    };
+
+    setCheckbox("settings-open-outbox-finder", settingsObj.open_outbox_finder);
+    setCheckbox("settings-open-nas-finder", settingsObj.open_nas_finder);
+    setCheckbox("settings-open-pcloud-finder", settingsObj.open_pcloud_finder);
+
+    setCheckbox("settings-notify-macos", settingsObj.notify_macos);
+    setCheckbox("settings-notify-telegram", settingsObj.notify_telegram);
+
+    const tgTokenEl = document.getElementById("settings-telegram-token");
+    if (tgTokenEl) {
+        setupMaskedInput(tgTokenEl);
+        setMaskedInputValue(tgTokenEl, settingsObj.telegram_token, {
+            configured: "Hinterlegt",
+            unconfigured: "z.B. 123456:ABC-DEF..."
+        });
+    }
+    const tgChatIdEl = document.getElementById("settings-telegram-chat-id");
+    if (tgChatIdEl) {
+        setupMaskedInput(tgChatIdEl);
+        setMaskedInputValue(tgChatIdEl, settingsObj.telegram_chat_id, {
+            configured: "Hinterlegt",
+            unconfigured: "z.B. -100123456789"
+        });
+    }
+
+    setCheckbox("settings-notify-whatsapp", settingsObj.notify_whatsapp);
+
+    const waApiKeyEl = document.getElementById("settings-whatsapp-apikey");
+    if (waApiKeyEl) {
+        setupMaskedInput(waApiKeyEl);
+        setMaskedInputValue(waApiKeyEl, settingsObj.whatsapp_apikey, {
+            configured: "Hinterlegt",
+            unconfigured: "apikey von CallMeBot"
+        });
+    }
+    const waPhoneEl = document.getElementById("settings-whatsapp-phone");
+    if (waPhoneEl) {
+        setupMaskedInput(waPhoneEl);
+        setMaskedInputValue(waPhoneEl, settingsObj.whatsapp_phone, {
+            configured: "Hinterlegt",
+            unconfigured: "+49123456789"
+        });
+    }
+
+    const tmdbInput = document.getElementById("settings-tmdb-key");
+    if (tmdbInput) {
+        setupMaskedInput(tmdbInput);
+        setMaskedInputValue(tmdbInput, settingsObj.tmdb_api_key || "", {
+            configured: "Hinterlegt",
+            unconfigured: "Nicht konfiguriert (Metadaten eingeschränkt)"
+        });
+    }
+    const tvdbInput = document.getElementById("settings-tvdb-key");
+    if (tvdbInput) {
+        setupMaskedInput(tvdbInput);
+        setMaskedInputValue(tvdbInput, settingsObj.tvdb_api_key || "", {
+            configured: "Hinterlegt",
+            unconfigured: "Nicht konfiguriert (optional)"
+        });
+    }
+
+    setInputVal("settings-notify-min-size-macos", settingsObj.notify_min_size_macos !== undefined ? settingsObj.notify_min_size_macos : 10);
+    setInputVal("settings-notify-min-size-telegram", settingsObj.notify_min_size_telegram !== undefined ? settingsObj.notify_min_size_telegram : 10);
+    setInputVal("settings-notify-min-size-whatsapp", settingsObj.notify_min_size_whatsapp !== undefined ? settingsObj.notify_min_size_whatsapp : 10);
+    setCheckbox("settings-notify-only-end", settingsObj.notify_only_end !== false); // default to true
+
+    // Folder Monitor Settings
+    setCheckbox("set-monitor-enabled", settingsObj.folder_monitor_enabled !== false); // default true
+    setInputVal("set-monitor-inbox-gb", settingsObj.folder_monitor_inbox_threshold_gb !== undefined ? settingsObj.folder_monitor_inbox_threshold_gb : 50);
+    setInputVal("set-monitor-outbox-gb", settingsObj.folder_monitor_outbox_threshold_gb !== undefined ? settingsObj.folder_monitor_outbox_threshold_gb : 50);
+    setInputVal("set-monitor-interval", settingsObj.folder_monitor_interval_minutes !== undefined ? settingsObj.folder_monitor_interval_minutes : 30);
+
+    setCheckbox("set-monitor-notify-macos", settingsObj.folder_monitor_notify_macos !== false); // default true
+    setCheckbox("set-monitor-notify-telegram", !!settingsObj.folder_monitor_notify_telegram);
+    setCheckbox("set-monitor-notify-whatsapp", !!settingsObj.folder_monitor_notify_whatsapp);
+
+    setCheckbox("settings-smart-conversion-default", settingsObj.smart_conversion_default !== false); // default to true
+    setCheckbox("settings-show-console", settingsObj.show_console || false);
+    setCheckbox("settings-telemetry-enabled", !!settingsObj.telemetry_enabled);
+    applyConsoleVisibility(settingsObj.show_console || false);
+
+    let themeVal = settingsObj.app_theme || "deep-space";
+    if (themeVal === "apple-silver") themeVal = "apple-black";
+    setInputVal("settings-app-theme", themeVal);
+    applyTheme(themeVal);
+
+    setInputVal("settings-media-server", settingsObj.media_server || "");
+    setCheckbox("settings-emby-enabled", !!settingsObj.emby_enabled);
+    setInputVal("settings-emby-url", settingsObj.emby_url || "");
+    setCheckbox("settings-emby-allow-self-signed", !!settingsObj.emby_allow_self_signed);
+    setCheckbox("settings-emby-auto-sync", settingsObj.emby_auto_sync !== false);
+    setInputVal("settings-emby-local-prefix", settingsObj.emby_local_path_prefix || "");
+    setInputVal("settings-emby-remote-prefix", settingsObj.emby_remote_path_prefix || "");
+    const embyKeyEl = document.getElementById("settings-emby-api-key");
+    if (embyKeyEl) {
+        setupMaskedInput(embyKeyEl);
+        setMaskedInputValue(embyKeyEl, settingsObj.emby_api_key || "", {
+            configured: "Hinterlegt",
+            unconfigured: "Nicht konfiguriert"
+        });
+    }
+    setEmbyPathsPanelOpen(Boolean(String(settingsObj.emby_local_path_prefix || "").trim() || String(settingsObj.emby_remote_path_prefix || "").trim()));
+    updateEmbySettingsVisibility();
+
+    // Trash Settings
+    setCheckbox("settings-trash-auto-empty", !!settingsObj.trash_auto_empty);
+    setInputVal("settings-trash-retention-days", settingsObj.trash_retention_days !== undefined ? settingsObj.trash_retention_days : 7);
+
+    if (!settingsObj.import_sources) settingsObj.import_sources = [];
+    if (!settingsObj.sync_categories) settingsObj.sync_categories = [];
+    if (!settingsObj.local_download_folders) settingsObj.local_download_folders = [];
+    if (!settingsObj.storage_targets) settingsObj.storage_targets = [];
+    renderImportSources();
+    renderLocalFolders();
+    renderSyncCategories();
+    renderStorageTargets();
+    updateDestinationDropdowns();
+}
+
 async function loadSettings() {
     try {
         const response = await fetch("/api/settings");
         if (response.ok) {
             currentSettings = await response.json();
-
-            // Startseite Pfadanzeigen befüllen
-            const inboxPathDisplay = document.getElementById("inbox-path-display");
-            const outboxPathDisplay = document.getElementById("outbox-path-display");
-            if (inboxPathDisplay) {
-                inboxPathDisplay.textContent = currentSettings.inbox_dir || "-";
-                inboxPathDisplay.title = currentSettings.inbox_dir || "";
-            }
-            if (outboxPathDisplay) {
-                outboxPathDisplay.textContent = currentSettings.outbox_dir || "-";
-                outboxPathDisplay.title = currentSettings.outbox_dir || "";
-            }
-
-            const inboxEl = document.getElementById("settings-inbox-dir");
-            if (inboxEl) inboxEl.value = currentSettings.inbox_dir || "";
-            const outboxEl = document.getElementById("settings-outbox-dir");
-            if (outboxEl) outboxEl.value = currentSettings.outbox_dir || "";
-            const nasRootEl = document.getElementById("settings-nas-root");
-            if (nasRootEl) nasRootEl.value = currentSettings.nas_root || "";
-            const pcloudDirEl = document.getElementById("settings-pcloud-dir");
-            if (pcloudDirEl) pcloudDirEl.value = currentSettings.pcloud_dir || "";
-
-            const checkDepUpdatesEl = document.getElementById("settings-check-dependency-updates");
-            if (checkDepUpdatesEl) {
-                checkDepUpdatesEl.checked = !!currentSettings.check_dependency_updates;
-            }
-
-            const setCheckbox = (id, val) => {
-                const el = document.getElementById(id);
-                if (el) el.checked = !!val;
-            };
-            const setInputVal = (id, val) => {
-                const el = document.getElementById(id);
-                if (el) el.value = val !== undefined ? val : "";
-            };
-
-            setCheckbox("settings-open-outbox-finder", currentSettings.open_outbox_finder);
-            setCheckbox("settings-open-nas-finder", currentSettings.open_nas_finder);
-            setCheckbox("settings-open-pcloud-finder", currentSettings.open_pcloud_finder);
-
-            setCheckbox("settings-notify-macos", currentSettings.notify_macos);
-            setCheckbox("settings-notify-telegram", currentSettings.notify_telegram);
-
-            const tgTokenEl = document.getElementById("settings-telegram-token");
-            if (tgTokenEl) {
-                setupMaskedInput(tgTokenEl);
-                setMaskedInputValue(tgTokenEl, currentSettings.telegram_token, {
-                    configured: "Hinterlegt",
-                    unconfigured: "z.B. 123456:ABC-DEF..."
-                });
-            }
-            const tgChatIdEl = document.getElementById("settings-telegram-chat-id");
-            if (tgChatIdEl) {
-                setupMaskedInput(tgChatIdEl);
-                setMaskedInputValue(tgChatIdEl, currentSettings.telegram_chat_id, {
-                    configured: "Hinterlegt",
-                    unconfigured: "z.B. -100123456789"
-                });
-            }
-
-            setCheckbox("settings-notify-whatsapp", currentSettings.notify_whatsapp);
-
-            const waApiKeyEl = document.getElementById("settings-whatsapp-apikey");
-            if (waApiKeyEl) {
-                setupMaskedInput(waApiKeyEl);
-                setMaskedInputValue(waApiKeyEl, currentSettings.whatsapp_apikey, {
-                    configured: "Hinterlegt",
-                    unconfigured: "apikey von CallMeBot"
-                });
-            }
-            const waPhoneEl = document.getElementById("settings-whatsapp-phone");
-            if (waPhoneEl) {
-                setupMaskedInput(waPhoneEl);
-                setMaskedInputValue(waPhoneEl, currentSettings.whatsapp_phone, {
-                    configured: "Hinterlegt",
-                    unconfigured: "+49123456789"
-                });
-            }
-
-            setInputVal("settings-notify-min-size-macos", currentSettings.notify_min_size_macos !== undefined ? currentSettings.notify_min_size_macos : 10);
-            setInputVal("settings-notify-min-size-telegram", currentSettings.notify_min_size_telegram !== undefined ? currentSettings.notify_min_size_telegram : 10);
-            setInputVal("settings-notify-min-size-whatsapp", currentSettings.notify_min_size_whatsapp !== undefined ? currentSettings.notify_min_size_whatsapp : 10);
-            setCheckbox("settings-notify-only-end", currentSettings.notify_only_end !== false); // default to true
-
-            // Folder Monitor Settings
-            setCheckbox("set-monitor-enabled", currentSettings.folder_monitor_enabled !== false); // default true
-            setInputVal("set-monitor-inbox-gb", currentSettings.folder_monitor_inbox_threshold_gb !== undefined ? currentSettings.folder_monitor_inbox_threshold_gb : 50);
-            setInputVal("set-monitor-outbox-gb", currentSettings.folder_monitor_outbox_threshold_gb !== undefined ? currentSettings.folder_monitor_outbox_threshold_gb : 50);
-            setInputVal("set-monitor-interval", currentSettings.folder_monitor_interval_minutes !== undefined ? currentSettings.folder_monitor_interval_minutes : 30);
-
-            setCheckbox("set-monitor-notify-macos", currentSettings.folder_monitor_notify_macos !== false); // default true
-            setCheckbox("set-monitor-notify-telegram", !!currentSettings.folder_monitor_notify_telegram);
-            setCheckbox("set-monitor-notify-whatsapp", !!currentSettings.folder_monitor_notify_whatsapp);
-
-            setCheckbox("settings-smart-conversion-default", currentSettings.smart_conversion_default !== false); // default to true
-            setCheckbox("settings-show-console", currentSettings.show_console || false);
-            setCheckbox("settings-telemetry-enabled", !!currentSettings.telemetry_enabled);
-            applyConsoleVisibility(currentSettings.show_console || false);
-
-            let themeVal = currentSettings.app_theme || "deep-space";
-            if (themeVal === "apple-silver") themeVal = "apple-black";
-            setInputVal("settings-app-theme", themeVal);
-            applyTheme(themeVal);
-
-            setInputVal("settings-media-server", currentSettings.media_server || "");
-            setCheckbox("settings-emby-enabled", !!currentSettings.emby_enabled);
-            setInputVal("settings-emby-url", currentSettings.emby_url || "");
-            setCheckbox("settings-emby-allow-self-signed", !!currentSettings.emby_allow_self_signed);
-            setCheckbox("settings-emby-auto-sync", currentSettings.emby_auto_sync !== false);
-            setInputVal("settings-emby-local-prefix", currentSettings.emby_local_path_prefix || "");
-            setInputVal("settings-emby-remote-prefix", currentSettings.emby_remote_path_prefix || "");
-            const embyKeyEl = document.getElementById("settings-emby-api-key");
-            if (embyKeyEl) { setupMaskedInput(embyKeyEl); setMaskedInputValue(embyKeyEl, currentSettings.emby_api_key || "", { configured: "Hinterlegt", unconfigured: "Nicht konfiguriert" }); }
-            setEmbyPathsPanelOpen(Boolean(String(currentSettings.emby_local_path_prefix || "").trim() || String(currentSettings.emby_remote_path_prefix || "").trim()));
-            updateEmbySettingsVisibility();
-
-            // Trash Settings
-            setCheckbox("settings-trash-auto-empty", !!currentSettings.trash_auto_empty);
-            setInputVal("settings-trash-retention-days", currentSettings.trash_retention_days !== undefined ? currentSettings.trash_retention_days : 7);
-
-            // Stats loading
-            loadTrashStats();
-
             if (!currentSettings.import_sources) currentSettings.import_sources = [];
             if (!currentSettings.sync_categories) currentSettings.sync_categories = [];
             if (!currentSettings.local_download_folders) currentSettings.local_download_folders = [];
             if (!currentSettings.storage_targets) currentSettings.storage_targets = [];
-            renderImportSources();
-            renderLocalFolders();
-            renderSyncCategories();
-            renderStorageTargets();
-            updateDestinationDropdowns();
+            savedSettingsSnapshot = cloneSettingsData(currentSettings);
 
-            // Fetch API keys separately to populate settings fields
-            fetch('/api/keys')
-                .then(async res => {
-                    if (!res.ok) throw new Error("API keys fetch failed");
-                    return res.json();
-                })
-                .then(keys => {
-                    const tmdbInput = document.getElementById("settings-tmdb-key");
-                    if (tmdbInput) {
-                        setupMaskedInput(tmdbInput);
-                        setMaskedInputValue(tmdbInput, keys.TMDB_API_KEY || "", {
-                            configured: "Hinterlegt",
-                            unconfigured: "Nicht konfiguriert (Metadaten eingeschränkt)"
-                        });
-                    }
-                    const tvdbInput = document.getElementById("settings-tvdb-key");
-                    if (tvdbInput) {
-                        setupMaskedInput(tvdbInput);
-                        setMaskedInputValue(tvdbInput, keys.TVDB_API_KEY || "", {
-                            configured: "Hinterlegt",
-                            unconfigured: "Nicht konfiguriert (optional)"
-                        });
-                    }
-                })
-                .catch(e => {
-                    console.error("Error loading API keys:", e);
-                    const tmdbInput = document.getElementById("settings-tmdb-key");
-                    if (tmdbInput) {
-                        setupMaskedInput(tmdbInput);
-                        setMaskedInputValue(tmdbInput, "", {
-                            unconfigured: "Nicht konfiguriert (Fehler beim Laden)"
-                        });
-                    }
-                    const tvdbInput = document.getElementById("settings-tvdb-key");
-                    if (tvdbInput) {
-                        setupMaskedInput(tvdbInput);
-                        setMaskedInputValue(tvdbInput, "", {
-                            unconfigured: "Nicht konfiguriert (Fehler beim Laden)"
-                        });
-                    }
-                });
+            applySettingsToForm(currentSettings);
+            setSettingsDirty(false);
+
+            // Stats loading
+            loadTrashStats();
 
             checkDependencies(false);
             checkAppUpdate();
@@ -8955,6 +9221,7 @@ function renderStorageTargets() {
 
 function renderImportSources() {
     const container = document.getElementById("settings-import-sources-container");
+    if (!container) return;
     container.innerHTML = "";
 
     currentSettings.import_sources.forEach((source, index) => {
@@ -8972,7 +9239,7 @@ function renderImportSources() {
         input.style.background = "var(--bg-surface)";
         input.style.color = "var(--text-main)";
         input.value = source;
-        input.onchange = (e) => { currentSettings.import_sources[index] = e.target.value; };
+        input.onchange = (e) => { currentSettings.import_sources[index] = e.target.value; setSettingsDirty(true); };
 
         const browseBtn = document.createElement("button");
         browseBtn.className = "btn btn-secondary";
@@ -8988,6 +9255,7 @@ function renderImportSources() {
                 window.openFolderPicker(input.value || dockerRoot, dockerRoot, null, "Ordner für Downloads/Import auswählen", (selectedPath) => {
                     input.value = selectedPath;
                     currentSettings.import_sources[index] = selectedPath;
+                    setSettingsDirty(true);
                 });
             };
         } else {
@@ -8999,6 +9267,7 @@ function renderImportSources() {
                     if (data.path) {
                         input.value = data.path;
                         currentSettings.import_sources[index] = data.path;
+                        setSettingsDirty(true);
                     }
                 } catch (e) { console.error("Browse error:", e); }
             };
@@ -9009,6 +9278,7 @@ function renderImportSources() {
         removeBtn.textContent = "✕";
         removeBtn.onclick = () => {
             currentSettings.import_sources.splice(index, 1);
+            setSettingsDirty(true);
             renderImportSources();
         };
 
@@ -9498,6 +9768,8 @@ async function runEmbyConnectionTest() {
 
 // Bind Settings Events
 document.addEventListener("DOMContentLoaded", () => {
+    initSettingsTabNavigation();
+
     document.getElementById("settings-media-server")?.addEventListener("change", updateEmbySettingsVisibility);
     document.getElementById("settings-emby-enabled")?.addEventListener("change", updateEmbySettingsVisibility);
     document.getElementById("settings-emby-url")?.addEventListener("input", updateEmbySettingsVisibility);
@@ -9508,26 +9780,57 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     document.getElementById("btn-settings-emby-test")?.addEventListener("click", runEmbyConnectionTest);
 
-    const btnSaveSettings = document.getElementById("btn-save-settings");
-    if(btnSaveSettings) {
-        btnSaveSettings.addEventListener("click", async () => {
-            const KEY_FIELD_IDS = [
-                "settings-tmdb-key",
-                "settings-tvdb-key",
-                "settings-emby-api-key",
-                "settings-telegram-token",
-                "settings-telegram-chat-id",
-                "settings-whatsapp-apikey",
-                "settings-whatsapp-phone"
-            ];
+    const KEY_FIELD_IDS = [
+        "settings-tmdb-key",
+        "settings-tvdb-key",
+        "settings-emby-api-key",
+        "settings-telegram-token",
+        "settings-telegram-chat-id",
+        "settings-whatsapp-apikey",
+        "settings-whatsapp-phone"
+    ];
+    const IMMEDIATE_SAVE_FIELD_IDS = new Set([
+        "settings-app-theme",
+        "settings-current-password",
+        "settings-new-password"
+    ]);
+    const markSettingsDirtyFromEvent = (e) => {
+        const target = e?.target;
+        if (!target) return;
+        if (target.id && IMMEDIATE_SAVE_FIELD_IDS.has(target.id)) return;
+        if (target.closest?.("#settings-save-bar")) return;
+        setSettingsDirty(true);
+    };
+    const settingsViewEl = document.getElementById("view-settings");
+    if (settingsViewEl) {
+        settingsViewEl.addEventListener("input", markSettingsDirtyFromEvent);
+        settingsViewEl.addEventListener("change", markSettingsDirtyFromEvent);
+    }
+    KEY_FIELD_IDS.forEach((fieldId) => {
+        document.getElementById(`${fieldId}-confirm-yes`)?.addEventListener("click", () => setSettingsDirty(true));
+    });
 
+    const btnDiscardSettings = document.getElementById("btn-discard-settings");
+    if (btnDiscardSettings) {
+        btnDiscardSettings.addEventListener("click", () => {
+            if (savedSettingsSnapshot) {
+                currentSettings = cloneSettingsData(savedSettingsSnapshot);
+            }
+            applySettingsToForm(currentSettings);
+            setSettingsDirty(false);
+            showSettingsFeedback("Ungespeicherte Änderungen wurden verworfen.", "info");
+        });
+    }
+
+    const btnSaveSettings = document.getElementById("btn-save-settings");
+    if (btnSaveSettings) {
+        btnSaveSettings.addEventListener("click", async () => {
             // Validation Gate: Check all masked fields
             const validation = validateAllMaskedFields(KEY_FIELD_IDS);
             if (!validation.valid) {
                 const firstErr = validation.errors[0];
-                const el = document.getElementById(firstErr.fieldId);
-                if (el) el.focus();
-                alert("Fehler beim Speichern: " + firstErr.error);
+                focusSettingsField(firstErr.fieldId);
+                showSettingsFeedback("Fehler beim Speichern: " + firstErr.error, "error");
                 return;
             }
 
@@ -9543,8 +9846,6 @@ document.addEventListener("DOMContentLoaded", () => {
             const payload = {
                 inbox_dir: document.getElementById("settings-inbox-dir")?.value || "",
                 outbox_dir: document.getElementById("settings-outbox-dir")?.value || "",
-                nas_root: document.getElementById("settings-nas-root")?.value || "",
-                pcloud_dir: document.getElementById("settings-pcloud-dir")?.value || "",
                 check_dependency_updates: checkDepUpdatesEl ? checkDepUpdatesEl.checked : false,
 
                 trash_auto_empty: document.getElementById("settings-trash-auto-empty")?.checked || false,
@@ -9583,13 +9884,19 @@ document.addEventListener("DOMContentLoaded", () => {
                 folder_monitor_notify_telegram: document.getElementById("set-monitor-notify-telegram")?.checked || false,
                 folder_monitor_notify_whatsapp: document.getElementById("set-monitor-notify-whatsapp")?.checked || false,
 
-                import_sources: currentSettings.import_sources.filter(s => s.trim() !== ""),
-                sync_categories: currentSettings.sync_categories.filter(c => c.id.trim() !== "" && c.name.trim() !== ""),
+                import_sources: (currentSettings.import_sources || []).filter(s => s.trim() !== ""),
+                sync_categories: (currentSettings.sync_categories || []).filter(c => c.id.trim() !== "" && c.name.trim() !== ""),
                 local_download_folders: (currentSettings.local_download_folders || []).filter(f => f.path && f.path.trim() !== ""),
                 storage_targets: (currentSettings.storage_targets || []).filter(t => t.id && t.id.trim() !== "")
             };
 
-            // Dirty-tracking for settings credentials
+            // Atomic single-POST credential updates (only changed fields)
+            if ("settings-tmdb-key" in changed) {
+                payload.tmdb_api_key = changed["settings-tmdb-key"];
+            }
+            if ("settings-tvdb-key" in changed) {
+                payload.tvdb_api_key = changed["settings-tvdb-key"];
+            }
             if ("settings-telegram-token" in changed) {
                 payload.telegram_token = changed["settings-telegram-token"];
             }
@@ -9614,43 +9921,17 @@ document.addEventListener("DOMContentLoaded", () => {
                 });
 
                 if (response.ok) {
-                    const keyPayload = {};
-                    if ("settings-tmdb-key" in changed) {
-                        keyPayload.TMDB_API_KEY = changed["settings-tmdb-key"];
-                    }
-                    if ("settings-tvdb-key" in changed) {
-                        keyPayload.TVDB_API_KEY = changed["settings-tvdb-key"];
-                    }
-
-                    let keysSavedSuccessfully = true;
-                    if (Object.keys(keyPayload).length > 0) {
-                        try {
-                            const keysRes = await fetch('/api/keys', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify(keyPayload)
-                            });
-                            if (!keysRes.ok) {
-                                keysSavedSuccessfully = false;
-                            }
-                        } catch (ek) {
-                            console.error("Error saving keys:", ek);
-                            keysSavedSuccessfully = false;
-                        }
-                    }
-
-                    if (keysSavedSuccessfully) {
-                        alert("Einstellungen erfolgreich gespeichert!");
-                    } else {
-                        alert("Einstellungen gespeichert, aber Fehler beim Speichern der API-Keys.");
-                    }
-                    loadSettings(); // Reload
+                    showSettingsFeedback("✓ Einstellungen erfolgreich gespeichert.", "success");
+                    await loadSettings();
                 } else {
                     const errData = await response.json().catch(() => ({}));
-                    alert("Fehler beim Speichern der Einstellungen: " + (errData.error || response.statusText));
+                    if (errData && errData.field) {
+                        focusSettingsField(errData.field);
+                    }
+                    showSettingsFeedback("Fehler beim Speichern: " + (errData?.error || response.statusText || "Unbekannter Fehler"), "error");
                 }
             } catch (e) {
-                alert("Verbindungsfehler: " + e);
+                showSettingsFeedback("Verbindungsfehler beim Speichern: " + (e?.message || e), "error");
             }
         });
     }
@@ -9658,7 +9939,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const btnRestartServer = document.getElementById("btn-restart-server");
     if (btnRestartServer) {
         btnRestartServer.addEventListener("click", async () => {
-            if (!confirm("Bist du sicher, dass du den Server neu starten möchtest?")) {
+            const confirmed = await openSettingsConfirmDialog({
+                title: "Server neu starten",
+                message: "Bist du sicher, dass du den Server neu starten möchtest? Laufende Aufträge könnten unterbrochen werden.",
+                confirmLabel: "Server neu starten",
+                cancelLabel: "Abbrechen"
+            });
+            if (!confirmed) {
                 return;
             }
 
@@ -9673,9 +9960,10 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (response.ok) {
                     const data = await response.json();
                     if (data.status === "busy") {
-                        alert("Abgebrochen: " + data.message);
+                        showSettingsFeedback("Neustart abgebrochen: " + (data.message || "Aktiver Vorgang läuft."), "error");
                         restoreServerRestartButton(btnRestartServer);
                     } else if (data.status === "restarting") {
+                        showSettingsFeedback("Server startet neu… Warte auf Rückmeldung.", "info");
                         appendConsoleLog("[System]: Server startet neu... Warte auf Neustart.");
                         expandConsole();
                         const serverIsOnline = await waitForServerRestart();
@@ -9686,15 +9974,15 @@ document.addEventListener("DOMContentLoaded", () => {
                             }, 500);
                         } else {
                             appendConsoleLog("[System]: Neustart nach 60 Sekunden nicht abgeschlossen.");
-                            alert("Der Server wurde innerhalb von 60 Sekunden nicht wieder erreichbar. Bitte prüfe den Container-Status und die Server-Logs.");
+                            showSettingsFeedback("Der Server wurde innerhalb von 60 Sekunden nicht wieder erreichbar. Bitte prüfe den Container-Status und die Server-Logs.", "error");
                             restoreServerRestartButton(btnRestartServer);
                         }
                     } else {
-                        alert("Der Server hat den Neustart-Befehl nicht bestätigt.");
+                        showSettingsFeedback("Der Server hat den Neustart-Befehl nicht bestätigt.", "error");
                         restoreServerRestartButton(btnRestartServer);
                     }
                 } else {
-                    alert("Fehler beim Senden des Neustart-Befehls.");
+                    showSettingsFeedback("Fehler beim Senden des Neustart-Befehls.", "error");
                     restoreServerRestartButton(btnRestartServer);
                 }
             } catch (e) {
@@ -9707,7 +9995,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     }, 500);
                 } else {
                     appendConsoleLog("[System]: Neustart nach 60 Sekunden nicht abgeschlossen.");
-                    alert("Der Server wurde innerhalb von 60 Sekunden nicht wieder erreichbar. Bitte prüfe den Container-Status und die Server-Logs.");
+                    showSettingsFeedback("Der Server wurde innerhalb von 60 Sekunden nicht wieder erreichbar. Bitte prüfe den Container-Status und die Server-Logs.", "error");
                     restoreServerRestartButton(btnRestartServer);
                 }
             }
@@ -9778,9 +10066,11 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     const btnAddSource = document.getElementById("btn-settings-add-source");
-    if(btnAddSource) {
+    if (btnAddSource) {
         btnAddSource.addEventListener("click", () => {
+            if (!Array.isArray(currentSettings.import_sources)) currentSettings.import_sources = [];
             currentSettings.import_sources.push("");
+            setSettingsDirty(true);
             renderImportSources();
         });
     }
@@ -9800,6 +10090,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     if (emptyIdx !== -1) currentSettings.import_sources[emptyIdx] = picked;
                     else currentSettings.import_sources.push(picked);
                 }
+                setSettingsDirty(true);
                 renderImportSources();
             }, { multiRoot: true });
         });
@@ -9807,8 +10098,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const btnGenerateDefaults = document.getElementById("btn-settings-generate-default-categories");
     if (btnGenerateDefaults) {
-        btnGenerateDefaults.addEventListener("click", () => {
-            if (confirm("Dies fügt 'Filme', 'Serien' und 'Dokus' als Standard-Kategorien hinzu. Fortfahren?")) {
+        btnGenerateDefaults.addEventListener("click", async () => {
+            const confirmed = await openSettingsConfirmDialog({
+                title: "Standard-Kategorien hinzufügen",
+                message: "Dies fügt ‚Filme‘, ‚Serien‘ und ‚Dokus‘ als Standard-Kategorien hinzu. Fortfahren?",
+                confirmLabel: "Kategorien hinzufügen",
+                cancelLabel: "Abbrechen"
+            });
+            if (confirmed) {
                 if (!currentSettings.sync_categories) currentSettings.sync_categories = [];
 
                 const defaults = [
@@ -9831,21 +10128,24 @@ document.addEventListener("DOMContentLoaded", () => {
                         });
                     }
                 });
+                setSettingsDirty(true);
                 renderSyncCategories();
             }
         });
     }
 
     const btnAddCategory = document.getElementById("btn-settings-add-category");
-    if(btnAddCategory) {
+    if (btnAddCategory) {
         btnAddCategory.addEventListener("click", () => {
+            if (!Array.isArray(currentSettings.sync_categories)) currentSettings.sync_categories = [];
             currentSettings.sync_categories.push({id: "", name: "", nas_sub: "", pcloud_remote: "", targets: {}});
+            setSettingsDirty(true);
             renderSyncCategories();
         });
     }
 
     const btnAddTarget = document.getElementById("btn-settings-add-target");
-    if(btnAddTarget) {
+    if (btnAddTarget) {
         btnAddTarget.addEventListener("click", () => {
             if (!currentSettings.storage_targets) currentSettings.storage_targets = [];
             const newId = "target_" + Date.now();
@@ -9857,6 +10157,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 rclone_remote: "",
                 enabled: true
             });
+            setSettingsDirty(true);
             renderStorageTargets();
         });
     }
@@ -9867,6 +10168,7 @@ document.addEventListener("DOMContentLoaded", () => {
         btnAddLocalFolder.addEventListener("click", () => {
             if (!currentSettings.local_download_folders) currentSettings.local_download_folders = [];
             currentSettings.local_download_folders.push({ name: "", path: "" });
+            setSettingsDirty(true);
             renderLocalFolders();
         });
     }
@@ -9874,7 +10176,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // Browse Buttons
     const bindBrowse = (btnId, inputId) => {
         const btn = document.getElementById(btnId);
-        if(btn) {
+        if (btn) {
             btn.addEventListener("click", async (e) => {
                 e.preventDefault();
                 const inputEl = document.getElementById(inputId);
@@ -9885,6 +10187,7 @@ document.addEventListener("DOMContentLoaded", () => {
                             if (inputEl) {
                                 inputEl.value = selectedPath;
                                 inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+                                setSettingsDirty(true);
                             }
                         }, { multiRoot: true });
                     }
@@ -9901,6 +10204,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         if (inputEl) {
                             inputEl.value = data.path || data.folder;
                             inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+                            setSettingsDirty(true);
                         }
                     }
                 } catch (e) { console.error("Browse error:", e); }
@@ -9909,13 +10213,11 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     bindBrowse("btn-settings-browse-inbox", "settings-inbox-dir");
     bindBrowse("btn-settings-browse-outbox", "settings-outbox-dir");
-    bindBrowse("btn-settings-browse-nas", "settings-nas-root");
-    bindBrowse("btn-settings-browse-pcloud", "settings-pcloud-dir");
 
-    // Toggle Buttons
+    // Toggle Buttons (macOS Desktop only)
     const bindToggle = (btnId, inputId) => {
         const btn = document.getElementById(btnId);
-        if(btn) {
+        if (btn) {
             btn.addEventListener("click", async () => {
                 const inputEl = document.getElementById(inputId);
                 const path = inputEl ? inputEl.value : "";
@@ -9929,9 +10231,9 @@ document.addEventListener("DOMContentLoaded", () => {
                         body: JSON.stringify({ path: path, hide: hide })
                     });
                     if (response.ok) {
-                        alert(`Ordner wurde ${hide ? "versteckt" : "sichtbar gemacht"}.`);
+                        showSettingsFeedback(`Ordner wurde im Finder ${hide ? "versteckt" : "sichtbar gemacht"}.`, "success");
                     } else {
-                        alert("Fehler beim Ändern der Sichtbarkeit.");
+                        showSettingsFeedback("Fehler beim Ändern der Finder-Sichtbarkeit.", "error");
                     }
                 } catch (e) { console.error(e); }
             });
@@ -14858,7 +15160,7 @@ async function loadHealthCategories() {
                 <div style="grid-column: 1 / -1; display:flex; flex-direction:column; align-items:center; gap:8px; padding:20px; background:rgba(255,255,255,0.02); border:1px dashed var(--border-light); border-radius:6px; text-align:center; width:100%;">
                     <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" style="color:var(--text-muted);"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>
                     <span style="font-size:0.9rem; color:var(--text-muted); font-weight:500;">Keine Sync-Kategorien konfiguriert</span>
-                    <span style="font-size:0.8rem; color:var(--text-muted); max-width:320px;">Du hast noch keine Kategorien mit einem NAS-Pfad hinterlegt. Richte sie unter <a href="#" onclick="document.getElementById('nav-settings-dashboard')?.click(); setTimeout(() => { document.querySelector('[data-settings-tab=tab-sync]')?.click(); document.getElementById('settings-sync-categories-section')?.scrollIntoView({ behavior: 'smooth' }); }, 100); return false;" style="color:var(--color-primary); text-decoration:underline;">Einstellungen > Speicher & Sync</a> ein.</span>
+                    <span style="font-size:0.8rem; color:var(--text-muted); max-width:320px;">Du hast noch keine Kategorien mit einem NAS-Pfad hinterlegt. Richte sie unter <a href="#" onclick="window.openSettingsSection?.('settings-sync-categories-section'); return false;" style="color:var(--color-primary); text-decoration:underline;">Einstellungen > Ordner &amp; Bibliothek</a> ein.</span>
                 </div>
             `.trim();
             if (btn) {
@@ -14897,7 +15199,7 @@ async function startHealthScan() {
     // Ausgewählte Kategorien auslesen
     const checkboxes = document.querySelectorAll(".health-category-checkbox");
     if (checkboxes.length === 0) {
-        setHealthStatusText("Keine Sync-Kategorien konfiguriert. Bitte richte diese unter Einstellungen > Speicher & Sync ein.");
+        setHealthStatusText("Keine Sync-Kategorien konfiguriert. Bitte richte diese unter Einstellungen > Ordner & Bibliothek ein.");
         return;
     }
 
@@ -15085,7 +15387,7 @@ function renderHealthStatus(data) {
         bannerHtml = `
             <div class="alert alert-warning" style="margin-bottom:12px; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.25); color:#f59e0b; padding:10px; border-radius:var(--radius-sm); font-size:12px; display:flex; align-items:center; gap:8px; width:100%;">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-triangle" style="height:16px; width:16px; flex-shrink:0;"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                <span><strong>Medienserver-Prüfung übersprungen</strong> (Poster, Fanart, Banner, ClearLogos und Staffel-Poster). Du kannst den Medienserver unter <a href="#" onclick="document.getElementById('nav-settings-dashboard')?.click(); setTimeout(() => { document.querySelector('[data-settings-tab=tab-sync]')?.click(); document.getElementById('settings-sync-categories-section')?.scrollIntoView({ behavior: 'smooth' }); }, 100); return false;" style="color:#f59e0b; text-decoration:underline; font-weight:600;">Einstellungen > Speicher & Sync</a> konfigurieren.</span>
+                <span><strong>Medienserver-Prüfung übersprungen</strong> (Poster, Fanart, Banner, ClearLogos und Staffel-Poster). Du kannst den Medienserver unter <a href="#" onclick="window.openSettingsSection?.('settings-media-server'); return false;" style="color:#f59e0b; text-decoration:underline; font-weight:600;">Einstellungen > Dienste &amp; Verbindungen</a> konfigurieren.</span>
             </div>
         `.trim();
     }
