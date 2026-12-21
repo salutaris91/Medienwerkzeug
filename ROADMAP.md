@@ -2963,3 +2963,25 @@ Sehr klein (2 punktuelle Anpassungen + bestehende Tests verifizieren).
 
 ### Aufwand (grob)
 Mittel (2 Etappen: Backend-Normalisierung & Tests + Frontend-Karten-Renderer & Theme-CSS).
+
+---
+
+## 122. Onboarding-Assistent (Ersteinrichtung) sprachlich & nutzerorientiert glattziehen
+
+- [ ] **Status:** Offen
+
+**Einordnung / Priorität:** Mittel — während die technischen Docker-Ordnerwähler (`#btn-onboarding-browse-nas/-inbox/-outbox`, `z-index: 1000010`), das Ausblenden der Mac-SMB-Felder unter Docker und das saubere `type: "nas"`-Speichern ohne Überschreiben bestehender Ziele bereits in `ROADMAP #121` nachgezogen wurden, spricht der 7-stufige Ersteinrichtungs-Assistent (`#onboarding-wizard-overlay`, `gui/static/index.html:51–288` & `gui/static/app.js:1000–1318, 1649–1695`) noch die alte, techniklastige Sprache vor der Einstellungs-Neugestaltung.
+
+**Beobachtungen & geplante Glättungen:**
+1. **Alltagssprache & konsistentes 2-Zonen-Mentalmodell analog `#121` (`gui/static/index.html:72–266`, `gui/static/app.js:1674, 1681–1691`):**
+   - Technische Begriffe wie *„Flask-Server im lokalen Netzwerk“* (Schritt 2), *„TMDB API-Key (v3 auth)“* (Schritt 3), *„Medien-Root im Container:“* / *„Medien-Root prüfen“* (Schritt 4 im Docker-Modus) sowie *„Inbox- & Outbox-Pfade — wo fertig transkodierte Medien abgelegt werden“* (Schritt 5) auf dieselben klaren Alltagsbegriffe wie in den neuen Einstellungen umstellen (*1. Wo arbeitet das Medienwerkzeug?* vs. *2. Wo liegen deine fertigen Filme & Serien?*).
+   - **Tooltip-Selektor-Bug beheben (`gui/static/app.js:1681`):** `document.querySelector(".tooltip-box")` trifft im Docker-Modus den ersten Tooltip im Dokument (Telemetrie-Hinweis in Schritt 1, `index.html:90`) statt des Einhängepfad-Tooltips in Schritt 4 (`index.html:186`).
+2. **Umgebungsbewusste Platzhalter & 1-Klick-Laufwerksvorschläge (`gui/static/index.html:90, 218, 225`, `gui/static/app.js:1685–1695`):**
+   - Mac-spezifische Texte und Platzhalter (*„Systemversion (Mac)“* in Schritt 1 sowie `z.B. /Users/username/Downloads/Medien Input` / `Medien Output` in Schritt 5) im Docker-/NAS-Betrieb umgebungsbewusst anpassen.
+   - Die aus `GET /api/system/mounted-roots` geladenen Container-Laufwerke in Schritt 4 & 5 analog zur neuen Einstellungsseite als direkte 1-Klick-Vorschlagskarten anbieten, statt nur Vorbelegungstexte (`/media/Input`, `/media/Output`) einzutragen.
+3. **Ruhige Inline-Rückmeldungen statt blockierender Browser-Popups & klarer Medienserver-Übergang (`gui/static/app.js:1070, 1113, 1117, 1150, 1154, 1232, 1236, 1252, 1272, 1276, 1309, 1313, 1316`):**
+   - Blockierende `window.alert()`- und `window.confirm()`-Aufrufe über alle 7 Schritte durch ruhige Inline-Statusbanner (`role="alert"` / `aria-live="polite"`) bzw. ein natives `<dialog>` für *„Neu starten“* ersetzen (inkl. konsistenter Button-Beschriftung *„Onboarding abschließen“* im `finally`-Pfad bei Z. `1316`).
+   - Schritt-Reihenfolge & Medienserver-Auswahl abrunden: Prüfen, ob Arbeitsordner vor dem Bibliotheksziel abgefragt werden sollten, und bei Auswahl von `Emby` in Schritt 5 transparent erklären (oder optional direkt anbieten), wo die Live-Verbindung unter *Einstellungen → Dienste & Verbindungen* eingerichtet wird.
+
+### Aufwand (grob)
+Klein bis mittel (reines Frontend-/Text- & UX-Polishing in `index.html`, `app.js` & CSS ohne Backend-Datenmodell-Änderung).
