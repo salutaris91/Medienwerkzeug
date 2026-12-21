@@ -177,7 +177,7 @@ Das Medienwerkzeug speichert Zustandsdaten, Konvertierungshistorien und spezifis
 
 ### 3. Grundkonfiguration
 
-API-Keys können direkt in der Web-GUI unter **Einstellungen** (Metadaten API-Keys) eingetragen werden. Die Werte werden in der UI maskiert angezeigt (z. B. `****abcd`), um sie vor unbefugtem Auslesen zu schützen.
+API-Keys können direkt in der Web-GUI unter **Einstellungen → Dienste & Verbindungen** (Film- & Serien-Datenbanken) eingetragen werden. Die Werte werden in der UI maskiert angezeigt (z. B. `****abcd`), um sie vor unbefugtem Auslesen zu schützen.
 
 Alternativ kann manuell eine `.env` Datei im Projekt-Root (oder gem. `MW_ENV_FILE`) angelegt werden:
 ```env
@@ -195,7 +195,7 @@ Pfade und Synchronisationseinstellungen werden in `data/settings.json` verwaltet
 
 ### 4. Speicherziele & `rclone` Setup
 
-Unter dem Einstellungs-Tab **"Speicher & Sync"** kannst du beliebig viele Speicherziele konfigurieren (z. B. dein lokales NAS oder Cloud-Anbieter wie pCloud, Google Drive etc.).
+Unter dem Einstellungs-Tab **"Ordner & Bibliothek"** kannst du beliebig viele Speicherziele konfigurieren (z. B. dein lokales NAS oder Cloud-Anbieter wie pCloud, Google Drive etc.).
 
 #### Was bedeuten die Felder?
 * **Lokal-Pfad (Wurzelverzeichnis):** Der Pfad auf deinem Mac, unter dem das Speicherziel erreichbar ist (z. B. `/Volumes/Kino` für dein NAS oder `/Users/benutzer/Cloud-Laufwerk` für den Cloud-Speicher). Das Tool kopiert bevorzugt mit `rsync` an diesen lokalen Mount-Pfad.
@@ -237,7 +237,7 @@ Unter dem Einstellungs-Tab **"Speicher & Sync"** kannst du beliebig viele Speich
 > **Mehrere Clouds gleichzeitig** (unabhängig schaltbar) sind noch nicht umgesetzt - siehe
 > [`ROADMAP.md`](ROADMAP.md) (Punkt 1).
 >
-> 💡 In den Einstellungen unter **„Speicher & Sync"** gibt es neben der Erklärung ein
+> 💡 In den Einstellungen unter **„Ordner & Bibliothek“** gibt es neben der Erklärung ein
 > **❓-Symbol**, das beim Drüberfahren eine `rclone`-Kurzanleitung einblendet.
 
 ## Hauptfunktionen
@@ -353,7 +353,7 @@ Die Anwendung ist danach unter [http://127.0.0.1:5001](http://127.0.0.1:5001) er
 
 Da das Medienwerkzeug als Flask-Server im lokalen Netzwerk (LAN) erreichbar ist, verfügt es über einen optionalen Zugriffsschutz:
 
-* **Passwortschutz:** In den Einstellungen unter **„Sicherheit“** kann ein Passwort oder eine PIN festgelegt werden. Ist ein Passwort aktiv, sperrt die App den Zugriff für alle nicht-authentifizierten Clients im LAN. Ohne Passwort bleibt das Tool frei zugänglich.
+* **Passwortschutz:** In den Einstellungen unter **„System & Schutz“** kann ein Passwort oder eine PIN festgelegt werden. Ist ein Passwort aktiv, sperrt die App den Zugriff für alle nicht-authentifizierten Clients im LAN. Ohne Passwort bleibt das Tool frei zugänglich.
 * **CSRF-Schutz:** Alle zustandsändernden Endpunkte (POST, PUT, DELETE) sind über ein Double-Submit-Cookie-Verfahren (Custom Header `X-CSRF-Token` abgeglichen mit einem session-gebundenen Cookie-Hash) gegen Cross-Site Request Forgery geschützt.
 * **Brute-Force-Schutz:** Der Login-Endpunkt blockiert Angreifer nach 5 Fehlversuchen automatisch für eine Minute (IP-basiert) und wendet ein progressives Anmelde-Verzögerungsverhalten an.
 * **Passwort-Reset (Notfall-Reset):** Solltest du dein Passwort vergessen haben, kannst du den Zugriffsschutz manuell zurücksetzen. Lösche dazu einfach den Wert von `"password_hash"` in deiner `data/settings.json`-Datei:

@@ -1,0 +1,17 @@
+# Plan-Review Runde 1 (`internal-plan-reviewer`, 2026-12-20)
+
+Technisches Plan-Review zu `briefing.md` (`status: draft`, abgeglichen gegen `synthese.md`, `advocatus.md`, `grafiker.md`, `produktberater.md`, `marktrecherche.md` sowie Produktiv- und Testcode im Worktree).
+
+## Eingegangene Befunde (alle 1–9 in Revision R2 eingearbeitet)
+
+1. **`[kritisch]` Datenmodell-„Resurrection-Bug“ in `normalize_settings_model()` (`E1-AK2.1`):** Backfill `Alt-Feld -> Master` darf ausschließlich greifen, wenn die Master-Struktur bzw. der Ziel-Key selbst fehlt (`not settings.get("storage_targets")` bzw. `"targets" not in cat` oder Ziel-ID nicht als Key in `cat["targets"]`), nicht pauschal bei `root_path == ""`; vorhandene Master-Einträge spiegeln autoritativ inkl. `""` nach `nas_root`/`pcloud_dir`/`nas_sub`/`pcloud_remote`.
+2. **`[kritisch]` Cross-Site-Schutz auf `POST /api/settings/password` & allen mutierenden `/api/*`-Routen (`E1-AK1.2`):** `_is_cross_site_browser_request()` auf alle mutierenden `/api/*`-Requests (`POST`, `PUT`, `DELETE`, `PATCH`) ausweiten, um Passwort-Takeover im passwortlosen Heimnetz-Modus auszuschließen.
+3. **`[kritisch]` Explizite Bestands-Test-Migration für `E2` & `E3`:** Konkrete Migrationsregeln für die HTML-Slice-Anker in `tests/frontend/roadmap_116_emby_settings_ux.test.js` (`Z. 62, 363, 369–388, 448`), `tests/frontend/roadmap_113_emby_collections.test.js` (`Z. 61`) und die `new Function(...)`-Substring-Harness in `tests/frontend/theme_autosave.test.js` (`Z. 94–133`, `typeof savedSettingsSnapshot !== "undefined"`-Fallback unter Erhalt der beiden Anker-Zeilen) ergänzen.
+4. **`[wichtig]` Onboarding-Overlay `z-index` & Schritt 5 (`E3-AK1.1`):** `#modal-folder-picker` (`z-index: 999999`) über `.onboarding-overlay` (`z-index: 1000000`) auf `z-index: 1000010` heben und Docker-Ordner-Wähler im Onboarding sowohl für Schritt 4 (`#onboarding-nas-root`) als auch für Schritt 5 (`#onboarding-inbox-dir`, `#onboarding-outbox-dir`) vorsehen.
+5. **`[wichtig]` `gui/core/helpers.py` & `_is_forbidden_allowed_root` auf Zielpfaden (`E1-AK1.1/1.4`):** `gui/core/helpers.py` in `E1` `Erlaubte Dateien` aufnehmen und in `is_path_allowed(target_path)`, `is_discovered_docker_root_or_subpath(target_path)` sowie bei Subfolder-Aufzählungen `_is_forbidden_allowed_root` gegenprüfen, damit geschützte Unterpfade (`DATA_DIR`-Subdirs, `RCLONE_CONFIG`, `MW_SETTINGS_FILE`, `MW_ENV_FILE`) auch unterhalb eines erlaubten Oberordners gesperrt bleiben.
+6. **`[wichtig]` `POST /api/onboarding/test-nas-connection` härten + `tests/test_onboarding.py:220` (`E1-AK1.3`):** `_is_forbidden_allowed_root(nas_root)` auch in `test-nas-connection` prüfen (`HTTP 400` ohne Rohpfad-Echo) und `tests/test_onboarding.py:220` auf `os.path.join(self.temp_dir.name, "nas")` statt `MW_DATA_DIR` anpassen.
+7. **`[wichtig]` `env_lock` & `.env`-Rollback für neue Keys (`E1-AK2.3`):** `env_lock = threading.RLock()` für `load_env_keys`/`save_env_keys` in `persistence.py` ergänzen und beim `.env`-Rollback zuvor nicht gesetzte Keys explizit mit `""` übergeben.
+8. **`[wichtig]` `copy.deepcopy(settings)` in `handle_api_nas_test` (`E1-AK2.3`):** Flache `dict(settings)`-Kopie in `system_api.py:613` durch `copy.deepcopy(settings)` + `classify_storage_target(target) == "nas"` ersetzen.
+9. **`[kosmetisch]` `README.md` in `E3` `Erlaubte Dateien`:** Vier Verweise auf alte Einstellungs-Reiternamen (`README.md:180, 198, 240, 356`) in `E3` synchronisieren.
+
+`VERDICT: REVISE` (alle 9 technischen Punkte in `briefing.md` eingearbeitet → erneute Prüfung in Runde 2).

@@ -7,9 +7,14 @@ import subprocess
 from flask import Blueprint, request, jsonify, session
 from gui.core.persistence import (
     load_settings, save_settings, update_settings,
-    set_password, load_env_keys, save_env_keys, mask_credential
+    set_password, load_env_keys, save_env_keys, mask_credential,
+    merge_storage_targets, normalize_settings_model
 )
-from gui.core.utils import get_runtime_capabilities
+from gui.core.utils import (
+    get_runtime_capabilities,
+    _find_forbidden_settings_path,
+    _is_forbidden_allowed_root,
+)
 
 onboarding_api = Blueprint('onboarding_api', __name__)
 
@@ -35,19 +40,32 @@ def handle_onboarding_setup_settings():
     except Exception:
         params = {}
 
-    # Save the allowed setup configurations
-    for k in ["inbox_dir", "outbox_dir", "media_server", "storage_targets"]:
-        if k in params:
-            settings[k] = params[k]
+    if not isinstance(params, dict):
+        params = {}
 
-    # Re-sync legacy directory configs based on storage_targets
-    for target in settings.get("storage_targets", []):
-        if target.get("id") == "nas":
-            settings["nas_root"] = target.get("root_path", "")
-        elif target.get("id") == "pcloud":
-            settings["pcloud_dir"] = target.get("root_path", "")
+    forbidden_hit = _find_forbidden_settings_path(params)
+    if forbidden_hit is not None:
+        bad_field, bad_path = forbidden_hit
+        return jsonify({
+            "error": f"Der Pfad '{bad_path}' ist als System-, App- oder Konfigurationsverzeichnis für '{bad_field}' nicht erlaubt.",
+            "field": bad_field,
+        }), 400
 
-    if save_settings(settings):
+    def mutate(data):
+        if not data.get("storage_targets"):
+            normalize_settings_model(data)
+        for k in ["inbox_dir", "outbox_dir", "media_server"]:
+            if k in params:
+                data[k] = params[k]
+        if "storage_targets" in params and isinstance(params["storage_targets"], list):
+            existing_targets = data.get("storage_targets") or []
+            data["storage_targets"] = merge_storage_targets(
+                existing_targets,
+                params["storage_targets"],
+                partial=True,
+            )
+
+    if update_settings(mutate):
         return jsonify({"status": "success"})
     else:
         return jsonify({"error": "Fehler beim Speichern der Einstellungen"}), 500
@@ -63,10 +81,19 @@ def handle_onboarding_test_nas_connection():
     except Exception:
         params = {}
 
-    nas_ip = params.get("nas_ip", "").strip()
-    nas_share = params.get("nas_share", "").strip()
-    nas_root = params.get("root_path", "").strip()
-    nas_hostname = params.get("nas_hostname", "").strip()
+    if not isinstance(params, dict):
+        params = {}
+
+    nas_ip = str(params.get("nas_ip") or "").strip()
+    nas_share = str(params.get("nas_share") or "").strip()
+    nas_root = str(params.get("root_path") or "").strip()
+    nas_hostname = str(params.get("nas_hostname") or "").strip()
+
+    if nas_root and _is_forbidden_allowed_root(nas_root):
+        return jsonify({
+            "ok": False,
+            "message": "Der angegebene Pfad ist als System-, App- oder Konfigurationsverzeichnis nicht erlaubt.",
+        }), 400
 
     if not nas_ip or not nas_share or not nas_root:
         # In Docker mode we actually don't need ip/share from frontend, so we only need to check nas_root

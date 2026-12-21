@@ -59,8 +59,8 @@ function mockDom(html = '') {
 }
 
 function bootApp({ settings, caps, testResponder }) {
-  const html = readRepo('gui/static/index.html'), s = html.indexOf('<div id="settings-tab-sync"'), e = html.indexOf('<!-- TAB: DOCKER & HARDWARE -->', s);
-  const doc = mockDom(`<select id="settings-app-theme"><option value="deep-space">D</option><option value="nordic-slate">N</option></select><div id="settings-app-theme-error" class="hidden"></div><input id="settings-inbox-dir" value="/downloads"><button id="btn-settings-browse-inbox" type="button">B</button><input id="settings-nas-root" value="${settings.nas_root || ''}">${html.slice(s, e)}<button id="btn-save-settings" type="button">Save</button>`);
+  const html = readRepo('gui/static/index.html'), s = html.indexOf('<div id="settings-tab-paths"'), e = html.indexOf('<!-- TAB 3: VERARBEITUNG & ANSICHT -->', s);
+  const doc = mockDom(`<select id="settings-app-theme"><option value="deep-space">D</option><option value="nordic-slate">N</option></select><div id="settings-app-theme-error" class="hidden"></div>${html.slice(s, e)}<button id="btn-save-settings" type="button">Save</button>`);
   const posts = [], tests = [], alerts = [], picks = [], noop = () => {};
   const fetch = async (u, o = {}) => {
     const url = String(u), m = (o.method || 'GET').toUpperCase();
@@ -360,17 +360,18 @@ test('E2-AK3: Guided Emby block (http TLS hide/reset, auto path mapping, no over
 test('E2-AK4: Storage & Sync labels (Docker/Desktop, NAS/Cloud), .nas-guided-setup & web picker without alert()', async () => {
   const html = readRepo('gui/static/index.html'), css = readRepo('gui/static/style.css'), D = 'body.runtime-docker #btn-settings-browse-';
   assert.ok(!/border:\s*1px solid orange/i.test(html) && html.includes('id="btn-docker-import-pick"') && html.includes('id="folder-picker-docker-hint"'));
-  assert.ok(!css.includes(`${D}inbox`) && !css.includes(`${D}outbox`) && css.includes(`${D}profiles`));
+  assert.ok(!css.includes(`${D}inbox`) && !css.includes(`${D}outbox`) && !html.includes('settings-profiles-path') && !css.includes('#btn-settings-browse-profiles'));
 
-  const base = { media_server: 'emby', nas_root: '/media', import_sources: [], local_download_folders: [], sync_categories: [], storage_targets: [{ id: 'nas', name: 'NAS', type: 'nas', root_path: '/media', rclone_remote: '', enabled: true }, { id: 'pcloud', name: 'pCloud', type: 'pcloud', root_path: '', rclone_remote: 'pcloud:', enabled: true }] };
+  const base = { media_server: 'emby', nas_root: '/media', import_sources: [], local_download_folders: [], sync_categories: [], storage_targets: [{ id: 'nas', name: 'NAS', root_path: '/media', rclone_remote: '', enabled: true }, { id: 'pcloud', name: 'pCloud', type: 'pcloud', root_path: '', rclone_remote: 'pcloud:', enabled: true }] };
   const dEnv = bootApp({ settings: structuredClone(base), caps: { runtime: 'docker', capabilities: { open_local_folder: false } } });
   try {
     await dEnv.sb.__ex.loadSettings(); await flush();
     const $ = (id) => dEnv.doc.getElementById(id), [nasCard, cloudCard] = $('settings-storage-targets-container').children;
-    assert.match(nasCard.textContent, /Ordner in der App \(NAS-Pfad\):/);
-    assert.match(cloudCard.textContent, /Cloud via rclone \(Direkt-Upload oder lokaler Sync-Ordner\)[\s\S]*Lokaler Sync-Ordner \(optional — bei Direkt-Upload via rclone leer lassen\):[\s\S]*Cloud-Zugang \(rclone, optional\):/);
+    assert.match(nasCard.textContent, /NAS \/ Bibliotheks-Ordner[\s\S]*Ordner in der App \(NAS-Pfad\):[\s\S]*NAS-Verbindung prüfen/);
+    assert.equal(nasCard.querySelectorAll('.nas-guided-setup input').length, 1, 'Merged single-field NAS path layout');
+    assert.match(cloudCard.textContent, /Cloud via rclone[\s\S]*Cloud-Zugang \(rclone\):[\s\S]*Lokaler Sync-Ordner \(optional — bei Direkt-Upload via rclone leer lassen\):/);
     const g = nasCard.querySelector('.nas-guided-setup'), gIn = g.querySelector('input'), gBtn = g.querySelector('button');
-    assert.ok(gIn.placeholder === 'z. B. /media  oder  /downloads' && /Ordner wählen/.test(gBtn.textContent) && !/Lokales Browsen im Docker-Modus deaktiviert/.test(g.textContent));
+    assert.ok(gIn.placeholder === 'z. B. /media' && /Ordner wählen/.test(gBtn.textContent) && !/Lokales Browsen im Docker-Modus deaktiviert/.test(g.textContent));
     gBtn.click();
     assert.deepEqual([dEnv.picks.at(-1).options.multiRoot, gIn.value, dEnv.sb.__ex.getCur().storage_targets[0].root_path], [true, '/downloads/neu', '/downloads/neu']);
     const cloudBrowse = cloudCard.querySelectorAll('button').find((b) => b.title.includes('rclone'));
@@ -445,5 +446,5 @@ test('E2-AK5 (#116/#118): 5-theme WCAG AA contrast, parser safety, sync ?v=153 &
 
   const r116 = rm.indexOf('## 116.'), r117 = rm.indexOf('## 117.'), r120 = rm.indexOf('## 120. Kleinere Technik- & Test-Hygiene-Nachzüge (Profil-Lock im Inbox-Fuzzy-Fallback & macOS-Temp-Symlink)');
   assert.ok(r116 > 0 && r117 > r116 && r120 > r117 && /- \[x\] \*\*Status:\*\* Umgesetzt \(2026-12-18\)/.test(rm.slice(r116, r117)));
-  assert.match(rm.slice(r120), /- \[ \] \*\*Status:\*\* Offen[\s\S]*gui\/api\/project_api\.py[\s\S]*_scan_inbox_suggestions[\s\S]*tests\/test_roadmap_113_e1_emby_connector\.py[\s\S]*os\.path\.realpath/);
+  assert.match(rm.slice(r120), /- \[x\] \*\*Status:\*\* erledigt \(2026-12-20[\s\S]*gui\/api\/project_api\.py[\s\S]*_scan_inbox_suggestions[\s\S]*tests\/test_roadmap_113_e1_emby_connector\.py[\s\S]*os\.path\.realpath/);
 });

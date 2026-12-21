@@ -1,6 +1,16 @@
 import os, sys, json, time, shutil, subprocess, urllib, threading, re
 from flask import Blueprint, request, jsonify, Response, send_from_directory
-from gui.core.utils import load_settings, save_settings, clean_show_name, load_show_profile, save_show_profile, load_konv_history, get_runtime_capabilities
+from gui.core.utils import (
+    load_settings,
+    save_settings,
+    clean_show_name,
+    load_show_profile,
+    save_show_profile,
+    load_konv_history,
+    get_runtime_capabilities,
+    _is_forbidden_allowed_root,
+    is_discovered_docker_root_or_subpath,
+)
 from gui.core.helpers import *
 from gui.core.helpers import log_queue
 from gui.core.transfers import *
@@ -263,37 +273,52 @@ def handle_api_browse_folder():
 
 @project_api.route('/list-subfolders', methods=['GET', 'POST'])
 def handle_api_list_subfolders():
-    try:
-        params = request.get_json() or {}
-    except Exception:
-        params = {}
     query = request.args
     path_str = query.get("path")
-    if not path_str:
-        return jsonify({"error": "Pfad-Parameter fehlt."})
-        
-    folder_path = os.path.abspath(os.path.expanduser(path_str))
-    if not os.path.exists(folder_path):
-        return jsonify({"error": f"Pfad existiert nicht: {folder_path}"})
-        
-    if not os.path.isdir(folder_path):
-        return jsonify({"error": f"Pfad ist kein Ordner: {folder_path}"})
-        
-    if not is_path_allowed(folder_path):
-        return jsonify({"error": "Zugriff verweigert (Pfad nicht in erlaubten Verzeichnissen)."})
-        
+    if not path_str or not isinstance(path_str, str) or not path_str.strip():
+        return jsonify({"error": "Pfad-Parameter fehlt."}), 400
+
+    if "\x00" in path_str:
+        return jsonify({"error": "Zugriff verweigert (Ordner liegt außerhalb der freigegebenen Bereiche)."}), 403
+
+    try:
+        folder_path = os.path.abspath(os.path.expanduser(path_str.strip()))
+    except (OSError, ValueError):
+        return jsonify({"error": "Zugriff verweigert (Ordner liegt außerhalb der freigegebenen Bereiche)."}), 403
+
+    # Security check BEFORE os.path.exists / os.path.isdir to avoid a path-existence oracle
+    if _is_forbidden_allowed_root(folder_path):
+        return jsonify({"error": "Zugriff verweigert (Ordner liegt außerhalb der freigegebenen Bereiche)."}), 403
+
+    runtime = get_runtime_capabilities().get("runtime", "desktop")
+    allowed = is_path_allowed(folder_path)
+    if not allowed and runtime == "docker":
+        allowed = is_discovered_docker_root_or_subpath(folder_path)
+    if not allowed:
+        return jsonify({"error": "Zugriff verweigert (Ordner liegt außerhalb der freigegebenen Bereiche)."}), 403
+
+    if not os.path.exists(folder_path) or not os.path.isdir(folder_path):
+        return jsonify({"error": "Der angegebene Ordner ist nicht vorhanden oder kein Verzeichnis."}), 400
+
     try:
         subfolders = []
         for item in os.listdir(folder_path):
             if item.startswith('.'):
                 continue
             item_path = os.path.join(folder_path, item)
-            if os.path.isdir(item_path):
-                subfolders.append(item)
+            try:
+                if os.path.islink(item_path):
+                    continue
+                if _is_forbidden_allowed_root(item_path):
+                    continue
+                if os.path.isdir(item_path):
+                    subfolders.append(item)
+            except OSError:
+                continue
         subfolders.sort()
         return jsonify({"status": "ok", "subfolders": subfolders})
-    except Exception as e:
-        return jsonify({"error": str(e)})
+    except OSError:
+        return jsonify({"error": "Der Ordner konnte nicht gelesen werden."}), 400
 
 
 
@@ -2019,17 +2044,38 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
         
         # Fallback to simple fuzzy match if no exact match found
         if not prof or not prof.get("show_id"):
-            from gui.core.utils import get_profiles_dir
-            import json
+            from gui.core.utils import get_profiles_dir, resolve_confined_profile_path
+            import gui.core.persistence as persistence
             pdir = get_profiles_dir()
             sq_lower = suggested_query.lower().replace("_", " ")
+            sentinel = {"__mw_invalid_profile__": True}
             try:
-                for pf in os.listdir(pdir):
-                    if not pf.endswith(".json"): continue
-                    pf_name = pf[:-5].lower()
-                    if len(sq_lower) >= 4 and (sq_lower in pf_name or pf_name in sq_lower):
-                        with open(os.path.join(pdir, pf), "r") as f:
-                            prof = json.load(f)
+                if pdir.rstrip("/\\") and os.path.islink(pdir.rstrip("/\\")):
+                    log_message(f"⚠️ Profilordner '{pdir}' ist ein Symlink (nicht erlaubt), Fuzzy-Fallback übersprungen.")
+                elif len(sq_lower) >= 4:
+                    with persistence.profiles_lock:
+                        for pf in sorted(os.listdir(pdir)):
+                            if not pf.endswith(".json"):
+                                continue
+                            pf_name = pf[:-5].lower()
+                            if not (sq_lower in pf_name or pf_name in sq_lower):
+                                continue
+                            try:
+                                candidate_real = resolve_confined_profile_path(pdir, pf)
+                            except ValueError:
+                                continue
+                            if not os.path.isfile(candidate_real) or os.path.islink(candidate_real):
+                                continue
+                            if os.path.islink(candidate_real + ".bak") or os.path.islink(candidate_real + ".tmp"):
+                                continue
+                            candidate_data = persistence.read_json_file(
+                                candidate_real,
+                                persistence.profiles_lock,
+                                default_data=sentinel,
+                            )
+                            if not isinstance(candidate_data, dict) or "__mw_invalid_profile__" in candidate_data:
+                                continue
+                            prof = candidate_data
                             break
             except Exception as e:
                 log_message(f"⚠️ Profil-Verzeichnis konnte nicht durchsucht werden: {e}")

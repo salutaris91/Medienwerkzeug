@@ -1,5 +1,5 @@
 from gui.core.helpers import get_folder_size_bytes
-import os, sys, json, time, shutil, subprocess, urllib, threading
+import copy, os, sys, json, time, shutil, subprocess, urllib, threading
 from flask import Blueprint, request, jsonify, Response, send_from_directory
 from gui.core.utils import (
     load_settings,
@@ -11,6 +11,12 @@ from gui.core.utils import (
     get_runtime_capabilities,
     MW_APP_VERSION,
     _is_forbidden_allowed_root,
+    _find_forbidden_settings_path,
+    classify_storage_target,
+    merge_storage_targets,
+    normalize_settings_model,
+    discover_docker_media_roots,
+    _inspect_media_root_dir,
 )
 from gui.core.helpers import *
 from gui.core.helpers import log_queue
@@ -105,36 +111,79 @@ def handle_api_capabilities():
     caps["hardware_encoding_diagnostics"] = handle_api_capabilities.last_hw_diag
     return jsonify(caps)
 
+@system_api.route('/system/mounted-roots', methods=['GET'])
+def handle_api_mounted_roots():
+    """Return discovered Docker media mounts plus existing configured non-cloud roots."""
+    runtime = get_runtime_capabilities().get("runtime", "desktop")
+    roots = []
+    seen_real = set()
+
+    if runtime == "docker":
+        for entry in discover_docker_media_roots(runtime="docker"):
+            raw_path = entry.get("path")
+            if not raw_path:
+                continue
+            try:
+                real_path = os.path.realpath(raw_path)
+            except (OSError, ValueError):
+                continue
+            if real_path in seen_real:
+                continue
+            seen_real.add(real_path)
+            root_item = dict(entry)
+            root_item["source"] = "docker_mount"
+            roots.append(root_item)
+
+    settings = load_settings()
+    configured_candidates = []
+    for key in ("inbox_dir", "outbox_dir", "nas_root"):
+        val = settings.get(key)
+        if isinstance(val, str) and val.strip():
+            configured_candidates.append(val.strip())
+
+    for target in settings.get("storage_targets", []):
+        if not isinstance(target, dict):
+            continue
+        if classify_storage_target(target) == "cloud":
+            continue
+        val = target.get("root_path") or target.get("path")
+        if isinstance(val, str) and val.strip():
+            configured_candidates.append(val.strip())
+
+    for list_key in ("import_sources", "local_download_folders"):
+        for item in settings.get(list_key, []):
+            val = item if isinstance(item, str) else (item.get("path") if isinstance(item, dict) else None)
+            if isinstance(val, str) and val.strip():
+                configured_candidates.append(val.strip())
+
+    for raw_candidate in configured_candidates:
+        if _is_forbidden_allowed_root(raw_candidate):
+            continue
+        try:
+            expanded = os.path.expanduser(raw_candidate)
+            real_path = os.path.realpath(expanded)
+        except (OSError, ValueError):
+            continue
+        if _is_forbidden_allowed_root(real_path):
+            continue
+        if real_path in seen_real:
+            continue
+        try:
+            if not os.path.isdir(real_path):
+                continue
+        except OSError:
+            continue
+        seen_real.add(real_path)
+        root_item = _inspect_media_root_dir(real_path)
+        root_item["source"] = "configured"
+        roots.append(root_item)
+
+    return jsonify({"runtime": runtime, "roots": roots})
+
+
 @system_api.route('/healthz', methods=['GET'])
 def handle_api_healthz():
     return jsonify({"ok": True})
-
-def _find_forbidden_settings_path(params: dict) -> tuple[str, str] | None:
-    """Return ``(field_name, raw_path)`` if any non-empty settings path targets a forbidden root."""
-    for field_name in ("inbox_dir", "outbox_dir", "nas_root", "pcloud_dir"):
-        if field_name in params:
-            val = params.get(field_name)
-            if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
-                return field_name, val.strip()
-
-    if isinstance(params.get("storage_targets"), list):
-        for target in params["storage_targets"]:
-            if not isinstance(target, dict):
-                continue
-            for path_key in ("root_path", "path"):
-                val = target.get(path_key)
-                if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
-                    return "storage_targets", val.strip()
-
-    for list_field in ("import_sources", "local_download_folders"):
-        entries = params.get(list_field)
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            val = entry if isinstance(entry, str) else (entry.get("path") if isinstance(entry, dict) else None)
-            if isinstance(val, str) and val.strip() and _is_forbidden_allowed_root(val):
-                return list_field, val.strip()
-    return None
 
 
 @system_api.route('/settings', methods=['GET', 'POST'])
@@ -146,6 +195,8 @@ def handle_api_settings():
         try:
             params = request.get_json() or {}
         except Exception:
+            params = {}
+        if not isinstance(params, dict):
             params = {}
 
         current_settings = load_settings()
@@ -245,19 +296,84 @@ def handle_api_settings():
             val = params.pop("emby_api_key")
             env_updates["EMBY_API_KEY"] = val
 
-        # Save env variables if changed
+        # Save env variables if changed (keep exact previous values for rollback, "" for previously unset keys)
+        prev_env_values = {}
         if env_updates:
+            prev_env = load_env_keys()
+            prev_env_values = {k: prev_env.get(k, "") for k in env_updates}
             save_env_keys(env_updates)
             if "TMDB_API_KEY" in env_updates or "TVDB_API_KEY" in env_updates:
                 mw_metadata.reload_metadata_keys()
 
         old_inbox_dir = current_settings.get("inbox_dir")
 
+        has_storage_targets = "storage_targets" in params and isinstance(params.get("storage_targets"), list)
+        if has_storage_targets:
+            # storage_targets is the authoritative master over stale legacy keys
+            params.pop("nas_root", None)
+            params.pop("pcloud_dir", None)
+
         def mutate(data):
+            if "storage_targets" not in data or not data.get("storage_targets"):
+                normalize_settings_model(data)
+            if has_storage_targets:
+                existing_targets = data.get("storage_targets") or []
+                incoming_ids = {
+                    str(t.get("id") or "").strip().lower()
+                    for t in params["storage_targets"]
+                    if isinstance(t, dict) and str(t.get("id") or "").strip()
+                }
+                # Preserve built-in slots ("nas", "pcloud") if omitted from a partial payload
+                # while still allowing explicit deletion of custom targets from the Settings UI.
+                preserved_existing = [
+                    t for t in existing_targets
+                    if isinstance(t, dict) and (
+                        str(t.get("id") or "").strip().lower() in incoming_ids
+                        or str(t.get("id") or "").strip().lower() in ("nas", "pcloud")
+                    )
+                ]
+                data["storage_targets"] = merge_storage_targets(
+                    preserved_existing,
+                    params["storage_targets"],
+                    partial=True,
+                )
+            else:
+                if "nas_root" in params:
+                    nas_val = str(params["nas_root"] or "")
+                    for target in data.get("storage_targets", []):
+                        if isinstance(target, dict) and str(target.get("id") or "").strip().lower() == "nas":
+                            target["root_path"] = nas_val
+                if "pcloud_dir" in params:
+                    pcloud_val = str(params["pcloud_dir"] or "")
+                    for target in data.get("storage_targets", []):
+                        if isinstance(target, dict) and str(target.get("id") or "").strip().lower() == "pcloud":
+                            target["root_path"] = pcloud_val
             for k, v in params.items():
+                if k == "storage_targets" and has_storage_targets:
+                    continue
                 data[k] = v
 
-        if update_settings(mutate):
+        def _rollback_env_keys():
+            if not prev_env_values:
+                return
+            try:
+                save_env_keys(prev_env_values)
+            except Exception as rollback_exc:
+                log_message(f"❌ .env-Rollback nach Einstellungsfehler fehlgeschlagen: {rollback_exc}")
+            if "TMDB_API_KEY" in prev_env_values or "TVDB_API_KEY" in prev_env_values:
+                try:
+                    mw_metadata.reload_metadata_keys()
+                except Exception as reload_exc:
+                    log_message(f"⚠️ Metadaten-Key-Reload nach Rollback fehlgeschlagen: {reload_exc}")
+
+        try:
+            saved_ok = update_settings(mutate)
+        except Exception as exc:
+            log_message(f"❌ Fehler beim Speichern der Einstellungen: {exc}")
+            _rollback_env_keys()
+            return jsonify({"error": "Failed to save settings", "field_feedback": field_feedback}), 500
+
+        if saved_ok:
             if "inbox_dir" in params and params.get("inbox_dir") != old_inbox_dir:
                 from gui.api.project_api import invalidate_inbox_cache
                 invalidate_inbox_cache(clear_codec_cache=True)
@@ -268,7 +384,8 @@ def handle_api_settings():
                 log_message(f"⚠️ Cleanup-Vorschlags-Cache konnte nach Einstellungsänderung nicht invalidiert werden: {exc}")
             return jsonify({"status": "success", "fields": field_feedback})
         else:
-            return jsonify({"error": "Failed to save settings"}), 500
+            _rollback_env_keys()
+            return jsonify({"error": "Failed to save settings", "field_feedback": field_feedback}), 500
     else:
         settings = load_settings()
 
@@ -595,7 +712,7 @@ def handle_api_nas_test():
         if local_path_exists and local_path_readable and root_path and sync_cats:
             valid_cats = 0
             for cat in sync_cats:
-                nas_sub = cat.get("nas_sub")
+                nas_sub = (cat.get("targets") or {}).get("nas") or cat.get("nas_sub", "")
                 if not nas_sub:
                     continue
                 cat_path = os.path.join(root_path, nas_sub.lstrip("/"))
@@ -609,12 +726,11 @@ def handle_api_nas_test():
         # Prüfen, ob Medienordner vorhanden sind
         media_folders_found = False
         if categories_found:
-            # Wir patchen temporär das nas_root in den settings für den walk_nas_categories
-            temp_settings = dict(settings)
+            # Deep copy so loaded/cached storage_targets are never mutated in-place
+            temp_settings = copy.deepcopy(settings)
             temp_settings["nas_root"] = root_path
-            # Finde nas-Ziel und update root_path
             for target in temp_settings.get("storage_targets", []):
-                if target.get("id") == "nas":
+                if isinstance(target, dict) and classify_storage_target(target) == "nas":
                     target["root_path"] = root_path
                     target["nas_ip"] = nas_ip
                     target["nas_ip_backup"] = nas_ip_backup
@@ -740,9 +856,10 @@ def resolve_folder_request_path(params):
         settings = load_settings()
         nas_root = ""
         for target in settings.get("storage_targets", []):
-            if target.get("id") == "nas" and target.get("enabled", True):
-                nas_root = target.get("root_path", "")
-                break
+            if isinstance(target, dict) and classify_storage_target(target) == "nas" and target.get("enabled", True):
+                if target.get("root_path"):
+                    nas_root = target.get("root_path", "")
+                    break
         if not nas_root:
             nas_root = settings.get("nas_root", "")
 
@@ -759,7 +876,7 @@ def resolve_folder_request_path(params):
         if not category:
             return None, f"Kategorie mit ID {category_id} nicht gefunden."
 
-        nas_sub = category.get("nas_sub", "").lstrip("/")
+        nas_sub = ((category.get("targets") or {}).get("nas") or category.get("nas_sub", "")).lstrip("/")
         cat_path = os.path.join(nas_root, nas_sub)
 
         if folder_name:
