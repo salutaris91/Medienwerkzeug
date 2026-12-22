@@ -1,16 +1,21 @@
 import {
     renderNfoEditor, formatProviderLabel, renderCollectionsPicker,
     normalizeCollectionsSelection, collectionsListsEqual, parseGenresInput,
-} from './nfo_editor.js?v=157';
-import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=157';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=157';
-import { cleanSeriesName } from './utils.js?v=157';
+} from './nfo_editor.js?v=158';
+import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=158';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=158';
+import { cleanSeriesName } from './utils.js?v=158';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
+const UPLOAD_EXT_RE = /\.(jpe?g|png|webp)$/i, UPLOAD_MIME_RE = /^image\/(jpeg|png|webp)$/i;
+const IMG_ACCEPT = ".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp";
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024, MAX_MULTI_BACKDROPS = 10, MAX_EP_THUMB_CONCURRENCY = 2;
 const DIRTY_KEYS = ["title", "year", "plot", "fsk", "genres"];
 const FIELD_LABELS = { title: "Titel", year: "Jahr", plot: "Handlung", fsk: "FSK", genres: "Genres" };
 const ART_LABELS = { poster: "Poster", backdrop: "Hintergrundbild", logo: "Logo" };
+const ART_ROLES = ["poster", "backdrop", "logo"];
+const ART_TABS = [["poster", "Poster (2:3)"], ["backdrop", "Hintergrundbild (16:9)"], ["logo", "Logo"], ["episodes", "Folgen-Bilder (16:9)"]];
 const SEARCH_DEBOUNCE_MS = 380;
 
 let activeSeriesWizardInstance = null;
@@ -21,6 +26,48 @@ const isVideoFile = (n) => Boolean(n) && !String(n).endsWith("/") && VIDEO_EXT_R
 const isTmdbTv = (p) => ["tmdb_tv", "tmdb_tv_en", "tmdb"].includes(String(p || "").toLowerCase());
 const normMatch = (n) => cleanSeriesName(String(n || "")).replace(/\(\d{4}\)/g, "").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
 const googleUrl = (q) => (normStr(q) ? `https://www.google.com/search?${new URLSearchParams({ q: normStr(q) }).toString()}` : "");
+const sanitizeTitlePart = (s) => normStr(s).replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+const artItemKey = (it) => (!it ? "" : it.mode === "staged" ? `s:${it.id}` : it.mode === "upload" ? `u:${String(it.data_url || "").slice(0, 48)}:${String(it.data_url || "").length}` : `url:${it.url || ""}`);
+const serializeArtItem = (it) => (it.mode === "staged" ? { mode: "staged", id: it.id } : it.mode === "upload" ? { mode: "upload", data_url: it.data_url } : { mode: "url", url: it.url });
+const candidateToArtItem = (c) => (c?.staged_id ? { mode: "staged", id: String(c.staged_id), thumb_url: c.thumb_url || c.url || `/api/artwork/staged/${c.staged_id}` } : { mode: "url", url: String(c?.url || ""), thumb_url: c?.thumb_url || c?.url || "" });
+
+function hasValidImageMagic(dataUrl) {
+    const m = String(dataUrl || "").match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)/i);
+    if (!m || typeof atob !== "function") return false;
+    try {
+        const bin = atob(m[2].slice(0, 16)), b = (i) => bin.charCodeAt(i);
+        return (bin.length >= 3 && b(0) === 0xFF && b(1) === 0xD8 && b(2) === 0xFF)
+            || (bin.length >= 8 && b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4E && b(3) === 0x47 && b(4) === 0x0D && b(5) === 0x0A && b(6) === 0x1A && b(7) === 0x0A)
+            || (bin.length >= 12 && bin.slice(0, 4) === "RIFF" && bin.slice(8, 12) === "WEBP");
+    } catch (_) { return false; }
+}
+
+function readImageUpload(file, FileReaderCtor) {
+    return new Promise((resolve, reject) => {
+        if (!file) return reject(new Error("Keine Datei gewählt."));
+        if ((!UPLOAD_EXT_RE.test(String(file.name || "")) && !UPLOAD_MIME_RE.test(String(file.type || ""))) || (file.type && !UPLOAD_MIME_RE.test(String(file.type)))) return reject(new Error("Nur JPG-, PNG- oder WebP-Bilder erlaubt."));
+        if (typeof file.size === "number" && file.size > MAX_UPLOAD_BYTES) return reject(new Error("Datei ist größer als 15 MB."));
+        const Reader = FileReaderCtor || (typeof FileReader !== "undefined" ? FileReader : null);
+        if (!Reader) return reject(new Error("Dateileser im Browser nicht verfügbar."));
+        const r = new Reader();
+        r.onload = () => {
+            const url = String(r.result || "");
+            if (!hasValidImageMagic(url)) return reject(new Error("Ungültige Bilddatei (Dateikopf entspricht keinem JPG-, PNG- oder WebP-Bild)."));
+            if (typeof createImageBitmap === "function" && typeof Blob !== "undefined" && file instanceof Blob) {
+                createImageBitmap(file).then((bmp) => { bmp?.close?.(); resolve(url); }, () => reject(new Error("Bilddatei konnte nicht dekodiert werden.")));
+                return;
+            }
+            resolve(url);
+        };
+        r.onerror = () => reject(new Error("Bilddatei konnte nicht gelesen werden."));
+        r.readAsDataURL(file);
+    });
+}
+
+async function runPool(items, limit, worker, isCancelled) {
+    let i = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (i < items.length && !isCancelled()) await worker(items[i++]); }));
+}
 
 export function computeSeriesDirtyFields(currentVals, existingNfo) {
     if (!existingNfo || typeof existingNfo !== "object") return [];
@@ -165,6 +212,7 @@ function renderWizardShellHtml() {
       </div>
     </div>
     <div id="mw-sw-similar-box" class="mw-wizard-similar-box hidden"><div id="mw-sw-similar-text" class="mw-wizard-similar-text"></div></div>
+    <div id="mw-sw-ep-thumbs-summary" class="mw-sw-info-banner mw-sw-ep-thumbs-summary"></div>
     <div class="mw-wizard-result-summary"><div class="mw-wizard-result-dest-label">Zielpfad</div><div id="mw-sw-preview-destination" class="mw-wizard-result-destination">Wird berechnet...</div></div>
     ${grp("renames", "Umbenennungen")}${grp("subs", "Untertitel &amp; Extras")}${grp("junk", "Junk-Dateien")}
     <div class="mw-wizard-result-group">
@@ -192,6 +240,7 @@ function renderWizardShellHtml() {
 export function createSeriesWizard(initOptions = {}) {
     const doc = initOptions.document || (typeof document !== "undefined" ? document : null);
     const fetchImpl = initOptions.fetch || (typeof fetch !== "undefined" ? (...args) => fetch(...args) : null);
+    const fileReaderCtor = initOptions.FileReader || null;
     const overlay = doc?.getElementById("modal-series-wizard");
     if (!overlay) return null;
     if (!overlay.querySelector(".mw-sw-modal")) overlay.innerHTML = renderWizardShellHtml();
@@ -212,6 +261,11 @@ export function createSeriesWizard(initOptions = {}) {
         existingSeasons: [], nasFolderDetected: "", originalCollections: [],
         loadedProfileAutoH265: null, fasttrackActive: false, fasttrackSeason: null,
         season: 1, allSeasons: false, episodes: [], rowStates: new Map(),
+        activeArtTab: "poster", artCandidates: null, artLoaded: false, artLoading: false,
+        artError: "", artUploadError: "", artSceneOffset: 0,
+        artSelections: { poster: { mode: "auto" }, backdrop: { mode: "auto", items: [] }, logo: { mode: "auto" } },
+        epThumbs: new Map(), epThumbsLoaded: false, epThumbsLoading: false, epThumbsBusyAll: false,
+        previewPrefetchKey: "", previewPrefetchPromise: null, previewPrefetchData: null,
         previewData: null, hasInefficientCodec: undefined, codecChecked: false,
         smartConversionDefault: true, userTouchedConvert: false, callbacks: {},
     };
@@ -242,10 +296,10 @@ export function createSeriesWizard(initOptions = {}) {
             }
         }
         const resp = await fetchImpl(url, { ...opts, signal });
-        if (seq !== state.sessionSeq) return { stale: true, ok: false, status: resp.status, data: null };
+        if (seq !== state.sessionSeq || signal?.aborted) return { stale: true, ok: false, status: resp.status, data: null };
         let data = null;
         try { data = await resp.json(); } catch (_) {}
-        if (seq !== state.sessionSeq) return { stale: true, ok: false, status: resp.status, data: null };
+        if (seq !== state.sessionSeq || signal?.aborted) return { stale: true, ok: false, status: resp.status, data: null };
         return { stale: false, ok: Boolean(resp.ok), status: resp.status, data };
     }
 
@@ -341,16 +395,196 @@ export function createSeriesWizard(initOptions = {}) {
         updateOptionSubcontainers();
     }
 
+    const postJson = (url, body, ch = null, signal = undefined) => apiJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body), signal }, ch);
+    const invalidatePreviewPrefetch = () => { state.previewPrefetchKey = ""; state.previewPrefetchData = null; state.previewPrefetchPromise = null; };
+    const defaultRoleSel = (r) => { const m = state.existingArtwork?.[r] ? "keep" : "auto"; return r === "backdrop" ? { mode: m, items: [] } : { mode: m }; };
+    const setBackdropItems = (items) => { state.artSelections.backdrop = items.length ? { mode: items.length >= 2 ? "multi" : items[0].mode, items } : defaultRoleSel("backdrop"); };
+    const syncExistingArtworkDefaults = () => { for (const r of ART_ROLES) if (state.existingArtwork?.[r] && (!state.artSelections[r] || state.artSelections[r].mode === "auto")) state.artSelections[r] = defaultRoleSel(r); };
+
+    function resetArtworkState() {
+        Object.assign(state, { activeArtTab: "poster", artCandidates: null, artLoaded: false, artLoading: false, artError: "", artUploadError: "", artSceneOffset: 0, epThumbsLoaded: false, epThumbsLoading: false, epThumbsBusyAll: false });
+        for (const r of ART_ROLES) state.artSelections[r] = defaultRoleSel(r);
+        state.epThumbs.clear(); invalidatePreviewPrefetch();
+    }
+
+    function getMappedEpisodeEntries() {
+        const isManual = state.selectedShow?.provider === "manual", showTitle = sanitizeTitlePart(normStr(nfoEditor.getValues().title) || state.selectedShow?.name || ""), out = [];
+        for (const r of state.rowStates.values()) {
+            if (r.skipped) continue;
+            let s = state.season || 1, e = 1, title = "";
+            if (isManual) { s = parseInt(r.manualSeason, 10) || 1; e = parseInt(r.manualEpisode, 10) || 1; title = normStr(r.overrideTitle || r.manualTitle); }
+            else if (r.selectedKey && r.selectedKey !== "skip") {
+                const ep = state.episodes.find((x) => x.key === r.selectedKey);
+                s = ep?.season ?? (state.season || 1); e = ep?.episode ?? (parseInt(r.selectedKey, 10) || 1); title = normStr(r.overrideTitle || ep?.title || "");
+                if (r.overrideSeason !== "" && !Number.isNaN(parseInt(r.overrideSeason, 10))) s = parseInt(r.overrideSeason, 10);
+                if (r.overrideEpisode !== "" && !Number.isNaN(parseInt(r.overrideEpisode, 10))) e = parseInt(r.overrideEpisode, 10);
+            } else continue;
+            const code = `S${String(s).padStart(2, "0")}E${String(e).padStart(2, "0")}`, ct = sanitizeTitlePart(title);
+            out.push({ file: r.file, season: s, episode: e, title, code, clean_title: ct ? `${showTitle} - ${code} - ${ct}` : `${showTitle} - ${code}` });
+        }
+        return out;
+    }
+
+    function buildArtworkOverrides() {
+        const out = {};
+        for (const r of ART_ROLES) {
+            const s = state.artSelections[r] || defaultRoleSel(r);
+            if (s.mode === "keep" || s.mode === "none") out[r] = { mode: s.mode };
+            else if (r === "backdrop" && s.items?.length >= 2) out[r] = { mode: "multi", items: s.items.slice(0, MAX_MULTI_BACKDROPS).map(serializeArtItem) };
+            else if (r === "backdrop" && s.items?.length === 1) out[r] = serializeArtItem(s.items[0]);
+            else if ((s.mode === "upload" && s.data_url) || (s.mode === "staged" && s.id) || (s.mode === "url" && s.url)) out[r] = serializeArtItem(s);
+            else out[r] = { mode: state.existingArtwork?.[r] ? "keep" : "auto" };
+        }
+        return out;
+    }
+
+    const buildEpisodeArtworkOverrides = (files) => Object.fromEntries(files.map((f) => [f, state.epThumbs.get(f)?.override]).filter(([, o]) => Boolean(o?.mode)));
+
+    function renderEpisodeThumbsSummary() {
+        const el = $("mw-sw-ep-thumbs-summary");
+        if (!el) return;
+        const isOnline = ["tmdb_tv", "tmdb_tv_en", "tvdb"].includes(String(state.selectedShow?.provider || "").toLowerCase());
+        let exOnline = 0, scene = 0, custom = 0;
+        for (const e of getMappedEpisodeEntries()) {
+            const ep = state.epThumbs.get(e.file);
+            if (ep && !ep.loading) { if (ep.customized) custom++; else if (ep.source === "nas" || ep.source === "online") exOnline++; else scene++; }
+            else if (isOnline) exOnline++; else scene++;
+        }
+        el.textContent = `Folgen-Bilder: ${exOnline} vorhanden/Online · ${scene} Video-Szene · ${custom} angepasst`;
+    }
+
+    async function loadSeriesArtworkCandidates({ sceneOffset = state.artSceneOffset } = {}) {
+        if (!state.selectedShow || !fetchImpl) return;
+        const off = ((parseInt(sceneOffset, 10) || 0) % 5 + 5) % 5, nv = nfoEditor.getValues(), pv = state.selectedShow.provider || "manual";
+        Object.assign(state, { artSceneOffset: off, artLoading: true, artError: "" }); renderArtworkShell();
+        const body = { media_type: state.mediaSubtype === "doku_series" ? "doku_series" : "tv", provider: pv, show_id: state.selectedShow.id || "", tmdb_id: isTmdbTv(pv) ? state.selectedShow.id : (isTmdbTv(state.pairedHit?.provider) ? state.pairedHit.id : ""), tvdb_id: pv === "tvdb" ? state.selectedShow.id : (state.pairedHit?.provider === "tvdb" ? state.pairedHit.id : ""), query: normStr(nv.title) || state.selectedShow.name || "", year: normStr(nv.year), project: state.groupFiles ? "" : state.projectName, scene_offset: off, ...(state.groupFiles?.length ? { files: [state.groupFiles[0]] } : {}) };
+        abortChannel("artwork");
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (ctrl) controllers.set("artwork", ctrl);
+        try {
+            const res = await postJson("/api/artwork/candidates", body, null, ctrl?.signal);
+            if (res.stale) return;
+            state.artLoading = false;
+            if (!res.ok || res.data?.error) state.artError = res.data?.error || `Artwork-Kandidaten fehlgeschlagen (HTTP ${res.status}).`;
+            else { state.artCandidates = res.data || { posters: [], backdrops: [], logos: [] }; state.artLoaded = true; }
+            renderArtworkShell();
+        } catch (err) { if (!isAbort(err)) { state.artLoading = false; state.artError = `Fehler: ${err.message || err}`; renderArtworkShell(); } }
+    }
+
+    function applyEpisodeThumbResponse(entry, item, { markCustomized = false } = {}) {
+        const prev = state.epThumbs.get(entry.file) || {}, nex = Boolean(item?.nas_exists), src = String(item?.source || "none"), purl = item?.thumb_url || item?.url || null, sid = item?.staged_id ? String(item.staged_id) : null;
+        const validSrc = src === "video_scene" || src === "online" ? src : "none";
+        if (markCustomized) {
+            state.epThumbs.set(entry.file, { ...prev, ...entry, loading: false, error: "", nas_exists: prev.nas_exists ?? nex, source: validSrc, preview_url: purl, staged_id: sid, scene_offset: item?.scene_offset ?? entry.scene_offset ?? 0, hasLoadedScene: true, override: sid ? { mode: "staged", id: sid } : (item?.override || null), customized: true });
+            return;
+        }
+        const resolved = nex ? "nas" : validSrc, ou = item?.online_url || (src === "online" ? item?.url : null) || null;
+        const ovr = nex ? { mode: "keep" } : (src === "video_scene" && sid ? { mode: "staged", id: sid } : (src === "online" && ou ? { mode: "url", url: ou } : null));
+        state.epThumbs.set(entry.file, { ...entry, loading: false, error: "", nas_exists: nex, online_url: ou, online_thumb_url: src === "online" ? purl : null, preview_url: purl, staged_id: sid, default_staged_id: src === "video_scene" ? sid : null, default_preview_url: purl, scene_offset: item?.scene_offset ?? 0, hasLoadedScene: src === "video_scene", source: resolved, default_source: resolved, override: ovr, customized: false });
+    }
+
+    async function fetchSingleEpThumb(entry, { sceneOffset = 0, forceScene = false, signal = null, channel = null, markCustomized = false } = {}) {
+        const seq = state.sessionSeq, body = { project: state.groupFiles ? "" : state.projectName, provider: state.selectedShow?.provider || "manual", show_id: state.selectedShow?.id || "", show_name: normStr(nfoEditor.getValues().title) || state.selectedShow?.name || "", nas_show_folder: normStr($("mw-sw-nas-folder")?.value) || state.nasFolderDetected || "", nas_destination_id: $("mw-sw-nas-destination")?.value || resolveDestId(state.mediaSubtype), scene_offset: sceneOffset, force_scene: Boolean(forceScene), items: [{ file: entry.file, season: entry.season, episode: entry.episode, clean_title: entry.clean_title, scene_offset: sceneOffset, force_scene: Boolean(forceScene) }] };
+        const fail = (msg) => { state.epThumbs.set(entry.file, { ...(state.epThumbs.get(entry.file) || entry), loading: false, error: msg }); renderArtworkShell(); };
+        try {
+            const res = await postJson("/api/artwork/episode-thumbs", body, channel, signal);
+            if (res.stale || seq !== state.sessionSeq) return;
+            if (!res.ok || res.data?.error) return fail(res.data?.error || `HTTP ${res.status}`);
+            applyEpisodeThumbResponse({ ...entry, scene_offset: sceneOffset }, Array.isArray(res.data?.items) ? res.data.items[0] : null, { markCustomized });
+            invalidatePreviewPrefetch(); renderArtworkShell();
+        } catch (err) { if (!isAbort(err) && seq === state.sessionSeq) fail(`Fehler: ${err.message || err}`); }
+    }
+
+    async function runEpThumbPool(targets, busyKey, worker) {
+        const seq = state.sessionSeq; abortChannel("epThumbs");
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (ctrl) controllers.set("epThumbs", ctrl);
+        state[busyKey] = true;
+        for (const e of targets) state.epThumbs.set(e.file, { ...(state.epThumbs.get(e.file) || {}), ...e, loading: true, error: "" });
+        renderArtworkShell();
+        await runPool(targets, MAX_EP_THUMB_CONCURRENCY, (e) => worker(e, ctrl?.signal), () => Boolean(ctrl?.signal?.aborted) || seq !== state.sessionSeq);
+        if (seq === state.sessionSeq) { state[busyKey] = false; if (busyKey === "epThumbsLoading") state.epThumbsLoaded = true; renderArtworkShell(); }
+    }
+
+    async function loadEpisodeThumbsForMapped() {
+        if (!fetchImpl || !state.selectedShow) return;
+        const pending = getMappedEpisodeEntries().filter((e) => { const ex = state.epThumbs.get(e.file); return !ex || ex.season !== e.season || ex.episode !== e.episode || (ex.source === "none" && !ex.customized); });
+        if (!pending.length) { state.epThumbsLoaded = true; renderArtworkShell(); return; }
+        await runEpThumbPool(pending, "epThumbsLoading", (e, signal) => fetchSingleEpThumb(e, { sceneOffset: 0, forceScene: false, signal }));
+    }
+
+    async function cycleEpisodeScene(file) {
+        const entry = getMappedEpisodeEntries().find((x) => x.file === file);
+        if (!entry) return;
+        const prev = state.epThumbs.get(file) || { ...entry, scene_offset: 0, hasLoadedScene: false };
+        state.epThumbs.set(file, { ...prev, loading: true, error: "" }); state.isDirty = true; renderArtworkShell();
+        await fetchSingleEpThumb(entry, { sceneOffset: prev.hasLoadedScene ? ((prev.scene_offset + 1) % 5) : 0, forceScene: true, channel: `epThumb-${file}`, markCustomized: true });
+    }
+
+    async function cycleAllVideoScenes() {
+        const mapped = getMappedEpisodeEntries(), elig = (fn) => mapped.filter((e) => { const ep = state.epThumbs.get(e.file); return ep && ep.source !== "upload" && ep.override?.mode !== "keep" && fn(ep); });
+        const targets = elig((ep) => ep.source === "video_scene" || ep.source === "none"), list = targets.length ? targets : elig(() => true);
+        if (!list.length) return;
+        state.isDirty = true;
+        await runEpThumbPool(list, "epThumbsBusyAll", (e, signal) => { const p = state.epThumbs.get(e.file) || { scene_offset: 0, hasLoadedScene: false }; return fetchSingleEpThumb(e, { sceneOffset: p.hasLoadedScene ? ((p.scene_offset + 1) % 5) : 0, forceScene: true, signal, markCustomized: true }); });
+    }
+
+    function resetEpisodeThumb(file) {
+        const entry = getMappedEpisodeEntries().find((x) => x.file === file), ep = state.epThumbs.get(file);
+        if (!entry || !ep) return;
+        state.isDirty = true; invalidatePreviewPrefetch();
+        if (ep.nas_exists) state.epThumbs.set(file, { ...ep, source: "nas", preview_url: ep.default_preview_url, override: { mode: "keep" }, customized: false, error: "" });
+        else if (ep.default_source === "online" && ep.online_url) state.epThumbs.set(file, { ...ep, source: "online", preview_url: ep.online_thumb_url || ep.online_url, override: { mode: "url", url: ep.online_url }, customized: false, hasLoadedScene: false, error: "" });
+        else if (ep.default_staged_id) state.epThumbs.set(file, { ...ep, source: "video_scene", scene_offset: 0, hasLoadedScene: true, staged_id: ep.default_staged_id, preview_url: ep.default_preview_url, override: { mode: "staged", id: ep.default_staged_id }, customized: false, error: "" });
+        else { state.epThumbs.set(file, { ...ep, loading: true, error: "" }); renderArtworkShell(); fetchSingleEpThumb(entry, { sceneOffset: 0, forceScene: false, channel: `epThumb-${file}` }); return; }
+        renderArtworkShell();
+    }
+
+    function renderRoleArtworkPanel(role) {
+        const sel = state.artSelections[role] || defaultRoleSel(role), ex = state.existingArtwork?.[role], cands = state.artCandidates?.[`${role}s`] || [];
+        const multi = role === "backdrop" && Array.isArray(sel.items) ? sel.items : [], selKey = role !== "backdrop" && ["url", "staged", "upload"].includes(sel.mode) ? artItemKey(sel) : "";
+        const actBtn = (act, lbl, on) => `<button type="button" class="btn btn-secondary btn-sm mw-sw-art-action-btn${on ? " is-active" : ""}" data-art-role="${role}" data-art-action="${act}" aria-pressed="${on ? "true" : "false"}">${lbl}</button>`;
+        const exExtra = role === "backdrop" && state.existingArtwork?.backdrop_count > 1 ? ` (+${state.existingArtwork.backdrop_count - 1})` : "";
+        const keepBtn = ex ? actBtn("keep", `✓ Vorhandenes Bild auf NAS behalten (${escapeHTML(ex)}${exExtra})`, sel.mode === "keep") : "";
+        const sceneBtn = (state.artCandidates?.has_video_scenes || cands.some((c) => c?.staged_id)) ? actBtn("next-scene", `↻ Andere Video-Szene (${state.artSceneOffset + 1}/5)`, false) : "";
+        const tile = (src, alt, attr, isSel, order, bCls, badge, meta) => `<button type="button" class="mw-sw-art-tile${isSel ? " selected" : ""}" data-art-role="${role}" ${attr} aria-pressed="${isSel ? "true" : "false"}"><div class="mw-sw-art-thumb-wrap mw-sw-art-ratio-${role}"><img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}" loading="lazy">${isSel ? `<span class="mw-sw-art-order-badge">${order}</span>` : ""}</div><div class="mw-sw-art-meta"><span class="mw-sw-chip ${bCls}">${escapeHTML(badge)}</span>${meta ? `<span class="mw-sw-art-dims">${escapeHTML(meta)}</span>` : ""}</div></button>`;
+        const uploads = role === "backdrop" ? multi.map((it, i) => ({ it, o: i + 1 })).filter(({ it }) => it.mode === "upload") : (sel.mode === "upload" && sel.data_url ? [{ it: sel, o: "✓" }] : []);
+        const upCards = uploads.map(({ it, o }) => tile(it.data_url, "Eigener Upload", `data-art-upload-key="${escapeHTML(artItemKey(it))}"`, true, o, "mw-sw-chip-ok", "Eigener Upload", "")).join("");
+        const tiles = cands.map((c, idx) => {
+            const it = candidateToArtItem(c), k = artItemKey(it), oi = role === "backdrop" ? multi.findIndex((m) => artItemKey(m) === k) : -1, isSel = role === "backdrop" ? oi >= 0 : (selKey && selKey === k);
+            return tile(it.thumb_url, `${ART_LABELS[role]} ${idx + 1}`, `data-art-idx="${idx}"`, isSel, role === "backdrop" ? oi + 1 : "✓", "mw-sw-chip-neutral", c.source === "tvdb" ? "TVDB" : c.source === "tmdb" ? "TMDb" : (c.source_label || (c.staged_id ? "Video-Szene" : "Online")), [c.width && c.height ? `${c.width}×${c.height}` : "", c.lang ? String(c.lang).toUpperCase() : ""].filter(Boolean).join(" · "));
+        }).join("");
+        const body = state.artLoading ? `<div class="mw-wizard-loading">Lade Artwork-Kandidaten...</div>` : (!cands.length && !upCards ? `<div class="mw-wizard-result-empty">Keine automatischen Kandidaten gefunden.</div>` : `<div class="mw-sw-art-grid mw-sw-art-grid-${role}">${upCards}${tiles}</div>`);
+        return `<div class="mw-sw-art-toolbar">${keepBtn}${actBtn("none", "Kein neues Bild laden", sel.mode === "none")}<label class="btn btn-secondary btn-sm mw-sw-art-upload-label">Eigenes Bild hochladen<input type="file" class="mw-sw-art-upload-input" data-art-role="${role}" accept="${IMG_ACCEPT}"></label>${sceneBtn}${role === "backdrop" ? `<span class="mw-sw-chip mw-sw-chip-neutral" id="mw-sw-art-backdrop-count">Ausgewählt: ${multi.length} / ${MAX_MULTI_BACKDROPS}</span>` : ""}</div>${sel.mode === "none" ? `<div class="mw-sw-info-banner">Kein neues ${ART_LABELS[role]} wird geladen — vorhandene NAS-Bilder bleiben unberührt.</div>` : ""}${state.artError || state.artUploadError ? `<div class="mw-sw-inline-error" role="alert">${escapeHTML(state.artUploadError || state.artError)}</div>` : ""}${body}`;
+    }
+
+    function renderEpisodesArtworkPanel() {
+        const mapped = getMappedEpisodeEntries();
+        if (!mapped.length) return `<div class="mw-wizard-result-empty">Keine zugeordneten Folgen vorhanden.</div>`;
+        const pv = String(state.selectedShow?.provider || "").toLowerCase(), oLbl = isTmdbTv(pv) ? "TMDb" : (pv === "tvdb" ? "TVDB" : "Online");
+        const cards = mapped.map((e) => {
+            const ep = state.epThumbs.get(e.file), sf = escapeHTML(e.file), dis = ep?.loading ? " disabled" : "";
+            const [bCls, bTxt] = !ep || ep.loading ? ["mw-sw-chip-neutral", "○ Wird geladen..."] : ep.source === "upload" ? ["mw-sw-chip-ok", "⬆ Eigener Upload"] : ep.source === "nas" ? ["mw-sw-chip-ok", "✓ Bereits auf NAS"] : ep.source === "online" ? ["mw-sw-chip-ok", `★ ${oLbl}`] : ep.source === "video_scene" ? ["mw-sw-chip-neutral", `🎬 Video-Szene (${(ep.scene_offset || 0) + 1}/5)`] : ["mw-sw-chip-muted", "○ Kein Bild"];
+            const frame = ep?.loading ? `<div class="mw-sw-ep-thumb-placeholder">Lade Vorschaubild...</div>` : (ep?.preview_url ? `<img src="${escapeHTML(ep.preview_url)}" alt="${escapeHTML(`${e.code} ${e.title}`)}" loading="lazy">` : `<div class="mw-sw-ep-thumb-placeholder">${ep?.source === "nas" ? "Vorhandenes NAS-Bild bleibt erhalten" : "Kein Vorschaubild"}</div>`);
+            return `<article class="mw-sw-ep-thumb-card" data-file="${sf}"><div class="mw-sw-ep-thumb-frame">${frame}</div><div class="mw-sw-ep-thumb-head"><span class="mw-sw-ep-thumb-title">${escapeHTML(e.code)}${e.title ? `: ${escapeHTML(e.title)}` : ""}</span><span class="mw-sw-chip ${bCls}">${escapeHTML(bTxt)}</span></div>${ep?.error ? `<div class="mw-sw-inline-error" role="alert">${escapeHTML(ep.error)}</div>` : ""}<div class="mw-sw-ep-thumb-actions"><button type="button" class="btn btn-secondary btn-xs mw-sw-ep-thumb-next-btn" data-file="${sf}"${dis}>↻ Andere Szene</button><label class="btn btn-secondary btn-xs mw-sw-ep-thumb-upload-label">Bild hochladen<input type="file" class="mw-sw-ep-thumb-upload-input" data-file="${sf}" accept="${IMG_ACCEPT}"></label><button type="button" class="btn btn-secondary btn-xs mw-sw-ep-thumb-reset-btn" data-file="${sf}"${dis}>↺ Standard</button></div></article>`;
+        }).join("");
+        return `<div class="mw-sw-art-toolbar mw-sw-ep-thumbs-toolbar"><span class="mw-sw-ep-thumbs-meta">${mapped.length} Folge(n) im Staffel-Raster</span><button type="button" id="mw-sw-ep-thumbs-next-all" class="btn btn-secondary btn-sm"${state.epThumbsLoading || state.epThumbsBusyAll ? " disabled" : ""}>↻ Alle Video-Szenen wechseln</button></div><div class="mw-sw-ep-thumbs-grid">${cards}</div>`;
+    }
+
     function renderArtworkShell() {
         const host = $("mw-sw-artwork-shell");
         if (!host) return;
-        const art = state.existingArtwork || {};
-        const rows = ["poster", "backdrop", "logo"].map((r) => {
-            const ex = art[r], extra = r === "backdrop" && art.backdrop_count > 1 ? ` (+${art.backdrop_count - 1})` : "";
-            const chip = ex ? `<span class="mw-sw-chip mw-sw-chip-ok">✓ Vorhanden auf NAS (${escapeHTML(ex)}${extra}) — bleibt geschützt</span>` : `<span class="mw-sw-chip mw-sw-chip-neutral">● Automatisch aus Quelle laden</span>`;
-            return `<div class="mw-sw-artwork-row"><strong>${ART_LABELS[r]}</strong>${chip}</div>`;
-        }).join("");
-        host.innerHTML = `<div class="mw-sw-info-banner"><strong>Serien-Artwork (Automatik &amp; Bestandsschutz):</strong> Vorhandene NAS-Bilder bleiben unverändert erhalten. Fehlende Serienbilder werden automatisch geladen.</div><div class="mw-sw-artwork-list">${rows}</div>`;
+        const tabs = ART_TABS.map(([id, lbl]) => `<button type="button" id="mw-sw-art-tab-${id}" class="mw-wizard-tab mw-sw-art-tab${state.activeArtTab === id ? " active" : ""}" role="tab" aria-selected="${state.activeArtTab === id ? "true" : "false"}" aria-controls="mw-sw-art-panel" data-art-tab="${id}">${lbl}</button>`).join("");
+        const allC = [...(state.artCandidates?.posters || []), ...(state.artCandidates?.backdrops || []), ...(state.artCandidates?.logos || [])];
+        const attr = [allC.some((c) => c?.source === "tmdb" || /image\.tmdb\.org/i.test(c?.url || "")) ? "TMDb (themoviedb.org)" : "", allC.some((c) => c?.source === "tvdb" || /thetvdb\.com/i.test(c?.url || "")) ? "TheTVDB (thetvdb.com)" : ""].filter(Boolean);
+        host.innerHTML = `<div class="mw-sw-art-tabs" role="tablist" aria-label="Serien-Artwork-Kategorien">${tabs}</div><div id="mw-sw-art-panel" class="mw-sw-art-panel" role="tabpanel" tabindex="-1" aria-labelledby="mw-sw-art-tab-${escapeHTML(state.activeArtTab)}">${state.activeArtTab === "episodes" ? renderEpisodesArtworkPanel() : renderRoleArtworkPanel(state.activeArtTab)}</div><div id="mw-sw-art-attribution" class="mw-sw-art-attribution${attr.length ? "" : " hidden"}">${attr.length ? `Bildquellen: ${escapeHTML(attr.join(" · "))}` : ""}</div>`;
+    }
+
+    function switchArtTab(tab, focusTab = false) {
+        if (!tab || !ART_TABS.some(([id]) => id === tab)) return;
+        state.activeArtTab = tab; state.artUploadError = ""; renderArtworkShell();
+        (focusTab ? $(`mw-sw-art-tab-${tab}`) : $("mw-sw-art-panel"))?.focus?.();
+        if (tab === "episodes" && !state.epThumbsLoading) loadEpisodeThumbsForMapped();
     }
 
     function updateStepUI(focusActive = true) {
@@ -386,8 +620,13 @@ export function createSeriesWizard(initOptions = {}) {
         if (clamped >= 2 && !state.selectedShow) { showError("Bitte zuerst eine Serie auswählen oder den Manuell-Modus aktivieren."); return; }
         if (clamped >= 4 && !hasMappedEpisode()) { showError("Bitte mindestens eine Folge zuordnen (nicht alle überspringen)."); return; }
         state.step = clamped;
+        if (clamped === 4) syncExistingArtworkDefaults();
         updateStepUI(true);
         if (clamped === 3 && state.selectedShow?.provider !== "manual" && state.episodes.length === 0) loadEpisodesAndMatch();
+        if (clamped === 4) {
+            if (!state.artLoaded && !state.artLoading) loadSeriesArtworkCandidates();
+            prefetchPreview();
+        }
         if (clamped === 5 && !skipPreviewLoad) loadPreview();
     }
 
@@ -586,6 +825,7 @@ export function createSeriesWizard(initOptions = {}) {
         state.selectedShow = { id: String(show.id ?? ""), name: cleanSeriesName(show.name || show.title || ""), provider: String(show.provider || "tmdb_tv"), mw_data: show.mw_data || null };
         state.pairedHit = paired || findCounterpartHit(show, state.searchResults);
         state.episodes = [];
+        resetArtworkState();
         if (markDirty) state.isDirty = true;
         if ($("mw-sw-nas-folder") && !$("mw-sw-nas-folder").value && state.nasFolderDetected) $("mw-sw-nas-folder").value = state.nasFolderDetected;
         if (collectionsPicker && Array.isArray(show.metadata_collections) && show.metadata_collections.length) {
@@ -676,6 +916,7 @@ export function createSeriesWizard(initOptions = {}) {
             if (d.matched_destination_id) applySubtype(isDokuDest(d.matched_destination_id) ? "doku_series" : "series", { explicitDestId: String(d.matched_destination_id) });
             state.existingNfo = d.existing_nfo || null;
             state.existingArtwork = d.existing_artwork || null;
+            syncExistingArtworkDefaults();
             state.existingSeasons = Array.isArray(d.existing_seasons) ? d.existing_seasons : [];
             if (d.folder_found && d.show_name) { state.nasFolderDetected = d.show_name; if ($("mw-sw-nas-folder")) $("mw-sw-nas-folder").value = d.show_name; }
             if (Array.isArray(d.metadata_collections) && collectionsPicker) { state.originalCollections = normalizeCollectionsSelection(d.metadata_collections); collectionsPicker.setSelected(state.originalCollections); }
@@ -745,6 +986,8 @@ export function createSeriesWizard(initOptions = {}) {
             destination_id: nasDestId, nas_destination_id: nasDestId, pcloud_destination_id: pcloudDestId,
             force_absolute_season_1: Boolean($("mw-sw-option-absolute")?.checked), is_anime: Boolean($("mw-sw-option-anime")?.checked),
             overwrite_nfo: false, nfo_overrides: { show: showOvr, episodes: episodeOverrides },
+            artwork_overrides: buildArtworkOverrides(),
+            episode_artwork_overrides: buildEpisodeArtworkOverrides(Object.keys(mappings)),
         };
         if (state.groupFiles?.length) base.files = [...state.groupFiles];
         if (nasFolder) base.nas_show_folder = nasFolder;
@@ -774,21 +1017,41 @@ export function createSeriesWizard(initOptions = {}) {
         } else { mb.innerHTML = ""; mb.classList.add("hidden"); }
     }
 
-    async function loadPreview() {
+    function applyPreviewData(data) {
+        state.previewData = data;
+        renderPreviewData({ similarBox: $("mw-sw-similar-box"), similarText: $("mw-sw-similar-text"), dest: $("mw-sw-preview-destination"), listRenames: $("mw-sw-list-renames"), listSubs: $("mw-sw-list-subs"), listJunk: $("mw-sw-list-junk") }, data, { idPrefix: "mw-sw-similar", onLog: logMsg });
+        if ($("mw-sw-title-renames")) $("mw-sw-title-renames").textContent = `Umbenennungen (${data.renames?.length || 0})`;
+        if ($("mw-sw-title-subs")) $("mw-sw-title-subs").textContent = `Untertitel & Extras (${data.subs?.length || 0})`;
+        if ($("mw-sw-title-junk")) $("mw-sw-title-junk").textContent = `Junk-Dateien (${data.junk?.length || 0})`;
+        renderPreviewWarnings(data); renderExistingDiff(data.series_existing_status); renderEpisodeThumbsSummary();
+    }
+
+    function prefetchPreview() {
+        if (!state.selectedShow || !fetchImpl || !hasMappedEpisode()) return null;
+        const body = JSON.stringify(buildSeriesPayload());
+        if (state.previewPrefetchKey === body && (state.previewPrefetchData || state.previewPrefetchPromise)) return state.previewPrefetchPromise;
+        const seq = state.sessionSeq; state.previewPrefetchKey = body; state.previewPrefetchData = null;
+        const p = postJson("/api/preview_process", body, "preview")
+            .then((r) => (seq === state.sessionSeq && state.previewPrefetchKey === body && !r.stale && r.ok && r.data && r.data.status !== "error" && !r.data.error ? (state.previewPrefetchData = r.data) : (state.previewPrefetchKey === body && (state.previewPrefetchKey = ""), null)))
+            .catch(() => (state.previewPrefetchKey === body && (state.previewPrefetchKey = ""), null))
+            .finally(() => { if (state.previewPrefetchPromise === p) state.previewPrefetchPromise = null; });
+        return (state.previewPrefetchPromise = p);
+    }
+
+    async function loadPreview({ force = false } = {}) {
         if (!state.selectedShow) return;
-        clearError();
+        clearError(); renderEpisodeThumbsSummary();
+        const body = JSON.stringify(buildSeriesPayload());
+        if (!force && state.previewPrefetchKey === body) {
+            if (state.previewPrefetchData) { applyPreviewData(state.previewPrefetchData); return; }
+            if (state.previewPrefetchPromise) { if ($("mw-sw-preview-destination")) $("mw-sw-preview-destination").textContent = "Berechne Vorschau..."; const pf = await state.previewPrefetchPromise; if (pf && state.step === 5) { applyPreviewData(pf); return; } }
+        }
         if ($("mw-sw-preview-destination")) $("mw-sw-preview-destination").textContent = "Berechne Vorschau...";
         try {
-            const res = await apiJson("/api/preview_process", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildSeriesPayload()) }, "preview");
+            const res = await postJson("/api/preview_process", body, "preview");
             if (res.stale) return;
             if (!res.ok || res.data?.status === "error" || res.data?.error) { showError(res.data?.message || res.data?.error || `Vorschau fehlgeschlagen (HTTP ${res.status}).`); return; }
-            state.previewData = res.data;
-            renderPreviewData({ similarBox: $("mw-sw-similar-box"), similarText: $("mw-sw-similar-text"), dest: $("mw-sw-preview-destination"), listRenames: $("mw-sw-list-renames"), listSubs: $("mw-sw-list-subs"), listJunk: $("mw-sw-list-junk") }, res.data, { idPrefix: "mw-sw-similar", onLog: logMsg });
-            if ($("mw-sw-title-renames")) $("mw-sw-title-renames").textContent = `Umbenennungen (${res.data.renames?.length || 0})`;
-            if ($("mw-sw-title-subs")) $("mw-sw-title-subs").textContent = `Untertitel & Extras (${res.data.subs?.length || 0})`;
-            if ($("mw-sw-title-junk")) $("mw-sw-title-junk").textContent = `Junk-Dateien (${res.data.junk?.length || 0})`;
-            renderPreviewWarnings(res.data);
-            renderExistingDiff(res.data.series_existing_status);
+            state.previewPrefetchKey = body; state.previewPrefetchData = res.data; applyPreviewData(res.data);
         } catch (err) { if (!isAbort(err)) showError(`Fehler beim Laden der Vorschau: ${err.message || err}`); }
     }
 
@@ -864,6 +1127,7 @@ export function createSeriesWizard(initOptions = {}) {
         }
         applySubtype(openOptions.mediaSubtype === "doku_series" ? "doku_series" : "series");
         applyInitialOptions(openOptions);
+        resetArtworkState();
         initRowStates();
         collectionsPicker?.setSelected([]);
         nfoEditor.clearProviderComparison();
@@ -955,14 +1219,77 @@ export function createSeriesWizard(initOptions = {}) {
             state.callbacks.onOpenDuplicateCompare(dup.getAttribute("data-existing-path"), dup.getAttribute("data-existing-filename"), dup.getAttribute("data-new-file"), dup.getAttribute("data-badge-id"));
         }
     });
-    on("mw-sw-mismatch-box", "click", (e) => { const b = e.target?.closest?.("[data-folder]"); if (b) { if ($("mw-sw-nas-folder")) $("mw-sw-nas-folder").value = b.getAttribute("data-folder") || ""; state.isDirty = true; loadPreview(); } });
+
+    on("mw-sw-artwork-shell", "click", (e) => {
+        const hit = (s) => e.target?.closest?.(s), tab = hit("[data-art-tab]");
+        if (tab) return switchArtTab(tab.getAttribute("data-art-tab"));
+        if (hit("#mw-sw-ep-thumbs-next-all")) return cycleAllVideoScenes();
+        const epN = hit(".mw-sw-ep-thumb-next-btn"), epR = hit(".mw-sw-ep-thumb-reset-btn");
+        if (epN) return cycleEpisodeScene(epN.getAttribute("data-file"));
+        if (epR) return resetEpisodeThumb(epR.getAttribute("data-file"));
+        const act = hit("[data-art-action]");
+        if (act) {
+            const r = act.getAttribute("data-art-role"), a = act.getAttribute("data-art-action");
+            if (a === "next-scene") return loadSeriesArtworkCandidates({ sceneOffset: (state.artSceneOffset + 1) % 5 });
+            if (ART_ROLES.includes(r) && (a === "keep" || a === "none")) { state.artUploadError = ""; state.artSelections[r] = r === "backdrop" ? { mode: a, items: [] } : { mode: a }; state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell(); }
+            return;
+        }
+        const tile = hit(".mw-sw-art-tile"), role = tile?.getAttribute("data-art-role");
+        if (!tile || !ART_ROLES.includes(role)) return;
+        state.artUploadError = "";
+        const uk = tile.getAttribute("data-art-upload-key");
+        if (uk) { if (role === "backdrop") setBackdropItems((state.artSelections.backdrop?.items || []).filter((it) => artItemKey(it) !== uk)); else state.artSelections[role] = defaultRoleSel(role); }
+        else {
+            const cand = state.artCandidates?.[`${role}s`]?.[Number(tile.getAttribute("data-art-idx"))];
+            if (!cand) return;
+            const item = candidateToArtItem(cand);
+            if (role === "backdrop") {
+                const cur = [...(state.artSelections.backdrop?.items || [])], fi = cur.findIndex((x) => artItemKey(x) === artItemKey(item));
+                if (fi >= 0) cur.splice(fi, 1); else if (cur.length >= MAX_MULTI_BACKDROPS) { state.artUploadError = `Maximal ${MAX_MULTI_BACKDROPS} Hintergrundbilder auswählbar.`; return renderArtworkShell(); } else cur.push(item);
+                setBackdropItems(cur);
+            } else state.artSelections[role] = item;
+        }
+        state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell();
+    });
+
+    on("mw-sw-artwork-shell", "keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        const i = ART_TABS.findIndex(([id]) => id === e.target?.closest?.("[data-art-tab]")?.getAttribute("data-art-tab"));
+        if (i >= 0) { e.preventDefault(); switchArtTab(ART_TABS[(i + (e.key === "ArrowRight" ? 1 : ART_TABS.length - 1)) % ART_TABS.length][0], true); }
+    });
+
+    on("mw-sw-artwork-shell", "change", (e) => {
+        const inp = e.target, file = inp?.files?.[0], seq = state.sessionSeq;
+        if (!inp || !file) return;
+        const isRole = inp.classList?.contains("mw-sw-art-upload-input"), isEp = inp.classList?.contains("mw-sw-ep-thumb-upload-input");
+        if (!isRole && !isEp) return;
+        const role = inp.getAttribute("data-art-role"), epFile = inp.getAttribute("data-file"), entry = isEp ? getMappedEpisodeEntries().find((x) => x.file === epFile) : null;
+        if ((isRole && !ART_ROLES.includes(role)) || (isEp && !entry)) return;
+        readImageUpload(file, fileReaderCtor).then((dataUrl) => {
+            if (seq !== state.sessionSeq) return;
+            if (isRole) {
+                state.artUploadError = "";
+                const item = { mode: "upload", data_url: dataUrl, thumb_url: dataUrl, label: file.name || "Upload" };
+                if (role === "backdrop") { const cur = state.artSelections.backdrop?.items || []; if (cur.length >= MAX_MULTI_BACKDROPS) { state.artUploadError = `Maximal ${MAX_MULTI_BACKDROPS} Hintergrundbilder auswählbar.`; return renderArtworkShell(); } setBackdropItems([...cur, item]); }
+                else state.artSelections[role] = item;
+            } else state.epThumbs.set(epFile, { ...(state.epThumbs.get(epFile) || entry), ...entry, loading: false, error: "", source: "upload", preview_url: dataUrl, override: { mode: "upload", data_url: dataUrl }, customized: true });
+            state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell();
+        }).catch((err) => {
+            if (seq !== state.sessionSeq) return;
+            const msg = err?.message || "Upload fehlgeschlagen.";
+            if (isRole) state.artUploadError = msg; else state.epThumbs.set(epFile, { ...(state.epThumbs.get(epFile) || entry), ...entry, loading: false, error: msg });
+            renderArtworkShell();
+        });
+    });
+
+    on("mw-sw-mismatch-box", "click", (e) => { const b = e.target?.closest?.("[data-folder]"); if (b) { if ($("mw-sw-nas-folder")) $("mw-sw-nas-folder").value = b.getAttribute("data-folder") || ""; state.isDirty = true; loadPreview({ force: true }); } });
     on("mw-sw-option-convert", "change", () => { state.userTouchedConvert = true; state.isDirty = true; updateOptionSubcontainers(); });
     on("mw-sw-quality-slider", "input", () => { if ($("mw-sw-quality-val")) $("mw-sw-quality-val").textContent = $("mw-sw-quality-slider").value; state.isDirty = true; });
     for (const id of ["mw-sw-option-delete", "mw-sw-option-copy-nas", "mw-sw-option-copy-pcloud", "mw-sw-nas-destination", "mw-sw-pcloud-destination", "mw-sw-option-absolute", "mw-sw-option-anime", "mw-sw-option-no-profile"]) {
         on(id, "change", () => {
             state.isDirty = true;
             updateOptionSubcontainers();
-            if (state.step === 5 && ["mw-sw-option-copy-nas", "mw-sw-option-copy-pcloud", "mw-sw-nas-destination", "mw-sw-pcloud-destination", "mw-sw-option-absolute"].includes(id)) loadPreview();
+            if (state.step === 5 && ["mw-sw-option-copy-nas", "mw-sw-option-copy-pcloud", "mw-sw-nas-destination", "mw-sw-pcloud-destination", "mw-sw-option-absolute"].includes(id)) loadPreview({ force: true });
         });
     }
     on("mw-sw-btn-back", "click", () => goToStep(state.step - 1));

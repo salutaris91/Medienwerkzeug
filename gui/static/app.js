@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=157';
-import { cleanSeriesName } from './js/utils.js?v=157';
-import { formatBytes } from './js/format.js?v=157';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=157';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=157';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=157';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=157';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard } from './js/nfo_ui.js?v=157';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=157';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=157';
+import { applyTheme } from './js/theme.js?v=158';
+import { cleanSeriesName } from './js/utils.js?v=158';
+import { formatBytes } from './js/format.js?v=158';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=158';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=158';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=158';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=158';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard } from './js/nfo_ui.js?v=158';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=158';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=158';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=157';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=157';
+} from './js/nfo_editor.js?v=158';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=158';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER

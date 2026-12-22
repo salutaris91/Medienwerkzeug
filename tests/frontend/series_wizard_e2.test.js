@@ -118,12 +118,13 @@ test('E2-AK1: exports, 12/3/26/<=7105 invariants, ?v=157 sync, modal layering, C
     const nfoJs = readRepo('gui/static/js/nfo_editor.js'), swJs = readRepo('gui/static/js/series_wizard.js'), css = readRepo('gui/static/style.css');
     assert.match(html, /<div id="modal-series-wizard" class="mw-modal-overlay mw-wizard-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="mw-sw-title"><\/div>/);
     assert.ok(html.includes('id="context-series"') && html.includes('id="context-movie"') && html.includes('id="preview-modal-overlay"'));
-    assert.match(html, /style\.css\?v=157/);
-    assert.match(html, /app\.js\?v=157/);
+    const styleV = html.match(/style\.css\?v=(\d+)/)?.[1];
+    const appV = html.match(/app\.js\?v=(\d+)/)?.[1];
+    assert.ok(Number(appV) >= 157 && styleV === appV, `Expected style.css/app.js ?v>=157 in sync, got ${styleV}/${appV}`);
 
     const appImports = [...appJs.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
     const filmImports = [...filmJs.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-    assert.deepStrictEqual([appImports.length, appImports.every((v) => v === '157'), filmImports.length, filmImports.every((v) => v === '157')], [12, true, 3, true]);
+    assert.deepStrictEqual([appImports.length, appImports.every((v) => v === appV), filmImports.length, filmImports.every((v) => v === appV)], [12, true, 3, true]);
     assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1075);
 
     assert.match(css, /#duplicate-compare-modal\s*\{\s*z-index:\s*1000005\s*;\s*\}/);

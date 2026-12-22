@@ -73,4 +73,4 @@ export function prepareSeriesPayload(selectedShow, basePayload) {
     return payload;
 }
 
-export { createSeriesWizard, initSeriesWizard, openSeriesWizard } from './series_wizard.js?v=157';
+export { createSeriesWizard, initSeriesWizard, openSeriesWizard } from './series_wizard.js?v=158';
