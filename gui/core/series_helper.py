@@ -32,6 +32,26 @@ def find_existing_series_folder_by_id(destination_path, provider, show_id):
         print(f"Error scanning folders for ID match: {e}")
     return None
 
+def validate_nas_show_folder(nas_show_folder, category_root=None):
+    if not isinstance(nas_show_folder, str):
+        return None
+    trimmed = nas_show_folder.strip()
+    if not trimmed:
+        return None
+    if trimmed in (".", "..") or "/" in trimmed or "\\" in trimmed or ".." in trimmed or any(ord(c) < 0x20 or ord(c) == 0x7f for c in trimmed):
+        raise ValueError(f"Ungültiger Serienordner '{trimmed}'.")
+    clean_user = limit_filename_length(clean_series_name_for_fs(trimmed))
+    if not clean_user or clean_user in (".", "..") or "/" in clean_user or "\\" in clean_user or ".." in clean_user:
+        raise ValueError(f"Ungültiger Serienordner '{trimmed}'.")
+    if category_root:
+        real_root = os.path.realpath(os.path.abspath(category_root))
+        for cand in (trimmed, clean_user):
+            real_cand = os.path.realpath(os.path.join(real_root, cand))
+            if os.path.commonpath([real_root, real_cand]) != real_root or real_cand == real_root:
+                raise ValueError(f"Ungültiger Serienordner '{trimmed}': außerhalb des Zielordners.")
+    return clean_user
+
+
 def resolve_series_folder_name(destination, outbox_root, provider, show_id, show_name, nas_show_folder=None, log_reason=True):
     """
     Zentrale Funktion zur Ermittlung des Serienordnernamens (Bug 2 & 3 Fix).
@@ -41,9 +61,8 @@ def resolve_series_folder_name(destination, outbox_root, provider, show_id, show
     3. ID-Match auf Outbox (outbox_root)
     4. Name-basiert (Fallback)
     """
-    if nas_show_folder and str(nas_show_folder).strip():
-        # Ensure it's safe for FS just in case, but keep user intent
-        clean_user = limit_filename_length(clean_series_name_for_fs(str(nas_show_folder).strip()))
+    clean_user = validate_nas_show_folder(nas_show_folder, category_root=destination)
+    if clean_user is not None:
         if log_reason:
             log_message(f"📁 [Folder Resolve] Nutze expliziten NAS Show Folder: '{clean_user}'")
         return clean_user

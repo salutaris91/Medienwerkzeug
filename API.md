@@ -420,6 +420,14 @@ Schätzt die Konvertierungs-Ersparnis (Payload: `filenames`, `quality`).
 ### `POST /api/toggle-visibility`
 Sichtbarkeits-Toggle für erlaubte Medienpfade.
 
+### Serien-Assistent Backend (`ROADMAP #93` E1)
+- `GET /api/search?type=tv`: Direkt-URLs (`fernsehserien.de/<slug>`, `themoviedb.org/tv/<id>`, `thetvdb.com/series/<slug-or-id>`) rein per `urllib.parse` (`0` DNS/HTTP); `fernsehserien.de`-Episoden HTTPS-/IP-gepinnt via `_fetch_pinned_bytes` (Verstoß → `400`).
+- `GET|POST /api/metadata/fetch` (`media_type="tv"`): alle 7 Serien-Provider (inkl. `tvmaze`/`fernsehserien` ohne TMDb-Fallthrough) + Multi-Provider-Vergleich (`providers`, inkl. `collection_suggestions`).
+- `GET|POST /api/artwork/candidates` (`media_type` in `tv|series|doku_series`): TMDb-TV (`/3/tv/{id}/images`), TVDB v4 (`artworks[]` Typ `2`/`3`/`23`, `deu`→neutral→`eng`, `/banners/...` normalisiert) & `#108`-Staged-Fallback (inkl. confiniertem `files[]` → `400` bei Verstoß).
+- `POST /api/artwork/episode-thumbs`: max. `30` unter `inbox_dir` confinierte Nicht-Symlink-/Nicht-Sample-Videos (`project`, `items[]`/`files[]`, `provider`, `show_id`, `scene_offset` `0..4`, `force_scene` → `400` bei Verstoß); liefert Online-Still oder gestagte `ffmpeg`-Szene + `nas_exists`.
+- `GET /api/series/detect`: additiv `matched_destination_id`, `existing_nfo` (`title`/`year`/`plot`/`fsk`/`genres`), `existing_artwork` (`poster`/`backdrop`/`backdrop_count`/`logo`).
+- `POST /api/preview-process` & `/api/process` (`media_type="tv"`): `nas_show_folder`-Confinement (`400` bei Traversal/Steuerzeichen), `series_existing_status` (`keep|update|create`), gepinnte `artwork_overrides` (`.webp`, Multi-Backdrop, Uploads ≤ 15 MiB), selektives `dirty_fields`-Patching ohne Überschreiben bei Default/`keep`/`none` sowie `episode_artwork_overrides` + `#108`-Thumb-Fallback vor Konvertierung.
+
 ---
 
 ## queue_api — Verarbeitung

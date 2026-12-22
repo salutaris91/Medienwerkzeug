@@ -113,24 +113,26 @@ def read_nfo_metadata(nfo_path):
         log_message(f"⚠️ [NFO-Helper] Fehler beim Lesen der Datei {nfo_path}: {e}")
         return {}
 
-    metadata = {
-        "title": None,
-        "year": None,
-        "plot": None,
-        "mw_provider": None,
-        "mw_showid": None,
-        "mw_data": {}
-    }
+    metadata = {"title": None, "year": None, "plot": None, "fsk": None, "genres": [], "mw_provider": None, "mw_showid": None, "mw_data": {}}
+
+    def _fsk(val):
+        s = (val or "").strip()
+        if not s: return ""
+        from gui.core.nfo_mutation import normalize_fsk
+        n = normalize_fsk(s)
+        return n.replace("FSK ", "") if n else s
 
     # XML-basiertes Parsen (Tolerant/Robust)
     try:
         tree = ET.fromstring(content)
-        
-        # Standard-Tags
         for tag in ["title", "year", "plot", "mw_provider", "mw_showid"]:
             el = tree.find(tag)
             if el is not None:
                 metadata[tag] = el.text.strip() if el.text else ""
+        mpaa_el = tree.find("mpaa")
+        if mpaa_el is not None:
+            metadata["fsk"] = _fsk(mpaa_el.text)
+        metadata["genres"] = [g.text.strip() for g in tree.findall("genre") if g.text and g.text.strip()]
 
         # Fallbacks für provider/show_id auf Root-Ebene
         if not metadata["mw_provider"] or not metadata["mw_showid"]:
@@ -169,6 +171,9 @@ def read_nfo_metadata(nfo_path):
         metadata["plot"] = m_plot.group(1).strip() if m_plot else None
         metadata["mw_provider"] = m_prov.group(1).strip() if m_prov else None
         metadata["mw_showid"] = m_id.group(1).strip() if m_id else None
+        m_mpaa = re.search(r'<mpaa>(.*?)</mpaa>', content, re.DOTALL | re.IGNORECASE)
+        metadata["fsk"] = _fsk(m_mpaa.group(1)) if m_mpaa else None
+        metadata["genres"] = [g.strip() for g in re.findall(r'<genre>(.*?)</genre>', content, re.DOTALL | re.IGNORECASE) if g.strip()]
 
         # Fallbacks
         if not metadata["mw_provider"] or not metadata["mw_showid"]:

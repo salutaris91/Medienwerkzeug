@@ -1,8 +1,35 @@
 import os
 import re
 
+def _with_webp_variants(names: list[str]) -> list[str]:
+    out = list(names)
+    seen = {n.lower() for n in out}
+    for n in names:
+        stem, ext = os.path.splitext(n)
+        if ext.lower() in (".jpg", ".jpeg", ".png"):
+            webp = f"{stem}.webp"
+            if webp.lower() not in seen:
+                seen.add(webp.lower())
+                out.append(webp)
+    return out
+
+
 class ArtworkValidator:
     """Base class defining artwork naming conventions for media servers."""
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        for attr_name in (
+            "get_movie_poster_names", "get_movie_backdrop_names", "get_movie_logo_names",
+            "get_movie_banner_names", "get_movie_thumb_names", "get_series_poster_names",
+            "get_series_backdrop_names", "get_series_logo_names", "get_series_banner_names",
+            "get_season_poster_names",
+        ):
+            orig = cls.__dict__.get(attr_name)
+            if callable(orig):
+                def _wrap(fn):
+                    return lambda self, *a, **kw: _with_webp_variants(fn(self, *a, **kw))
+                setattr(cls, attr_name, _wrap(orig))
     
     @property
     def server_name(self) -> str:

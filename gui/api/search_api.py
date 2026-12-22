@@ -471,16 +471,11 @@ def handle_api_search():
     try:
         if is_url_query:
             try:
+                direct_tv = mw_metadata.parse_direct_tv_url(q)
                 tmdb_url_id = _extract_tmdb_movie_id_from_url(q)
                 ofdb_url_info = _extract_ofdb_movie_from_url(q)
-                if "fernsehserien.de" in q:
-                    slug = q.rstrip("/").split("/")[-1]
-                    results = [{
-                        "id": q,
-                        "name": f"{slug.replace('-', ' ').title()} (fernsehserien.de URL)",
-                        "provider": "fernsehserien",
-                        "media_type": "tv"
-                    }]
+                if direct_tv:
+                    results = [direct_tv]
                 elif tmdb_url_id:
                     tmdb_res = mw_metadata.search_tmdb_movie(f"tmdb:{tmdb_url_id}")
                     for r in tmdb_res:
@@ -684,6 +679,8 @@ def handle_api_fetch_episodes():
     except mw_metadata.MetadataProviderUnavailable as e:
         print(f"Provider Error: {e}")
         return jsonify({"error": str(e), "status": "error"}), getattr(e, 'status_code', 503)
+    except ValueError as e:
+        return jsonify({"error": str(e), "status": "error"}), 400
     except Exception as e:
         print(f"Error fetching episodes: {e}")
         return jsonify({"error": f"Fehler beim Laden der Episoden: {str(e)}", "status": "error"}), 500
@@ -879,6 +876,7 @@ def handle_api_series_detect():
         nfo_meta = {}
         metadata_collections = []
         
+        nfo_found = False
         for np in nfo_paths:
             if os.path.exists(np):
                 try:
@@ -887,14 +885,36 @@ def handle_api_series_detect():
                     np_collections = extract_nfo_collections(np)
                     if np_collections and not metadata_collections:
                         metadata_collections = np_collections
-                    nfo_meta = read_nfo_metadata(np)
-                    if nfo_meta.get("mw_provider") and nfo_meta.get("mw_showid"):
-                        provider = nfo_meta["mw_provider"]
-                        show_id = nfo_meta["mw_showid"]
+                    cur_meta = read_nfo_metadata(np)
+                    if not nfo_found:
+                        nfo_meta, nfo_found = cur_meta, True
+                    if cur_meta.get("mw_provider") and cur_meta.get("mw_showid"):
+                        nfo_meta = cur_meta
+                        provider = cur_meta["mw_provider"]
+                        show_id = cur_meta["mw_showid"]
                         metadata_collections = np_collections
                         break
                 except Exception as e:
                     log_message(f"⚠️ NFO-Datei konnte nicht gelesen werden: {np} ({e})")
+
+        matched_dest_id = next((str(c.get("id") or "") for c in sync_cats if matched_dest and c.get("nas_sub") and os.path.normpath(f"{nas_root}{c['nas_sub']}") == os.path.normpath(matched_dest)), None)
+        existing_nfo = {"title": nfo_meta.get("title") or "", "year": nfo_meta.get("year") or "", "plot": nfo_meta.get("plot") or "", "fsk": nfo_meta.get("fsk") or "", "genres": list(nfo_meta.get("genres") or [])} if nfo_found else None
+        from gui.core.artwork_validators import get_validator
+        val = get_validator(settings.get("media_server", "emby") or "emby")
+        art_p, art_b, art_l, bd_seen = None, None, None, set()
+        for sd in (series_dirs if matched_dest else []):
+            if not os.path.isdir(sd): continue
+            try: entries = sorted(os.listdir(sd))
+            except OSError: continue
+            for en in entries:
+                if not os.path.isfile(os.path.join(sd, en)): continue
+                if art_p is None and any(val.matches_artwork_name(en, x) for x in val.get_series_poster_names()): art_p = en
+                if any(val.matches_artwork_name(en, x) for x in val.get_series_backdrop_names()) or mw_metadata._NUMBERED_BACKDROP_RE.match(en):
+                    bd_seen.add(en.lower())
+                    if art_b is None and not mw_metadata._NUMBERED_BACKDROP_RE.match(en): art_b = en
+                if art_l is None and any(val.matches_artwork_name(en, x) for x in val.get_series_logo_names()): art_l = en
+            if art_p or bd_seen or art_l: break
+        extra_detect = {"matched_destination_id": matched_dest_id, "existing_nfo": existing_nfo, "existing_artwork": {"poster": art_p, "backdrop": art_b or (sorted(bd_seen)[0] if bd_seen else None), "backdrop_count": len(bd_seen), "logo": art_l}}
                     
         if show_id and provider:
             return jsonify({
@@ -909,6 +929,7 @@ def handle_api_series_detect():
                 "plot": nfo_meta.get("plot"),
                 "mw_data": nfo_meta.get("mw_data"),
                 "metadata_collections": metadata_collections,
+                **extra_detect,
             })
         else:
             return jsonify({
@@ -917,6 +938,7 @@ def handle_api_series_detect():
                 "folder_found": folder_found,
                 "existing_seasons": existing_seasons,
                 "metadata_collections": metadata_collections,
+                **extra_detect,
             })
             
     return jsonify({"found": False})
@@ -979,6 +1001,22 @@ def handle_api_artwork_candidates():
         except (ValueError, TypeError):
             scene_offset = 0
 
+        if media_type in ("tv", "series", "doku_series"):
+            files_param = params.get("files")
+            if files_param is None and query_args.get("files"):
+                try:
+                    files_param = json.loads(query_args.get("files"))
+                except Exception:
+                    return jsonify({"error": "Ungültiger files-Parameter."}), 400
+            result = mw_metadata.resolve_series_artwork_candidates(
+                provider=provider,
+                show_id=str(query_args.get("show_id") or params.get("show_id") or "").strip(),
+                tmdb_id=raw_tmdb_id,
+                tvdb_id=str(query_args.get("tvdb_id") or params.get("tvdb_id") or "").strip(),
+                query=query, year=year, project=project, files=files_param, source_mode=source_mode, scene_offset=scene_offset,
+            )
+            return jsonify(result), 200
+
         clean_tmdb_id = _extract_numeric_tmdb_id(raw_tmdb_id) or _extract_numeric_tmdb_id(raw_movie_id)
         if clean_tmdb_id:
             result = mw_metadata.resolve_movie_artwork_candidates(
@@ -1012,12 +1050,115 @@ def handle_api_artwork_candidates():
             year=year,
         )
         return jsonify(result), 200
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except mw_metadata.MetadataKeyMissing as e:
         return jsonify({"error": str(e)}), getattr(e, "status_code", 503)
     except mw_metadata.MetadataProviderUnavailable as e:
         return jsonify({"error": str(e)}), getattr(e, "status_code", 503)
     except Exception as e:
         return jsonify({"error": str(e)}), 502
+
+
+def _confine_no_symlink(real_inbox, real_base, rel_path, require_video=True):
+    import stat as _stat
+    from gui.core.helpers import GROUP_VIDEO_EXTENSIONS, is_path_allowed
+    if not isinstance(rel_path, str): raise ValueError("Ungültiger Pfad.")
+    raw = rel_path.strip(); parts = raw.replace("\\", "/").split("/")
+    if not raw or "\x00" in raw or raw.startswith(("/", "\\")) or any(p in ("", ".", "..") for p in parts): raise ValueError(f"Ungültiger Pfad: {rel_path}")
+    if require_video and (parts[-1].startswith(".") or os.path.splitext(parts[-1])[1].lower() not in GROUP_VIDEO_EXTENSIONS): raise ValueError(f"Keine Videodatei: {rel_path}")
+    cur = real_base
+    for seg in parts:
+        cur = os.path.join(cur, seg)
+        if os.path.islink(cur): raise ValueError(f"Symlink verboten: {rel_path}")
+    rp = os.path.realpath(cur)
+    if os.path.commonpath([real_inbox, rp]) != real_inbox or os.path.commonpath([real_base, rp]) != real_base or not is_path_allowed(rp): raise ValueError(f"Außerhalb Inbox: {rel_path}")
+    if not require_video: return rp, 0
+    try: st = os.stat(rp)
+    except OSError as exc: raise ValueError(f"Nicht lesbar: {rel_path}") from exc
+    if not _stat.S_ISREG(st.st_mode) or st.st_size <= 0: raise ValueError(f"Keine reguläre Datei: {rel_path}")
+    return rp, st.st_size
+
+
+@search_api.route('/artwork/episode-thumbs', methods=['POST'])
+def handle_api_artwork_episode_thumbs():
+    import tempfile as _tempfile
+    from gui.core import media as _media
+    from gui.core.helpers import find_sample_video_files, is_path_allowed
+    from gui.core.series_helper import resolve_series_folder_name
+    try:
+        raw_params = request.get_json(silent=True)
+        if raw_params is not None and not isinstance(raw_params, dict): return jsonify({"error": "JSON-Objekt erwartet."}), 400
+        params, settings = raw_params or {}, load_settings()
+        inbox_dir = str(settings.get("inbox_dir") or "").strip()
+        real_inbox = os.path.realpath(os.path.abspath(inbox_dir)) if inbox_dir else ""
+        if not real_inbox or not os.path.isdir(real_inbox) or not is_path_allowed(real_inbox): return jsonify({"error": "Inbox nicht verfügbar."}), 400
+        project, real_base, single_file = str(params.get("project") or "").strip(), real_inbox, None
+        if project:
+            real_proj, _ = _confine_no_symlink(real_inbox, real_inbox, project, require_video=False)
+            if real_proj == real_inbox or not os.path.exists(real_proj): return jsonify({"error": "Projekt nicht gefunden."}), 404
+            if os.path.isfile(real_proj): single_file = project
+            else: real_base = real_proj
+        def _po(val, fb=0):
+            try: num = int(val if val is not None else fb)
+            except (ValueError, TypeError): raise ValueError("Ungültiger scene_offset.")
+            if not (0 <= num <= 4): raise ValueError("scene_offset außerhalb 0..4.")
+            return num
+        def_off = _po(params.get("scene_offset", 0))
+        raw_items, raw_files = params.get("items"), params.get("files")
+        if raw_items is not None:
+            if not isinstance(raw_items, list) or any(not isinstance(it, dict) or not it.get("file") for it in raw_items): raise ValueError("Ungültige 'items'-Liste.")
+            reqs = [dict(it) for it in raw_items]
+        elif raw_files is not None:
+            if not isinstance(raw_files, list): raise ValueError("'files' muss Liste sein.")
+            reqs = [{"file": fn} for fn in raw_files]
+        elif single_file: reqs = [{"file": single_file}]
+        else: raise ValueError("Keine Dateien übergeben.")
+        if len(reqs) > 30: raise ValueError("Maximal 30 Dateien erlaubt.")
+        resolved, cands = [], []
+        for ent in reqs:
+            rp, sz = _confine_no_symlink(real_inbox, real_base, ent["file"], require_video=True)
+            rb = os.path.relpath(rp, real_base).replace("\\", "/")
+            cands.append((rb, sz)); resolved.append((ent, rp, rb))
+        samples = find_sample_video_files(cands, relative_to_project=True)
+        for ent, _, rb in resolved:
+            if rb in samples: raise ValueError(f"Sample verboten: {ent['file']}")
+        prov, sid, fsc = str(params.get("provider") or "").strip().lower(), str(params.get("show_id") or "").strip(), bool(params.get("force_scene", False))
+        stills = mw_metadata.fetch_episode_online_stills(prov, sid, seasons={e.get("season") for e, _, _ in resolved if e.get("season") is not None}) if (prov and sid) else {}
+        nas_show_dir, nr, ob = None, str(settings.get("nas_root") or "").strip(), str(settings.get("outbox_dir") or "").strip()
+        sn, nf = str(params.get("show_name") or "").strip(), params.get("nas_show_folder")
+        if nr and (sn or (isinstance(nf, str) and nf.strip())):
+            did = str(params.get("nas_destination_id") or params.get("destination_id") or "").strip()
+            dc = next((os.path.join(nr, str(c.get("nas_sub") or "").lstrip("/")) for c in settings.get("sync_categories", []) if did and (str(c.get("id") or "") == did or (c.get("nas_sub") and c["nas_sub"] in did))), os.path.join(nr, "Serien"))
+            nas_show_dir = os.path.join(dc, resolve_series_folder_name(dc, os.path.join(ob, os.path.relpath(dc, nr)) if ob else "", prov, sid, sn or "Show", nf, log_reason=False))
+        out = []
+        for ent, rp, _ in resolved:
+            es, en, ct, off = ent.get("season"), ent.get("episode"), str(ent.get("clean_title") or "").strip(), _po(ent.get("scene_offset", def_off), def_off)
+            nex = False
+            if nas_show_dir and ct and es is not None:
+                try:
+                    nd = os.path.join(nas_show_dir, f"Staffel {int(es)}", ct)
+                    nex = os.path.isdir(nd) and any(os.path.isfile(os.path.join(nd, f"{ct}-thumb{e}")) for e in mw_metadata._IMG_EXTS)
+                except (ValueError, TypeError, OSError): pass
+            st_i = stills.get((int(es), int(en))) if (str(es or "").isdigit() and str(en or "").isdigit()) else None
+            ou = st_i["url"] if st_i else None
+            ir = {"file": ent["file"], "season": es, "episode": en, "source": "none", "online_url": ou, "url": None, "thumb_url": None, "staged_id": None, "override": None, "timestamp_sec": None, "scene_offset": off, "width": 0, "height": 0, "nas_exists": nex}
+            if st_i and not bool(ent.get("force_scene", fsc)):
+                ir.update({"source": "online", "url": ou, "thumb_url": st_i["thumb_url"], "override": {"mode": "url", "url": ou}})
+            else:
+                pr = _media.probe_video_streams_for_artwork(rp)
+                if pr and pr.get("video_stream_index") is not None:
+                    with _tempfile.TemporaryDirectory(prefix="mw_ep_thumb_api_") as wd:
+                        frs = _media.extract_video_scene_frames(rp, pr["video_stream_index"], pr.get("duration"), wd, scene_offset=off, is_bt2020=bool(pr.get("is_bt2020")), video_width=pr.get("width", 0), video_height=pr.get("height", 0))
+                        if frs:
+                            dm = mw_metadata._read_image_file_dimensions(frs[0]["path"]) or (0, 0)
+                            st = mw_metadata.stage_artwork_file(frs[0]["path"], ext=".jpg", width=dm[0], height=dm[1])
+                            su = f"/api/artwork/staged/{st['id']}"
+                            ir.update({"source": "video_scene", "url": su, "thumb_url": su, "staged_id": st["id"], "override": {"mode": "staged", "id": st["id"]}, "timestamp_sec": frs[0].get("timestamp_sec"), "width": int(dm[0] or 0), "height": int(dm[1] or 0)})
+            out.append(ir)
+        return jsonify({"status": "ok", "items": out, "scene_offset": def_off}), 200
+    except ValueError as e: return jsonify({"error": str(e)}), 400
+    except Exception as e: return jsonify({"error": str(e)}), 500
 
 
 def _match_for_entry(fields_or_res, *, media_type, filename, showcase_prefix, extra=None, collections=None):
@@ -1053,15 +1194,16 @@ def handle_api_metadata_fetch():
 
     result = {}
     try:
-        if providers and isinstance(providers, (list, tuple, dict)) and (not media_type or media_type in ("movie", "doku")):
-            result = mw_metadata.fetch_movie_comparison_data(providers)
+        if providers and isinstance(providers, (list, tuple, dict)) and (not media_type or media_type in ("movie", "doku", "tv", "series", "doku_series")):
+            is_tv_cmp = media_type in ("tv", "series", "doku_series")
+            result = mw_metadata.fetch_tv_comparison_data(providers) if is_tv_cmp else mw_metadata.fetch_movie_comparison_data(providers)
             if isinstance(result, dict) and isinstance(result.get("providers"), dict):
                 try:
                     from gui.core.collections import list_collections
                     cols = list_collections()
                     for e in result["providers"].values():
                         if isinstance(e, dict) and e.get("status") == "ok":
-                            e["collection_suggestions"] = _match_for_entry(e.get("fields") or {}, media_type=media_type or "movie", filename=fn, showcase_prefix=sp, extra=e, collections=cols)
+                            e["collection_suggestions"] = _match_for_entry(e.get("fields") or {}, media_type="tvshow" if is_tv_cmp else (media_type or "movie"), filename=fn, showcase_prefix=sp, extra=e, collections=cols)
                 except Exception as exc:
                     log_message(f"⚠️ [Sammlungen] Matching übersprungen: {exc}")
         elif media_type == "tv":
