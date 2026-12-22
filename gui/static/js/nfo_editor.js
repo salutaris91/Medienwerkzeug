@@ -5,21 +5,21 @@ import {
     removeCollectionFromCache, resetCollectionsCache, ensureCollectionsLoaded,
     renderCollectionsPicker, openCollectionsNewDialog, openCollectionsManageDialog,
     openCollectionsKeywordsDialog,
-} from './collections_ui.js?v=156';
+} from './collections_ui.js?v=157';
 
 const VALID_FSK_VALUES = new Set(["0", "6", "12", "16", "18"]);
 const ALL_FIELDS = ["title", "year", "plot", "fsk", "genres"];
 const ALTERNATIVE_FIELDS = ["title", "year", "plot", "fsk"];
 const SOURCE_BADGE_FIELDS = ["title", "year", "fsk", "genre", "plot"];
+const PROVIDER_LABELS = {
+    tmdb: "TMDb", tmdb_movie: "TMDb", tmdb_tv: "TMDb", tmdb_tv_en: "TMDb",
+    tvdb: "TVDB", tvmaze: "TVmaze", fernsehserien: "fernsehserien.de",
+    ofdb: "OFDb", mediathek: "Mediathek", local_info: "Datei-Info", manual: "Manuell",
+};
 
 export function formatProviderLabel(provider) {
     const prov = String(provider || "").trim().toLowerCase();
-    if (prov === "tmdb" || prov === "tmdb_movie") return "TMDb";
-    if (prov === "ofdb") return "OFDb";
-    if (prov === "mediathek") return "Mediathek";
-    if (prov === "local_info") return "Datei-Info";
-    if (prov === "manual") return "Manuell";
-    return prov ? prov.toUpperCase() : "";
+    return PROVIDER_LABELS[prov] || (prov ? prov.toUpperCase() : "");
 }
 
 export function normalizeFskValue(rawValue) {

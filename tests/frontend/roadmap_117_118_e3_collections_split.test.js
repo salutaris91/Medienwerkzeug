@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as nfoMod from '../../gui/static/js/nfo_editor.js';
-import * as colMod from '../../gui/static/js/collections_ui.js?v=156';
+import * as colMod from '../../gui/static/js/collections_ui.js?v=157';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
