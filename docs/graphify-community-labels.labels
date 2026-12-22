@@ -34,7 +34,7 @@
     "readme_md"
   ],
   "Series Selection Frontend": [
-    "static_app_detectexistingseries"
+    "static_app_executeseriesworkflow"
   ],
   "Claude Project Rules": [
     "claude_md"

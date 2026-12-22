@@ -94,8 +94,8 @@ test('E3-AK1: Step 4 artwork tabs, "keep", multi-backdrop <=10, upload, "none", 
   wiz.goToStep(4); await tick(25);
   const ac = calls.find((c) => c.url === '/api/artwork/candidates'), pLen = () => calls.filter((c) => c.url === '/api/preview_process').length;
   assert.deepStrictEqual([ac.body.media_type, ac.body.project, ac.body.files, pLen(), Boolean(ac.signal && 'aborted' in ac.signal)], ['doku_series', '', ['Dark.S01E01.mkv'], 1, true]);
-  assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides, { poster: { mode: 'keep' }, backdrop: { mode: 'keep' }, logo: { mode: 'auto' } });
-  assert.strictEqual($('mw-sw-artwork-shell').querySelectorAll('[role="tab"]').length, 4);
+  assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides, { poster: { mode: 'keep' }, backdrop: { mode: 'keep' }, logo: { mode: 'auto' }, season_posters: { '1': { mode: 'auto' } } });
+  assert.strictEqual($('mw-sw-artwork-shell').querySelectorAll('[role="tab"]').length, 5);
   assert.ok($('mw-sw-art-attribution').textContent.includes('TMDb') && $('mw-sw-art-attribution').textContent.includes('TheTVDB'));
 
   wiz.goToStep(5); await tick(); assert.strictEqual(pLen(), 1);
@@ -109,16 +109,16 @@ test('E3-AK1: Step 4 artwork tabs, "keep", multi-backdrop <=10, upload, "none", 
   assert.deepStrictEqual([bd.mode, bd.items.length, bd.items[0].url, bd.items[9].url], ['multi', 10, `${TMDB}original/bd0.jpg`, `${TMDB}original/bd9.jpg`]);
   assert.ok($('mw-sw-art-panel').textContent.includes('Maximal 10 Hintergrundbilder'));
 
-  $('mw-sw-art-tab-poster').click(); $('mw-sw-art-panel').querySelector('[data-art-action="next-scene"]').click(); await tick();
+  $('mw-sw-art-tab-poster').click(); $('mw-sw-artwork-shell').querySelector('[data-art-action="next-scene"]').click(); await tick();
   assert.strictEqual(calls.filter((c) => c.url === '/api/artwork/candidates').at(-1).body.scene_offset, 1);
-  const fireUp = (f) => { const inp = $('mw-sw-art-panel').querySelector('.mw-sw-art-upload-input'); inp.files = [f]; inp.dispatchEvent({ type: 'change', target: inp }); };
+  const fireUp = (f) => { const inp = $('mw-sw-artwork-shell').querySelector('.mw-sw-art-upload-input'); inp.files = [f]; inp.dispatchEvent({ type: 'change', target: inp }); };
   fireUp({ name: 'big.jpg', type: 'image/jpeg', size: 16 * 1024 * 1024 }); await tick();
   assert.ok($('mw-sw-art-panel').textContent.includes('15 MB'));
   fireUp({ name: 'spoof.jpg', type: 'image/jpeg', size: 64, _url: 'data:image/jpeg;base64,ZmFrZQ==' }); await tick();
   assert.ok($('mw-sw-art-panel').textContent.includes('Ungültige Bilddatei'));
   fireUp({ name: 'c.webp', type: 'image/webp', size: 1024, _url: 'data:image/webp;base64,UklGRgAAAABXRUJQ' }); await tick();
   assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides.poster, { mode: 'upload', data_url: 'data:image/webp;base64,UklGRgAAAABXRUJQ' });
-  $('mw-sw-art-tab-logo').click(); $('mw-sw-art-panel').querySelector('[data-art-action="none"]').click();
+  $('mw-sw-art-tab-logo').click(); $('mw-sw-artwork-shell').querySelector('[data-art-action="none"]').click();
   assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides.logo, { mode: 'none' });
 
   wiz.goToStep(5); await tick();
@@ -206,32 +206,32 @@ test('E3-AK3 & E3-AK4: 5-theme WCAG AA (>=4.5:1 / >=3.0:1), <640px CSS, CSS inva
   const swCss = css.slice(css.indexOf('ROADMAP #93 Stufe 2'));
   assert.strictEqual(/\bcurrentColor\b/i.test(swCss), false);
   const sw = (s) => s.split(' ').map((x) => `.mw-sw-${x}`);
-  const surfSels = [...sw('confirm-bar info-banner fasttrack-banner search-name inline-field ep-status filename details-summary inline-error inline-ok art-attribution ep-thumbs-meta ep-thumb-placeholder warning-box mismatch-box diff-title codec-hint'), '.mw-sw-ep-row.is-skipped .mw-sw-filename'];
-  const cardSels = [...sw('pair-hint chip chip-muted art-tab art-tile art-dims ep-thumb-card ep-thumb-title diff-col-head diff-list ovr-plot-label'), '.mw-sw-ep-table thead th', '.mw-sw-override-grid label'];
-  const actSels = sw('art-tab.active art-action-btn.is-active art-order-badge');
+  const surfSels = [...sw('confirm-bar info-banner fasttrack-banner search-name inline-field ep-status filename details-summary inline-error inline-ok art-role-hint art-attribution ep-thumbs-meta ep-thumb-placeholder warning-box mismatch-box diff-title codec-hint'), '.mw-sw-ep-row.is-skipped .mw-sw-filename'];
+  const cardSels = [...sw('pair-hint chip chip-muted art-tab art-season-btn art-tile art-dims ep-thumb-card ep-thumb-title diff-col-head diff-list ovr-plot-label'), '.mw-sw-ep-table thead th', '.mw-sw-override-grid label'];
+  const actSels = sw('art-tab.active art-action-btn.is-active art-season-btn.is-active art-order-badge');
 
   for (const tn of ['deep-space', 'nordic-slate', 'amber-warmth', 'apple-black', 'superfood-light']) {
     const th = `theme-${tn}`, vs = Object.assign({}, ...[':root', `body.${th}`].flatMap((s) => rules.filter((r) => r.sels.includes(s)).map((r) => r.decls)));
     const base = col('var(--bg-base)', vs), surf = cmp(col('var(--bg-surface)', vs), base), card = cmp(col('var(--bg-card)', vs), surf), nestedCard = cmp(col('var(--bg-card)', vs), card), actBg = cmp(col('var(--artwork-active-bg)', vs), surf);
     for (const [list, bg] of [[surfSels, surf], [cardSels, card], [sw('chip chip-muted'), nestedCard], [actSels, actBg]])
       for (const sel of list) assert.ok(cr(cmp(col(pOf(sel, 'color', th), vs), bg), bg) >= 4.5, `${th} ${sel} < 4.5`);
-    for (const [sel, bg] of [['.mw-sw-stepper .mw-wizard-step:focus-visible', surf], ['.mw-sw-ep-table-wrap:focus-visible', surf], ['.mw-sw-art-tab:focus-visible', surf], ['.mw-sw-art-panel:focus-visible', surf], ['.mw-sw-art-upload-label:focus-within', surf], ['.mw-sw-art-tile:focus-visible', card], ['.mw-sw-ep-thumb-next-btn:focus-visible', card], ['.mw-sw-chip-warn:focus-visible', card]])
+    for (const [sel, bg] of [['.mw-sw-stepper .mw-wizard-step:focus-visible', surf], ['.mw-sw-ep-table-wrap:focus-visible', surf], ['.mw-sw-art-tab:focus-visible', surf], ['.mw-sw-art-season-btn:focus-visible', surf], ['.mw-sw-art-panel:focus-visible', surf], ['.mw-sw-art-upload-label:focus-within', surf], ['.mw-sw-art-tile:focus-visible', card], ['.mw-sw-ep-thumb-next-btn:focus-visible', card], ['.mw-sw-chip-warn:focus-visible', card]])
       assert.ok(cr(cmp(col(pOf(sel, 'outline', th).replace(/^\d+px\s+\w+\s+/, ''), vs), bg), bg) >= 3.0, `${th} ${sel} < 3.0`);
   }
 
   const imp = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
   const appImps = imp(appJs, /from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g), filmImps = imp(filmJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g), swImps = imp(swJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g);
-  assert.match(html, /style\.css\?v=158/); assert.match(html, /app\.js\?v=158/);
-  assert.deepStrictEqual([appImps.length, appImps.every((v) => v === '158'), filmImps.length, filmImps.every((v) => v === '158'), swImps.every((v) => v === '158')], [12, true, 3, true, true]);
-  assert.match(nfoJs, /collections_ui\.js\?v=158/); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
-  assert.match(readRepo('gui/static/js/nfo_ui.js'), /series_wizard\.js\?v=158/); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /collections_ui\.js\?v=158/);
+  assert.match(html, /style\.css\?v=159/); assert.match(html, /app\.js\?v=159/);
+  assert.deepStrictEqual([appImps.length, appImps.every((v) => v === '159'), filmImps.length, filmImps.every((v) => v === '159'), swImps.every((v) => v === '159')], [12, true, 3, true, true]);
+  assert.match(nfoJs, /collections_ui\.js\?v=159/); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
+  assert.match(readRepo('gui/static/js/nfo_ui.js'), /series_wizard\.js\?v=159/); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /collections_ui\.js\?v=159/);
 
   const rm = readRepo('ROADMAP.md'), r93 = rm.slice(rm.indexOf('## 93.'), rm.indexOf('## 94.')), r123 = rm.slice(rm.indexOf('## 123.'));
   assert.match(r93, /Stufe 2 Serien-Assistent \(Serien & Doku-Serien\) — Kette 1 erledigt/);
   assert.match(r93, /Kette 2[\s\S]*#context-series[\s\S]*#context-movie[\s\S]*#preview-modal-overlay[\s\S]*#46/);
   assert.match(r123, /## 123\. Staffel-Raster-Editor für Folgen-Bilder/); assert.match(r123, /- \[ \] \*\*Status:\*\* offen/);
   const lb = JSON.parse(readRepo('docs/graphify-community-labels.labels'));
-  assert.deepStrictEqual([lb['Frontend Workflow Modals'], lb['Series Selection Frontend']], [['gui_static_js_series_wizard_js'], ['static_app_detectexistingseries']]);
+  assert.deepStrictEqual([lb['Frontend Workflow Modals'], lb['Series Selection Frontend']], [['gui_static_js_series_wizard_js'], ['static_app_executeseriesworkflow']]);
 });
 
 test('R1-F5: Step 3 mapping/skip/override changes invalidate epThumbs & previewPrefetch, goToStep(4) reloads active episodes tab & clean_title uses NAS folder name', async () => {

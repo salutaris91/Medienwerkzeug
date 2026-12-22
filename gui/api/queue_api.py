@@ -733,6 +733,43 @@ def handle_api_preview_process():
             any_art = any_art or rex
             m = art_modes.get(role, "auto")
             art_st[role] = ("update" if m in ("url", "upload", "staged", "multi") else "keep") if rex else ("keep" if m in ("none", "keep") else "create")
+        preview_mapped_seasons = set()
+        if params.get("force_absolute_season_1", False):
+            preview_mapped_seasons.add(1)
+        else:
+            if season and season != "all":
+                try:
+                    preview_mapped_seasons.add(int(season))
+                except (ValueError, TypeError):
+                    pass
+            for m_val in mappings.values():
+                if isinstance(m_val, dict):
+                    s = m_val.get("season")
+                    if s is not None:
+                        try:
+                            preview_mapped_seasons.add(int(s))
+                        except (ValueError, TypeError):
+                            pass
+                elif isinstance(m_val, str):
+                    match = re.match(r"^S(\d+)", m_val, re.IGNORECASE)
+                    if match:
+                        preview_mapped_seasons.add(int(match.group(1)))
+                elif isinstance(m_val, (int, float)):
+                    if season and season != "all":
+                        try:
+                            preview_mapped_seasons.add(int(season))
+                        except (ValueError, TypeError):
+                            pass
+        if val.supports_season_posters:
+            sp_modes = mw_metadata._get_explicit_season_poster_modes(params.get("artwork_overrides"))
+            sp_seasons = sorted(set(preview_mapped_seasons) | set(sp_modes.keys()))
+            sp_status = {}
+            for s_num in sp_seasons:
+                s_ex = bool(nas_ex and val.find_existing_artwork_relpath(dest_show_dir, val.get_season_poster_names(s_num)))
+                any_art = any_art or s_ex
+                m = sp_modes.get(s_num, "auto")
+                sp_status[str(s_num)] = ("update" if m in ("url", "upload", "staged") else "keep") if s_ex else ("keep" if m in ("none", "keep") else "create")
+            art_st["season_posters"] = sp_status
         preview["series_existing_status"] = {
             "exists_on_nas": bool(nas_ex and (nfo_ex or any_art)),
             "nfo_exists": nfo_ex,

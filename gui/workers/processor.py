@@ -584,6 +584,52 @@ def _handle_transfer_task(
                         try: os.remove(os.path.join(dest_show_dir_nas, on))
                         except OSError: pass
 
+        if val.supports_season_posters:
+            sp_modes = mw_metadata._get_explicit_season_poster_modes(task.get("artwork_overrides"))
+            sp_seasons = set()
+            for ms in (task.get("mapped_seasons") or []):
+                if str(ms).strip().isdigit():
+                    sp_seasons.add(int(str(ms).strip()))
+            sp_seasons.update(sp_modes.keys())
+            try:
+                for entry in os.listdir(dest_show_dir_outbox):
+                    entry_path = os.path.join(dest_show_dir_outbox, entry)
+                    if os.path.islink(entry_path):
+                        continue
+                    entry_clean = entry.strip()
+                    if os.path.isdir(entry_path):
+                        m_dir = re.match(r"^(?:staffel|season)\s*(\d+)$", entry_clean, re.IGNORECASE)
+                        if m_dir:
+                            sp_seasons.add(int(m_dir.group(1)))
+                        elif entry_clean.lower() == "specials":
+                            sp_seasons.add(0)
+                    elif os.path.isfile(entry_path):
+                        m_file = re.match(r"^season(\d+)(?:-poster)?\.(?:jpg|jpeg|png|webp)$", entry_clean, re.IGNORECASE)
+                        if m_file:
+                            sp_seasons.add(int(m_file.group(1)))
+                        elif re.match(r"^season-specials(?:-poster)?\.(?:jpg|jpeg|png|webp)$", entry_clean, re.IGNORECASE):
+                            sp_seasons.add(0)
+            except OSError:
+                pass
+            for s_num in sorted(sp_seasons):
+                outbox_sp_rel = val.find_existing_artwork_relpath(dest_show_dir_outbox, val.get_season_poster_names(s_num))
+                if not outbox_sp_rel:
+                    continue
+                sm = sp_modes.get(s_num, "auto")
+                nas_sp_rel = val.find_existing_artwork_relpath(dest_show_dir_nas, val.get_season_poster_names(s_num))
+                if sm in ("keep", "none") or (nas_sp_rel and sm not in ("url", "upload", "staged")):
+                    log_message(f"[Transfer Thread]: Staffel-Poster S{s_num:02d} ({outbox_sp_rel}) übersprungen ({sm}).")
+                    continue
+                p_src_sp = os.path.join(dest_show_dir_outbox, outbox_sp_rel)
+                target_rel_base = val.resolve_season_poster_relpath(dest_show_dir_nas, s_num)
+                src_ext = os.path.splitext(outbox_sp_rel)[1].lower() or ".jpg"
+                target_rel = os.path.splitext(target_rel_base)[0] + src_ext
+                p_dest_sp = os.path.join(dest_show_dir_nas, target_rel)
+                os.makedirs(os.path.dirname(p_dest_sp), exist_ok=True)
+                _atomic_copy_file(p_src_sp, p_dest_sp)
+                if sm in ("url", "upload", "staged"):
+                    mw_metadata._cleanup_competing_season_posters(dest_show_dir_nas, s_num, p_dest_sp, val)
+
         outbox_tvshow_nfo = os.path.join(dest_show_dir_outbox, "tvshow.nfo")
         nas_tvshow_nfo = os.path.join(dest_show_dir_nas, "tvshow.nfo")
         if nas_nfo_pre and dirty_patch_show and os.path.isfile(nas_tvshow_nfo):
@@ -2169,6 +2215,8 @@ def _process_worker_body(params):
 
         try:
             # 4. Process mappings sequentially
+            processed_seasons = set()
+            fallback_videos_by_season = {}
             for file_idx, (filename, ep_num_val) in enumerate(mapping_items):
                 wait_if_paused_or_cancelled(task_id)
                 protected_episode_paths = set()
@@ -2502,6 +2550,13 @@ def _process_worker_body(params):
                 if not file_already_in_outbox:
                     ep_thumb_name, ep_thumb_path, _ep_gen, ep_thumb_override_applied = _apply_episode_thumb_or_fallback(filename, target_filename, target_filepath, current_dir, dest_dir_outbox, nas_serien, clean_show_name, ep_season, clean_title, ep_thumb_name, ep_thumb_path, episode_artwork_overrides, tv_origin_map, tv_renamed_map, tv_thumb_map, protected_episode_paths, task_id, log_message)
                     if _ep_gen: ep_thumb_generated_this_run = True
+                try:
+                    ep_season_int = int(ep_season)
+                    processed_seasons.add(ep_season_int)
+                    if os.path.isfile(target_filepath) and ep_season_int not in fallback_videos_by_season:
+                        fallback_videos_by_season[ep_season_int] = target_filepath
+                except (ValueError, TypeError):
+                    pass
                 current_prog = 50 + int(50 * (file_idx + 1) / N)
                 _update_pipeline_metadata_progress(task_id, current_prog)
 
@@ -2707,6 +2762,10 @@ def _process_worker_body(params):
                     finally:
                         if video_moved and os.path.isfile(outbox_tv_video_path):
                             manifest[filename] = dict(confirmed_tv_entry)
+                            try:
+                                fallback_videos_by_season[int(ep_season)] = outbox_tv_video_path
+                            except (ValueError, TypeError):
+                                pass
                         else:
                             manifest.pop(filename, None)
                         if task_id:
@@ -2938,6 +2997,29 @@ def _process_worker_body(params):
                 if settings.get("open_outbox_finder"):
                     open_folder_in_finder(dest_show_dir_outbox)
 
+            # Apply media-server-aware season posters in Outbox (before NAS transfer)
+            try:
+                sp_settings = load_settings()
+                nas_show_dir_check = os.path.join(nas_serien, clean_show_name)
+                if not os.path.isdir(nas_show_dir_check):
+                    nas_show_dir_check = None
+                sp_res = mw_metadata.apply_season_poster_overrides(
+                    dest_show_dir_outbox,
+                    artwork_overrides,
+                    mapped_seasons=processed_seasons,
+                    provider=provider,
+                    show_id=show_id,
+                    fallback_videos_by_season=fallback_videos_by_season,
+                    existing_check_dir=nas_show_dir_check,
+                    settings=sp_settings,
+                )
+                if sp_res:
+                    log_message(f"Staffel-Poster Status: {sp_res}")
+            except JobCancelledError:
+                raise
+            except Exception as e:
+                log_message(f"⚠️ Fehler bei Staffel-Postern: {e}")
+
             # Copy show-level files to NAS targets if requested
             for target in settings.get("storage_targets", []):
                 t_id = target.get("id")
@@ -2967,6 +3049,7 @@ def _process_worker_body(params):
                         "resolved_topic": params.get("resolved_topic"),
                         "show_overrides": show_overrides,
                         "artwork_overrides": artwork_overrides,
+                        "mapped_seasons": sorted(processed_seasons),
                         "show_name": show_name,
                     })
 

@@ -738,14 +738,21 @@ def handle_api_series_detect():
     elif "destination_id" in query and len(query["destination_id"]) > 0:
         nas_destination_id = query.get("destination_id", "")
         
-    if not project_name:
-        return jsonify({"found": False})
-        
     settings = load_settings()
+    from gui.core.artwork_validators import get_validator
+    val = get_validator(settings.get("media_server", "emby") or "emby")
+    server_info = {
+        "media_server": val.server_name,
+        "supports_season_posters": bool(val.supports_season_posters),
+    }
+
+    if not project_name:
+        return jsonify({"found": False, **server_info})
+
     nas_root = settings.get("nas_root", "")
     outbox_root = settings.get("outbox_dir", "")
     if not nas_root or not outbox_root:
-        return jsonify({"found": False})
+        return jsonify({"found": False, **server_info})
     
     # Resolve destination paths to search in
     destinations = []
@@ -899,8 +906,6 @@ def handle_api_series_detect():
 
         matched_dest_id = next((str(c.get("id") or "") for c in sync_cats if matched_dest and c.get("nas_sub") and os.path.normpath(f"{nas_root}{c['nas_sub']}") == os.path.normpath(matched_dest)), None)
         existing_nfo = {"title": nfo_meta.get("title") or "", "year": nfo_meta.get("year") or "", "plot": nfo_meta.get("plot") or "", "fsk": nfo_meta.get("fsk") or "", "genres": list(nfo_meta.get("genres") or [])} if nfo_found else None
-        from gui.core.artwork_validators import get_validator
-        val = get_validator(settings.get("media_server", "emby") or "emby")
         art_p, art_b, art_l, bd_seen = None, None, None, set()
         for sd in (series_dirs if matched_dest else []):
             if not os.path.isdir(sd): continue
@@ -914,7 +919,41 @@ def handle_api_series_detect():
                     if art_b is None and not mw_metadata._NUMBERED_BACKDROP_RE.match(en): art_b = en
                 if art_l is None and any(val.matches_artwork_name(en, x) for x in val.get_series_logo_names()): art_l = en
             if art_p or bd_seen or art_l: break
-        extra_detect = {"matched_destination_id": matched_dest_id, "existing_nfo": existing_nfo, "existing_artwork": {"poster": art_p, "backdrop": art_b or (sorted(bd_seen)[0] if bd_seen else None), "backdrop_count": len(bd_seen), "logo": art_l}}
+        art_sp = {}
+        if val.supports_season_posters and matched_dest:
+            import re as _re_sp
+            cand_seasons = set(range(0, 26))
+            for es_name in existing_seasons:
+                es_clean = str(es_name or "").strip()
+                m_sn = _re_sp.match(r"^(?:staffel|season)\s*(\d+)$", es_clean, _re_sp.IGNORECASE)
+                if m_sn:
+                    cand_seasons.add(int(m_sn.group(1)))
+                elif es_clean.isdigit():
+                    cand_seasons.add(int(es_clean))
+                elif es_clean.lower() == "specials":
+                    cand_seasons.add(0)
+            for sd in series_dirs:
+                if not os.path.isdir(sd) or os.path.islink(sd):
+                    continue
+                for s_num in sorted(cand_seasons):
+                    s_key = str(s_num)
+                    if s_key in art_sp:
+                        continue
+                    rel_sp = val.find_existing_artwork_relpath(sd, val.get_season_poster_names(s_num))
+                    if rel_sp:
+                        art_sp[s_key] = rel_sp
+        extra_detect = {
+            **server_info,
+            "matched_destination_id": matched_dest_id,
+            "existing_nfo": existing_nfo,
+            "existing_artwork": {
+                "poster": art_p,
+                "backdrop": art_b or (sorted(bd_seen)[0] if bd_seen else None),
+                "backdrop_count": len(bd_seen),
+                "logo": art_l,
+                "season_posters": art_sp,
+            },
+        }
                     
         if show_id and provider:
             return jsonify({
@@ -941,7 +980,7 @@ def handle_api_series_detect():
                 **extra_detect,
             })
             
-    return jsonify({"found": False})
+    return jsonify({"found": False, **server_info})
 
 
 
@@ -1008,12 +1047,22 @@ def handle_api_artwork_candidates():
                     files_param = json.loads(query_args.get("files"))
                 except Exception:
                     return jsonify({"error": "Ungültiger files-Parameter."}), 400
+            raw_season = query_args.get("season") if "season" in query_args else params.get("season")
+            season_int = None
+            if raw_season is not None and str(raw_season).strip() != "":
+                try:
+                    season_int = int(raw_season)
+                except (ValueError, TypeError):
+                    return jsonify({"error": "Ungültiger season-Parameter."}), 400
+                if season_int < 0:
+                    return jsonify({"error": "Ungültiger season-Parameter."}), 400
             result = mw_metadata.resolve_series_artwork_candidates(
                 provider=provider,
                 show_id=str(query_args.get("show_id") or params.get("show_id") or "").strip(),
                 tmdb_id=raw_tmdb_id,
                 tvdb_id=str(query_args.get("tvdb_id") or params.get("tvdb_id") or "").strip(),
                 query=query, year=year, project=project, files=files_param, source_mode=source_mode, scene_offset=scene_offset,
+                season=season_int,
             )
             return jsonify(result), 200
 
@@ -1080,19 +1129,44 @@ def _confine_no_symlink(real_inbox, real_base, rel_path, require_video=True):
     return rp, st.st_size
 
 
-def _episode_thumb_exists_on_nas(nas_show_dir, season, episode, clean_title=""):
+def _find_episode_thumb_on_nas(nas_show_dir, season, episode, clean_title=""):
     import re as _re
-    if not nas_show_dir or season is None:
-        return False
+    if not nas_show_dir or season is None or os.path.islink(nas_show_dir) or not os.path.isdir(nas_show_dir):
+        return None
     try:
         season_num = int(season)
-        season_dir = os.path.join(nas_show_dir, f"Staffel {season_num}")
-        if not os.path.isdir(season_dir):
-            return False
+        if season_num < 0:
+            return None
+        real_show = os.path.realpath(nas_show_dir)
+        s_str = str(season_num).zfill(2)
+        cand_folders = [f"Staffel {season_num}", f"Staffel {s_str}", f"Season {s_str}", f"Season {season_num}"]
+        if season_num == 0:
+            cand_folders.insert(1, "Specials")
+        season_dirs = []
+        seen_sd = set()
+        for cf in cand_folders:
+            if cf.lower() in seen_sd:
+                continue
+            seen_sd.add(cf.lower())
+            sd = os.path.join(nas_show_dir, cf)
+            if os.path.isdir(sd) and not os.path.islink(sd):
+                season_dirs.append(sd)
+        if not season_dirs:
+            return None
         exts = tuple(e.lower() for e in mw_metadata._IMG_EXTS)
+
         def _is_thumb_name(name):
             low = str(name or "").lower()
             return any(low.endswith(f"-thumb{e}") for e in exts)
+
+        def _safe_file(candidate_path):
+            if os.path.islink(candidate_path) or not os.path.isfile(candidate_path):
+                return None
+            rp = os.path.realpath(candidate_path)
+            if os.path.commonpath([real_show, rp]) != real_show:
+                return None
+            return rp
+
         nas_folder = os.path.basename(os.path.normpath(nas_show_dir))
         stems = []
         ct = str(clean_title or "").strip()
@@ -1103,25 +1177,240 @@ def _episode_thumb_exists_on_nas(nas_show_dir, season, episode, clean_title=""):
                 alt = f"{nas_folder} - {m.group(1)}"
                 if alt not in stems:
                     stems.append(alt)
-        for stem in stems:
-            nd = os.path.join(season_dir, stem)
-            if os.path.isdir(nd) and any(os.path.isfile(os.path.join(nd, f"{stem}-thumb{e}")) for e in mw_metadata._IMG_EXTS):
-                return True
-        if episode is not None and str(episode).isdigit():
-            ep_num = int(episode)
-            ep_re = _re.compile(rf"(?:^|[^A-Za-z0-9])S0*{season_num}E0*{ep_num}(?:$|[^0-9])", _re.IGNORECASE)
-            for entry in os.listdir(season_dir):
-                if not ep_re.search(entry):
-                    continue
-                ep_path = os.path.join(season_dir, entry)
-                if os.path.isdir(ep_path):
-                    if any(_is_thumb_name(fn) and os.path.isfile(os.path.join(ep_path, fn)) for fn in os.listdir(ep_path)):
-                        return True
-                elif os.path.isfile(ep_path) and _is_thumb_name(entry):
-                    return True
+
+        for season_dir in season_dirs:
+            for stem in stems:
+                nd = os.path.join(season_dir, stem)
+                if os.path.isdir(nd) and not os.path.islink(nd):
+                    for e in mw_metadata._IMG_EXTS:
+                        hit = _safe_file(os.path.join(nd, f"{stem}-thumb{e}"))
+                        if hit:
+                            return hit
+            if episode is not None and str(episode).isdigit():
+                ep_num = int(episode)
+                ep_re = _re.compile(rf"(?:^|[^A-Za-z0-9])S0*{season_num}E0*{ep_num}(?:$|[^0-9])", _re.IGNORECASE)
+                for entry in sorted(os.listdir(season_dir)):
+                    if not ep_re.search(entry):
+                        continue
+                    ep_path = os.path.join(season_dir, entry)
+                    if os.path.islink(ep_path):
+                        continue
+                    if os.path.isdir(ep_path):
+                        for fn in sorted(os.listdir(ep_path)):
+                            if _is_thumb_name(fn):
+                                hit = _safe_file(os.path.join(ep_path, fn))
+                                if hit:
+                                    return hit
+                    else:
+                        if _is_thumb_name(entry):
+                            hit = _safe_file(ep_path)
+                            if hit:
+                                return hit
     except (ValueError, TypeError, OSError):
-        return False
-    return False
+        return None
+    return None
+
+
+def _episode_thumb_exists_on_nas(nas_show_dir, season, episode, clean_title=""):
+    return _find_episode_thumb_on_nas(nas_show_dir, season, episode, clean_title) is not None
+
+
+def _resolve_confined_existing_artwork_bytes(allowed_root, rel_segments):
+    """Confine path strictly under allowed_root with segment-wise symlink rejection, <= 15 MiB & magic-byte check."""
+    import stat as _stat
+    from gui.core.helpers import is_path_allowed
+    if not allowed_root or os.path.islink(allowed_root) or not os.path.isdir(allowed_root):
+        return None, "missing"
+    real_root = os.path.realpath(allowed_root)
+    if not is_path_allowed(real_root):
+        return None, "denied"
+    cur = real_root
+    for seg in rel_segments:
+        if not isinstance(seg, str) or not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+            return None, "bad_path"
+        cur = os.path.join(cur, seg)
+        if os.path.islink(cur):
+            return None, "symlink"
+    try:
+        st = os.lstat(cur)
+    except OSError:
+        return None, "missing"
+    if _stat.S_ISLNK(st.st_mode):
+        return None, "symlink"
+    if not _stat.S_ISREG(st.st_mode):
+        return None, "not_regular"
+    max_bytes = 15 * 1024 * 1024
+    if st.st_size <= 0 or st.st_size > max_bytes:
+        return None, "bad_size"
+    real_file = os.path.realpath(cur)
+    if os.path.commonpath([real_root, real_file]) != real_root or not is_path_allowed(real_file):
+        return None, "escaped"
+    try:
+        with open(real_file, "rb") as fh:
+            data = fh.read(max_bytes + 1)
+    except OSError:
+        return None, "unreadable"
+    if not data or len(data) > max_bytes:
+        return None, "bad_size"
+    fmt, _, _ = mw_metadata._detect_image_format_and_dimensions(data)
+    mime = {"jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(fmt)
+    if not mime:
+        return None, "invalid_image"
+    return (data, mime), "ok"
+
+
+@search_api.route('/series/existing-artwork', methods=['GET'])
+def handle_api_series_existing_artwork():
+    from gui.core.artwork_validators import get_validator
+    from gui.core.helpers import is_path_allowed
+
+    q = request.args
+    show_folder = str(q.get("show_folder") or q.get("show_name") or q.get("project_name") or "").strip()
+    role = str(q.get("role") or "").strip().lower()
+    nas_destination_id = str(q.get("nas_destination_id") or q.get("destination_id") or "").strip()
+    clean_title = str(q.get("clean_title") or "").strip()
+
+    if role not in ("poster", "backdrop", "logo", "season_poster", "episode_thumb"):
+        return jsonify({"error": "Ungültige Artwork-Rolle."}), 400
+    if (
+        not show_folder
+        or show_folder in (".", "..")
+        or ".." in show_folder
+        or "/" in show_folder
+        or "\\" in show_folder
+        or any(ord(c) < 32 or ord(c) == 127 for c in show_folder)
+    ):
+        return jsonify({"error": "Ungültiger Serienordner."}), 400
+    if clean_title and ("/" in clean_title or "\\" in clean_title or "\x00" in clean_title or ".." in clean_title):
+        return jsonify({"error": "Ungültiger clean_title."}), 400
+
+    season_num = None
+    episode_num = None
+    if role in ("season_poster", "episode_thumb"):
+        raw_s = q.get("season")
+        if raw_s is None or str(raw_s).strip() == "":
+            return jsonify({"error": "Parameter 'season' erforderlich."}), 400
+        try:
+            season_num = int(raw_s)
+        except (ValueError, TypeError):
+            return jsonify({"error": "Ungültige Staffelnummer."}), 400
+        if season_num < 0:
+            return jsonify({"error": "Ungültige Staffelnummer."}), 400
+    if role == "episode_thumb":
+        raw_e = q.get("episode")
+        if raw_e is not None and str(raw_e).strip() != "":
+            try:
+                episode_num = int(raw_e)
+            except (ValueError, TypeError):
+                return jsonify({"error": "Ungültige Episodennummer."}), 400
+            if episode_num < 0:
+                return jsonify({"error": "Ungültige Episodennummer."}), 400
+
+    settings = load_settings()
+    val = get_validator(settings.get("media_server", "emby") or "emby")
+    if role == "season_poster" and not val.supports_season_posters:
+        return jsonify({"error": "Staffel-Poster werden für diesen Medienserver nicht unterstützt."}), 404
+
+    nas_root = str(settings.get("nas_root") or "").strip()
+    outbox_root = str(settings.get("outbox_dir") or "").strip()
+    sync_cats = settings.get("sync_categories", []) if isinstance(settings.get("sync_categories"), list) else []
+
+    subs = []
+    if not nas_destination_id or nas_destination_id == "all":
+        for preferred_sub in ("/Serien", "/Dokus/Doku-Serien"):
+            if preferred_sub not in subs:
+                subs.append(preferred_sub)
+        for cat in sync_cats:
+            ns = str(cat.get("nas_sub") or "").strip()
+            if ns and ns not in subs:
+                subs.append(ns)
+    else:
+        matched_sub = None
+        for cat in sync_cats:
+            if str(cat.get("id") or "") == nas_destination_id:
+                matched_sub = str(cat.get("nas_sub") or "").strip()
+                break
+        if not matched_sub:
+            for cat in sync_cats:
+                ns = str(cat.get("nas_sub") or "").strip()
+                if ns and ns in nas_destination_id:
+                    matched_sub = ns
+                    break
+        subs.append(matched_sub or "/Serien")
+
+    nas_roots = []
+    outbox_roots = []
+    for ns in subs:
+        rel_ns = ns.lstrip("/\\")
+        if nas_root:
+            nas_roots.append(os.path.join(nas_root, rel_ns))
+        if outbox_root:
+            outbox_roots.append(os.path.join(outbox_root, rel_ns))
+    candidate_roots = nas_roots + outbox_roots
+
+    seen_roots = set()
+    symlink_blocked = False
+    for root in candidate_roots:
+        if not root or os.path.islink(root) or not os.path.isdir(root):
+            continue
+        real_root = os.path.realpath(root)
+        if real_root in seen_roots or not is_path_allowed(real_root):
+            continue
+        seen_roots.add(real_root)
+
+        show_dir = os.path.join(real_root, show_folder)
+        if os.path.islink(show_dir):
+            symlink_blocked = True
+            continue
+        if not os.path.isdir(show_dir):
+            continue
+        real_show = os.path.realpath(show_dir)
+        if os.path.commonpath([real_root, real_show]) != real_root or not is_path_allowed(real_show):
+            continue
+
+        rel_target = None
+        if role == "poster":
+            rel_target = val.find_existing_artwork_relpath(real_show, val.get_series_poster_names())
+        elif role == "backdrop":
+            rel_target = val.find_existing_artwork_relpath(real_show, val.get_series_backdrop_names())
+            if not rel_target:
+                try:
+                    for en in sorted(os.listdir(real_show)):
+                        ep = os.path.join(real_show, en)
+                        if not os.path.islink(ep) and os.path.isfile(ep) and mw_metadata._NUMBERED_BACKDROP_RE.match(en):
+                            rel_target = en
+                            break
+                except OSError:
+                    rel_target = None
+        elif role == "logo":
+            rel_target = val.find_existing_artwork_relpath(real_show, val.get_series_logo_names())
+        elif role == "season_poster":
+            rel_target = val.find_existing_artwork_relpath(real_show, val.get_season_poster_names(season_num))
+        elif role == "episode_thumb":
+            found_ep = _find_episode_thumb_on_nas(real_show, season_num, episode_num, clean_title)
+            if found_ep:
+                rel_target = os.path.relpath(found_ep, real_show).replace("\\", "/")
+
+        if not rel_target:
+            continue
+
+        rel_segs = [show_folder] + [s for s in rel_target.replace("\\", "/").split("/") if s]
+        payload, status_code = _resolve_confined_existing_artwork_bytes(real_root, rel_segs)
+        if status_code == "symlink":
+            symlink_blocked = True
+            continue
+        if status_code == "ok" and payload:
+            data, mime = payload
+            resp = Response(data, status=200, mimetype=mime)
+            resp.headers["Content-Type"] = mime
+            resp.headers["Content-Security-Policy"] = "default-src 'none'"
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            resp.headers["Cache-Control"] = "private, no-cache"
+            return resp
+
+    if symlink_blocked:
+        return jsonify({"error": "Symlink-Pfad blockiert."}), 400
+    return jsonify({"error": "Vorhandenes Artwork nicht gefunden."}), 404
 
 
 @search_api.route('/artwork/episode-thumbs', methods=['POST'])
@@ -1171,17 +1460,32 @@ def handle_api_artwork_episode_thumbs():
         stills = mw_metadata.fetch_episode_online_stills(prov, sid, seasons={e.get("season") for e, _, _ in resolved if e.get("season") is not None}) if (prov and sid) else {}
         nas_show_dir, nr, ob = None, str(settings.get("nas_root") or "").strip(), str(settings.get("outbox_dir") or "").strip()
         sn, nf = str(params.get("show_name") or "").strip(), params.get("nas_show_folder")
+        did = str(params.get("nas_destination_id") or params.get("destination_id") or "").strip()
         if nr and (sn or (isinstance(nf, str) and nf.strip())):
-            did = str(params.get("nas_destination_id") or params.get("destination_id") or "").strip()
             dc = next((os.path.join(nr, str(c.get("nas_sub") or "").lstrip("/")) for c in settings.get("sync_categories", []) if did and (str(c.get("id") or "") == did or (c.get("nas_sub") and c["nas_sub"] in did))), os.path.join(nr, "Serien"))
             nas_show_dir = os.path.join(dc, resolve_series_folder_name(dc, os.path.join(ob, os.path.relpath(dc, nr)) if ob else "", prov, sid, sn or "Show", nf, log_reason=False))
+        from urllib.parse import urlencode as _urlencode
         out = []
         for ent, rp, _ in resolved:
             es, en, ct, off = ent.get("season"), ent.get("episode"), str(ent.get("clean_title") or "").strip(), _po(ent.get("scene_offset", def_off), def_off)
-            nex = _episode_thumb_exists_on_nas(nas_show_dir, es, en, ct) if (nas_show_dir and es is not None) else False
+            nas_thumb_path = _find_episode_thumb_on_nas(nas_show_dir, es, en, ct) if (nas_show_dir and es is not None) else None
+            nex = bool(nas_thumb_path)
+            nas_preview_url = None
+            if nex and nas_show_dir:
+                q_ep = {
+                    "show_folder": os.path.basename(os.path.normpath(nas_show_dir)),
+                    "role": "episode_thumb",
+                    "season": str(es),
+                    "nas_destination_id": did or "/Serien",
+                }
+                if en is not None:
+                    q_ep["episode"] = str(en)
+                if ct:
+                    q_ep["clean_title"] = ct
+                nas_preview_url = f"/api/series/existing-artwork?{_urlencode(q_ep)}"
             st_i = stills.get((int(es), int(en))) if (str(es or "").isdigit() and str(en or "").isdigit()) else None
             ou = st_i["url"] if st_i else None
-            ir = {"file": ent["file"], "season": es, "episode": en, "source": "none", "online_url": ou, "url": None, "thumb_url": None, "staged_id": None, "override": None, "timestamp_sec": None, "scene_offset": off, "width": 0, "height": 0, "nas_exists": nex}
+            ir = {"file": ent["file"], "season": es, "episode": en, "source": "none", "online_url": ou, "url": None, "thumb_url": None, "staged_id": None, "override": None, "timestamp_sec": None, "scene_offset": off, "width": 0, "height": 0, "nas_exists": nex, "nas_preview_url": nas_preview_url}
             if st_i and not bool(ent.get("force_scene", fsc)):
                 ir.update({"source": "online", "url": ou, "thumb_url": st_i["thumb_url"], "override": {"mode": "url", "url": ou}})
             else:

@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=158';
-import { cleanSeriesName } from './js/utils.js?v=158';
-import { formatBytes } from './js/format.js?v=158';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=158';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=158';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=158';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=158';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard } from './js/nfo_ui.js?v=158';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=158';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=158';
+import { applyTheme } from './js/theme.js?v=159';
+import { cleanSeriesName } from './js/utils.js?v=159';
+import { formatBytes } from './js/format.js?v=159';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=159';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=159';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=159';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=159';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard } from './js/nfo_ui.js?v=159';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=159';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=159';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=158';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=158';
+} from './js/nfo_editor.js?v=159';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=159';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -12539,6 +12539,29 @@ function openSeriesWizardForContext(opts = {}) {
     }
     const targetProject = isGroup ? "" : String(opts.projectName ?? currentProject ?? "");
     const projCtx = !isGroup && targetProject ? resolveWizardProjectContext(targetProject) : {};
+    const rawInboxItems = Array.isArray(currentSmartInboxRawSuggestions) ? currentSmartInboxRawSuggestions : [];
+    const matchedInboxItem = !isGroup && targetProject
+        ? rawInboxItems.find((it) => it && !it.is_group && it.project === targetProject)
+        : null;
+    const manualOverride = targetProject && typeof getInboxMediaTypeOverride === "function"
+        ? getInboxMediaTypeOverride(targetProject)
+        : null;
+    let resolvedSubtype = "series";
+    if (opts.mediaSubtype === "doku_series" || opts.mediaSubtype === "series") {
+        resolvedSubtype = opts.mediaSubtype;
+    } else if (manualOverride !== "movie") {
+        const isCurrentProjectDoku = !isGroup && Boolean(targetProject) && targetProject === currentProject && currentProjectIsDoku;
+        const isDokuLike = Boolean(
+            matchedInboxItem?.is_doku
+            || isCurrentProjectDoku
+            || /\bdoku(?:mentation|serie)?\b/i.test(targetProject)
+        );
+        if (isDokuLike) resolvedSubtype = "doku_series";
+    }
+    const domMediaServer = String(document.getElementById("settings-media-server")?.value || "").trim().toLowerCase();
+    const settingsMediaServer = String((typeof currentSettings !== "undefined" ? currentSettings?.media_server : "") || "").trim().toLowerCase();
+    const effectiveMediaServer = domMediaServer || settingsMediaServer || "emby";
+    const supportsSeasonPosters = !["none", "disabled", "unsupported"].includes(effectiveMediaServer);
     const fallbackFiles = (Array.isArray(projCtx.videoRelpaths) && projCtx.videoRelpaths.length > 0)
         ? projCtx.videoRelpaths
         : ((projCtx.isDir === false || (projCtx.isDir !== true && INBOX_VIDEO_EXT_RE.test(targetProject))) && targetProject
@@ -12571,7 +12594,9 @@ function openSeriesWizardForContext(opts = {}) {
         groupName: isGroup ? (opts.groupName || "") : "",
         files,
         query: opts.query !== undefined ? opts.query : (isGroup ? (opts.groupName || "") : (currentProjectSuggestedQuery || cleanSeriesName(targetProject))),
-        mediaSubtype: opts.mediaSubtype === "doku_series" ? "doku_series" : "series",
+        mediaSubtype: resolvedSubtype,
+        mediaServer: opts.mediaServer || effectiveMediaServer,
+        supportsSeasonPosters: opts.supportsSeasonPosters !== undefined ? Boolean(opts.supportsSeasonPosters) : supportsSeasonPosters,
         isAnime: Boolean(opts.isAnime),
         hasInefficientCodec: opts.hasInefficientCodec !== undefined ? opts.hasInefficientCodec : projCtx.hasInefficientCodec,
         codecChecked: opts.codecChecked !== undefined ? opts.codecChecked : Boolean(projCtx.codecChecked),
@@ -12615,9 +12640,18 @@ function openSeriesWizardForContext(opts = {}) {
     });
 }
 
-function switchWizardProjectToSeries(projectName, query) {
+function switchWizardProjectToSeries(projectName, query, sourceMediaType) {
     resetActiveSeriesGroupState();
     const targetProject = String(projectName || currentProject || "").trim();
+    const sameActiveProject = !projectName || targetProject === currentProject;
+    let explicitSubtype;
+    if (sourceMediaType === "doku") {
+        explicitSubtype = "doku_series";
+    } else if (sourceMediaType === "movie") {
+        explicitSubtype = "series";
+    } else if (sameActiveProject && currentProjectIsDoku) {
+        explicitSubtype = "doku_series";
+    }
     if (targetProject) {
         setInboxMediaTypeOverride(targetProject, "tv");
         if (Array.isArray(currentSmartInboxRawSuggestions) && currentSmartInboxRawSuggestions.length > 0) {
@@ -12633,7 +12667,11 @@ function switchWizardProjectToSeries(projectName, query) {
         currentProjectSuggestedQuery = query;
     }
     if (typeof openSeriesWizard === "function" && document.getElementById("modal-series-wizard")) {
-        openSeriesWizardForContext({ projectName: targetProject, query: query || currentProjectSuggestedQuery || "" });
+        openSeriesWizardForContext({
+            projectName: targetProject,
+            query: query || currentProjectSuggestedQuery || "",
+            ...(explicitSubtype ? { mediaSubtype: explicitSubtype } : {}),
+        });
         return;
     }
     const modeSeries = document.getElementById("mode-series");
@@ -14900,11 +14938,12 @@ function handleSmartInboxClick(projectName, mediaType, suggestionTitle) {
             const card = document.getElementById("mode-movie");
             if (card) card.click();
         } else if (typeof openSeriesWizard === "function" && document.getElementById("modal-series-wizard")) {
+            const isDokuSeries = mediaType === 'doku_series' || (mediaType === 'tv' && Boolean(matchedInboxItem?.is_doku || /\bdoku(?:mentation|serie)?\b/i.test(projectName)));
             openSeriesWizardForContext({
                 projectName,
                 query: suggestionTitle,
                 isAnime: mediaType === 'anime',
-                mediaSubtype: mediaType === 'doku_series' ? 'doku_series' : 'series',
+                mediaSubtype: isDokuSeries ? 'doku_series' : 'series',
             });
         } else {
             const card = document.getElementById("mode-series");

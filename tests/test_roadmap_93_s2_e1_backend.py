@@ -195,11 +195,11 @@ class TestRoadmap93S2E1Backend(unittest.TestCase):
         for fn, data in (("poster.jpg", b"OP"), ("fanart.jpg", b"OB0"), ("fanart-1.webp", b"OB1"), ("logo.png", b"OL")): self._mk(fn, data, ns)
         with patch("gui.api.search_api.ensure_nas_mounted", return_value=True):
             dd = self._g("/api/series/detect", project_name="Terra X", nas_destination_id="all").get_json()
-        eq((dd["matched_destination_id"], dd["existing_nfo"], dd["existing_artwork"]), ("cat_doku_tv", {"title": "Terra X", "year": "2008", "plot": "Alt", "fsk": "6", "genres": ["Doku"]}, {"poster": "poster.jpg", "backdrop": "fanart.jpg", "backdrop_count": 2, "logo": "logo.png"}))
+        eq((dd["matched_destination_id"], dd["existing_nfo"], dd["existing_artwork"]), ("cat_doku_tv", {"title": "Terra X", "year": "2008", "plot": "Alt", "fsk": "6", "genres": ["Doku"]}, {"poster": "poster.jpg", "backdrop": "fanart.jpg", "backdrop_count": 2, "logo": "logo.png", "season_posters": {}}))
 
         self._mk("TX2/e1.mkv")
         st = self._p("/api/preview_process", self._tv("TX2", show_name="Terra X", nas_destination_id="cat_doku_tv", season="2", nfo_overrides={"show": {"plot": "Neu", "dirty_fields": ["plot"]}}, artwork_overrides={"poster": "keep", "backdrop": {"mode": "url", "url": f"{_T}/n.jpg"}, "logo": "none"})).get_json()["series_existing_status"]
-        eq((st["fields"], st["artwork"]), ({"title": "keep", "year": "keep", "plot": "update", "fsk": "keep", "genres": "keep"}, {"poster": "keep", "backdrop": "update", "logo": "keep"}))
+        eq((st["fields"], st["artwork"]), ({"title": "keep", "year": "keep", "plot": "update", "fsk": "keep", "genres": "keep"}, {"poster": "keep", "backdrop": "update", "logo": "keep", "season_posters": {"2": "create"}}))
 
         ob, lk = f"{self.outbox}/Dokus/Doku-Serien/Terra X", threading.Lock()
         self._mk("tvshow.nfo", b"<tvshow><title>WRONG</title></tvshow>", ob); self._mk("poster.jpg", b"NP", ob); self._mk("fanart.jpg", b"NB", ob)

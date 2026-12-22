@@ -902,6 +902,8 @@ def probe_video_streams_for_artwork(real_video, timeout=ARTWORK_FFMPEG_TIMEOUT):
         payload = json.loads((proc.stdout or b"").decode("utf-8", errors="replace"))
     except Exception:
         return result
+    if not isinstance(payload, dict):
+        return result
 
     raw_dur = (payload.get("format") or {}).get("duration")
     if raw_dur is not None:

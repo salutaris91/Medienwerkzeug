@@ -80,6 +80,61 @@ class ArtworkValidator:
                     return True
         return False
 
+    def find_existing_artwork_relpath(self, directory: str, expected_names: list[str]) -> str | None:
+        """Returns the first existing non-symlink artwork relative path (using '/') under directory, or None."""
+        if not directory or not os.path.isdir(directory) or os.path.islink(directory):
+            return None
+        try:
+            entries = sorted(os.listdir(directory))
+        except OSError:
+            return None
+
+        for name in expected_names:
+            if "/" in name:
+                sub_dir, sub_name = name.split("/", 1)
+                sub_path = os.path.join(directory, sub_dir)
+                if os.path.islink(sub_path):
+                    continue
+                found = self.find_existing_artwork_relpath(sub_path, [sub_name])
+                if found:
+                    return f"{sub_dir}/{found}"
+                continue
+
+            for entry in entries:
+                entry_path = os.path.join(directory, entry)
+                if os.path.islink(entry_path) or not os.path.isfile(entry_path):
+                    continue
+                if self.matches_artwork_name(entry, name):
+                    return entry
+        return None
+
+    def resolve_season_poster_relpath(self, show_dir: str, season_num: int) -> str:
+        """Resolves canonical relative path for writing a season poster (honoring existing Plex season folders)."""
+        s_num = int(season_num)
+        pref = self.get_preferred_season_poster_name(s_num)
+        if "/" not in pref:
+            return pref
+        default_sub, filename = pref.split("/", 1)
+        if show_dir and os.path.isdir(show_dir) and not os.path.islink(show_dir):
+            s_str = str(s_num).zfill(2)
+            if s_num == 0:
+                candidates = ("Specials", "Staffel 0", "Staffel 00", "Season 00", "Season 0")
+            else:
+                candidates = (f"Staffel {s_num}", f"Staffel {s_str}", f"Season {s_str}", f"Season {s_num}")
+            try:
+                dir_entries = [
+                    e for e in sorted(os.listdir(show_dir))
+                    if not os.path.islink(os.path.join(show_dir, e)) and os.path.isdir(os.path.join(show_dir, e))
+                ]
+            except OSError:
+                dir_entries = []
+            by_lower = {e.lower(): e for e in dir_entries}
+            for cand in candidates:
+                matched = by_lower.get(cand.lower())
+                if matched:
+                    return f"{matched}/{filename}"
+        return f"{default_sub}/{filename}"
+
     @property
     def supports_banners(self) -> bool:
         return True
@@ -90,6 +145,10 @@ class ArtworkValidator:
         
     @property
     def supports_thumbs(self) -> bool:
+        return True
+
+    @property
+    def supports_season_posters(self) -> bool:
         return True
 
     # --- Movie Artwork Conventions ---
@@ -167,8 +226,10 @@ class ArtworkValidator:
         
     def get_preferred_season_poster_name(self, season_num: int) -> str:
         """Returns the preferred file path (relative to show root) for a season poster."""
-        # By default, we use 'seasonXX.jpg' in show root as it's cleaner and works across all servers
-        return f"season{str(season_num).zfill(2)}.jpg"
+        s_num = int(season_num)
+        if s_num == 0:
+            return "season-specials.jpg"
+        return f"season{s_num:02d}.jpg"
 
 
 class EmbyArtworkValidator(ArtworkValidator):
@@ -228,20 +289,32 @@ class EmbyArtworkValidator(ArtworkValidator):
         return ["banner.jpg", "banner.png"]
         
     def get_season_poster_names(self, season_num: int) -> list[str]:
-        s_str = str(season_num).zfill(2)
-        # Emby supports 'season01.jpg' in show root, or 'folder.jpg' inside 'Staffel 01'/'Season 01'
-        # Specials season number is 0
-        if season_num == 0:
+        s_num = int(season_num)
+        s_str = str(s_num).zfill(2)
+        # Emby supports 'season01.jpg' in show root, or 'folder.jpg'/'poster.jpg' inside season folder
+        if s_num == 0:
             return [
-                "season-specials.jpg", "season-specials.png", "season00.jpg", "season00.png",
-                "Specials/folder.jpg", "Specials/folder.png", "Staffel 00/folder.jpg", "Staffel 00/folder.png",
-                "Season 00/folder.jpg", "Season 00/folder.png"
+                "season-specials.jpg", "season-specials.png",
+                "season-specials-poster.jpg", "season-specials-poster.png",
+                "season00.jpg", "season00.png",
+                "Specials/folder.jpg", "Specials/folder.png",
+                "Specials/poster.jpg", "Specials/poster.png",
+                "Staffel 0/folder.jpg", "Staffel 0/folder.png",
+                "Staffel 0/poster.jpg", "Staffel 0/poster.png",
+                "Staffel 00/folder.jpg", "Staffel 00/folder.png",
+                "Season 00/folder.jpg", "Season 00/folder.png",
             ]
-        return [
+        raw = [
             f"season{s_str}.jpg", f"season{s_str}.png",
+            f"season{s_str}-poster.jpg", f"season{s_str}-poster.png",
+            f"Staffel {s_num}/folder.jpg", f"Staffel {s_num}/folder.png",
+            f"Staffel {s_num}/poster.jpg", f"Staffel {s_num}/poster.png",
             f"Staffel {s_str}/folder.jpg", f"Staffel {s_str}/folder.png",
-            f"Season {s_str}/folder.jpg", f"Season {s_str}/folder.png"
+            f"Staffel {s_str}/poster.jpg", f"Staffel {s_str}/poster.png",
+            f"Season {s_str}/folder.jpg", f"Season {s_str}/folder.png",
+            f"Season {s_str}/poster.jpg", f"Season {s_str}/poster.png",
         ]
+        return list(dict.fromkeys(raw))
 
 
 class JellyfinArtworkValidator(ArtworkValidator):
@@ -300,19 +373,34 @@ class JellyfinArtworkValidator(ArtworkValidator):
     def get_series_banner_names(self) -> list[str]:
         return ["banner.jpg", "banner.png"]
         
+    def get_preferred_season_poster_name(self, season_num: int) -> str:
+        s_num = int(season_num)
+        if s_num == 0:
+            return "season-specials-poster.jpg"
+        return f"season{s_num:02d}-poster.jpg"
+
     def get_season_poster_names(self, season_num: int) -> list[str]:
-        s_str = str(season_num).zfill(2)
-        if season_num == 0:
-            return [
-                "season-specials.jpg", "season-specials.png", "season00.jpg", "season00.png",
-                "Specials/folder.jpg", "Specials/folder.png", "Staffel 00/folder.jpg", "Staffel 00/folder.png",
-                "Season 00/folder.jpg", "Season 00/folder.png"
+        s_num = int(season_num)
+        s_str = str(s_num).zfill(2)
+        if s_num == 0:
+            raw = [
+                "season-specials-poster.jpg", "season-specials-poster.png",
+                "season-specials.jpg", "season-specials.png",
+                "season00-poster.jpg", "season00-poster.png",
+                "season00.jpg", "season00.png",
             ]
-        return [
+            for folder in ("Specials", "Staffel 0", "Staffel 00", "Season 00"):
+                for base in ("poster", "folder", "cover"):
+                    raw.extend((f"{folder}/{base}.jpg", f"{folder}/{base}.png"))
+            return list(dict.fromkeys(raw))
+        raw = [
+            f"season{s_str}-poster.jpg", f"season{s_str}-poster.png",
             f"season{s_str}.jpg", f"season{s_str}.png",
-            f"Staffel {s_str}/folder.jpg", f"Staffel {s_str}/folder.png",
-            f"Season {s_str}/folder.jpg", f"Season {s_str}/folder.png"
         ]
+        for folder in (f"Staffel {s_num}", f"Staffel {s_str}", f"Season {s_str}", f"Season {s_num}"):
+            for base in ("poster", "folder", "cover"):
+                raw.extend((f"{folder}/{base}.jpg", f"{folder}/{base}.png"))
+        return list(dict.fromkeys(raw))
 
 
 class PlexArtworkValidator(ArtworkValidator):
@@ -383,20 +471,90 @@ class PlexArtworkValidator(ArtworkValidator):
     def get_series_banner_names(self) -> list[str]:
         return ["banner.jpg", "banner.png"]
         
+    def get_preferred_season_poster_name(self, season_num: int) -> str:
+        s_num = int(season_num)
+        if s_num == 0:
+            return "Staffel 0/season-specials-poster.jpg"
+        return f"Staffel {s_num}/season{s_num:02d}.jpg"
+
     def get_season_poster_names(self, season_num: int) -> list[str]:
-        s_str = str(season_num).zfill(2)
-        if season_num == 0:
-            return [
-                "season-specials.jpg", "season-specials.png", "season00.jpg", "season00.png",
-                "Specials/folder.jpg", "Specials/folder.png", "Staffel 00/folder.jpg", "Staffel 00/folder.png",
-                "Season 00/folder.jpg", "Season 00/folder.png"
-            ]
-        # Plex expects seasonXX.jpg in the show folder, or folder.jpg inside the season folder
-        return [
+        s_num = int(season_num)
+        s_str = str(s_num).zfill(2)
+        if s_num == 0:
+            folders = ("Staffel 0", "Specials", "Staffel 00", "Season 00")
+            raw = []
+            for folder in folders:
+                raw.extend((
+                    f"{folder}/season-specials-poster.jpg", f"{folder}/season-specials-poster.png",
+                    f"{folder}/season00.jpg", f"{folder}/season00.png",
+                    f"{folder}/poster.jpg", f"{folder}/poster.png",
+                    f"{folder}/folder.jpg", f"{folder}/folder.png",
+                ))
+            raw.extend((
+                "season-specials-poster.jpg", "season-specials-poster.png",
+                "season-specials.jpg", "season-specials.png",
+                "season00.jpg", "season00.png",
+            ))
+            return list(dict.fromkeys(raw))
+        folders = (f"Staffel {s_num}", f"Staffel {s_str}", f"Season {s_str}", f"Season {s_num}")
+        raw = []
+        for folder in folders:
+            raw.extend((
+                f"{folder}/season{s_str}.jpg", f"{folder}/season{s_str}.png",
+                f"{folder}/poster.jpg", f"{folder}/poster.png",
+                f"{folder}/folder.jpg", f"{folder}/folder.png",
+            ))
+        raw.extend((
             f"season{s_str}.jpg", f"season{s_str}.png",
-            f"Staffel {s_str}/folder.jpg", f"Staffel {s_str}/folder.png",
-            f"Season {s_str}/folder.jpg", f"Season {s_str}/folder.png"
-        ]
+            f"season{s_str}-poster.jpg", f"season{s_str}-poster.png",
+        ))
+        return list(dict.fromkeys(raw))
+
+
+class NoneArtworkValidator(ArtworkValidator):
+    """Validator for disabled/unsupported media server configurations (no season poster support)."""
+
+    @property
+    def server_name(self) -> str:
+        return "none"
+
+    @property
+    def supports_season_posters(self) -> bool:
+        return False
+
+    def get_movie_poster_names(self, video_filename: str) -> list[str]:
+        base, _ = os.path.splitext(video_filename)
+        return ["poster.jpg", "poster.png", "folder.jpg", "folder.png", f"{base}-poster.jpg", f"{base}-poster.png"]
+
+    def get_movie_backdrop_names(self, video_filename: str) -> list[str]:
+        base, _ = os.path.splitext(video_filename)
+        return ["backdrop.jpg", "backdrop.png", "fanart.jpg", "fanart.png", f"{base}-fanart.jpg", f"{base}-fanart.png"]
+
+    def get_movie_logo_names(self, video_filename: str) -> list[str]:
+        base, _ = os.path.splitext(video_filename)
+        return ["logo.png", "clearlogo.png", f"{base}-logo.png", f"{base}-clearlogo.png"]
+
+    def get_movie_banner_names(self, video_filename: str) -> list[str]:
+        return ["banner.jpg", "banner.png"]
+
+    def get_movie_thumb_names(self, video_filename: str) -> list[str]:
+        base, _ = os.path.splitext(video_filename)
+        return ["thumb.jpg", "thumb.png", f"{base}-thumb.jpg", f"{base}-thumb.png"]
+
+    def get_series_poster_names(self) -> list[str]:
+        return ["poster.jpg", "poster.png", "folder.jpg", "folder.png"]
+
+    def get_series_backdrop_names(self) -> list[str]:
+        return ["backdrop.jpg", "backdrop.png", "fanart.jpg", "fanart.png"]
+
+    def get_series_logo_names(self) -> list[str]:
+        return ["logo.png", "clearlogo.png"]
+
+    def get_series_banner_names(self) -> list[str]:
+        return ["banner.jpg", "banner.png"]
+
+    def get_season_poster_names(self, season_num: int) -> list[str]:
+        return []
 
 
 def get_validator(server_name: str) -> ArtworkValidator:
@@ -406,6 +564,8 @@ def get_validator(server_name: str) -> ArtworkValidator:
         return PlexArtworkValidator()
     elif name == "jellyfin":
         return JellyfinArtworkValidator()
+    elif name in ("none", "disabled", "unsupported"):
+        return NoneArtworkValidator()
     else:
         return EmbyArtworkValidator()
 

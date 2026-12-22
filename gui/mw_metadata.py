@@ -1727,6 +1727,28 @@ def _get_explicit_series_artwork_modes(ovr):
         if m != "auto": out[r] = m
     return out
 
+
+def _get_explicit_season_poster_modes(ovr):
+    out = {}
+    if not isinstance(ovr, dict):
+        return out
+    raw_sp = ovr.get("season_posters")
+    if not isinstance(raw_sp, dict):
+        return out
+    for raw_k, raw_spec in raw_sp.items():
+        ks = str(raw_k).strip()
+        if not ks.isdigit():
+            continue
+        s_num = int(ks)
+        if raw_spec is None:
+            continue
+        try:
+            mode, _ = _parse_series_artwork_override_spec(raw_spec, role="season_poster", _allow_multi=False)
+        except ValueError:
+            mode = "invalid"
+        out[s_num] = mode
+    return out
+
 def _save_series_artwork_item(mode, payload, folder, base, role, label=""):
     tmp = None
     try:
@@ -1785,50 +1807,425 @@ def apply_series_artwork_overrides(folder_path, artwork_overrides, settings=None
             log_message(f"⚠️ [Art] {r}: {exc}"); res[r] = {"ok": False, "mode": "error", "path": None, "error": str(exc)}
     return res
 
-def fetch_tvdb_image_candidates(show_id, limit_per_role=24):
-    cid = str(show_id or "").strip()
-    if not cid: return {"tvdb_id": "", "posters": [], "backdrops": [], "logos": []}
-    tok = get_tvdb_token()
-    try: arts = fetch_json_with_retry(lambda: urllib.request.Request(f"https://api4.thetvdb.com/v4/series/{cid}/extended", headers={"Authorization": f"Bearer {tok}", "User-Agent": "Mozilla/5.0"}), timeout=10, context=f"TVDB Art {cid}").get("data", {}).get("artworks") or []
-    except MetadataProviderUnavailable: raise
-    except Exception as exc: _handle_metadata_error(exc, context="[TVDB Art]"); raise MetadataProviderUnavailable(f"TVDB-Art: {exc}", status_code=503) from exc
-    lim, rk = max(0, int(limit_per_role or 24)), lambda a: ({"deu": 0, "": 1, "eng": 2}.get(str(a.get("language") or "").lower(), 3), -float(a.get("score") or 0))
-    def _bld(tp):
-        out, seen = [], set()
-        for it in sorted((a for a in arts if isinstance(a, dict) and a.get("type") == tp and a.get("image")), key=rk):
-            if len(out) >= lim: break
-            fu = _normalize_tvdb_image_url(it.get("image"))
-            try: validate_series_artwork_image_url(fu)
-            except ValueError: continue
-            if fu in seen: continue
-            seen.add(fu); tu = _normalize_tvdb_image_url(it.get("thumbnail") or fu)
-            try: validate_series_artwork_image_url(tu)
-            except ValueError: tu = fu
-            out.append({"url": fu, "thumb_url": tu, "lang": str(it.get("language") or ""), "width": int(it.get("width") or 0), "height": int(it.get("height") or 0), "source": "tvdb"})
-        return out
-    return {"tvdb_id": cid, "posters": _bld(2), "backdrops": _bld(3), "logos": _bld(23)}
+def fetch_tmdb_season_poster_candidates(tmdb_id, season_num, limit=24):
+    """Fetch season-specific 2:3 poster candidates from TMDb (/3/tv/{id}/season/{s}/images)."""
+    if not TMDB_API_KEY or not str(TMDB_API_KEY).strip():
+        return []
+    clean_id = str(tmdb_id or "").strip()
+    if clean_id.lower().startswith("tmdb:"):
+        clean_id = clean_id[5:].strip()
+    if not clean_id.isdigit():
+        return []
+    try:
+        s_num = int(season_num)
+    except (ValueError, TypeError):
+        return []
+    if s_num < 0:
+        return []
+    url = (
+        f"https://api.themoviedb.org/3/tv/{clean_id}/season/{s_num}/images"
+        f"?api_key={TMDB_API_KEY}&include_image_language=de,null,en"
+    )
+    try:
+        data = fetch_json_with_retry(
+            lambda: make_tmdb_request(url),
+            timeout=10,
+            context=f"TMDb Season Poster {clean_id} S{s_num}",
+        )
+    except Exception as exc:
+        log_message(f"⚠️ [Artwork] TMDb-Staffelposter für tv/{clean_id}/season/{s_num} nicht abrufbar: {exc}")
+        return []
 
-def resolve_series_artwork_candidates(provider="", show_id="", tmdb_id="", tvdb_id="", query="", year="", project="", files=None, source_mode="", scene_offset=0, limit_per_role=24, settings=None):
+    def _lang_prio(item):
+        lang = item.get("iso_639_1")
+        if lang == "de":
+            return 0
+        if not lang:
+            return 1
+        if lang == "en":
+            return 2
+        return 3
+
+    max_items = max(0, int(limit or 24))
+    raw_posters = data.get("posters") if isinstance(data, dict) else []
+    if not isinstance(raw_posters, list):
+        return []
+    valid = [
+        it for it in raw_posters
+        if isinstance(it, dict) and str(it.get("file_path") or "").strip().startswith("/")
+    ]
+    out, seen = [], set()
+    for item in sorted(valid, key=_lang_prio):
+        if len(out) >= max_items:
+            break
+        fp = str(item.get("file_path")).strip()
+        full_url = f"https://image.tmdb.org/t/p/original{fp}"
+        try:
+            validate_series_artwork_image_url(full_url)
+        except ValueError:
+            continue
+        if full_url in seen:
+            continue
+        seen.add(full_url)
+        out.append({
+            "url": full_url,
+            "thumb_url": f"https://image.tmdb.org/t/p/w185{fp}",
+            "lang": str(item.get("iso_639_1") or ""),
+            "width": int(item.get("width") or 0),
+            "height": int(item.get("height") or 0),
+            "source": "tmdb",
+            "season": s_num,
+        })
+    return out
+
+
+def fetch_tvdb_image_candidates(show_id, limit_per_role=24, season_num=None):
+    cid = str(show_id or "").strip()
+    if not cid:
+        return {"tvdb_id": "", "posters": [], "backdrops": [], "logos": [], "season_posters": []}
+    tok = get_tvdb_token()
+    try:
+        data_obj = fetch_json_with_retry(
+            lambda: urllib.request.Request(
+                f"https://api4.thetvdb.com/v4/series/{cid}/extended",
+                headers={"Authorization": f"Bearer {tok}", "User-Agent": "Mozilla/5.0"},
+            ),
+            timeout=10,
+            context=f"TVDB Art {cid}",
+        ).get("data") or {}
+        arts = data_obj.get("artworks") or []
+        seasons_meta = data_obj.get("seasons") or []
+    except MetadataProviderUnavailable:
+        raise
+    except Exception as exc:
+        _handle_metadata_error(exc, context="[TVDB Art]")
+        raise MetadataProviderUnavailable(f"TVDB-Art: {exc}", status_code=503) from exc
+    lim, rk = max(0, int(limit_per_role or 24)), lambda a: ({"deu": 0, "": 1, "eng": 2}.get(str(a.get("language") or "").lower(), 3), -float(a.get("score") or 0))
+
+    def _bld(tp, extra_filter=None, season_tag=None):
+        out, seen = [], set()
+        for it in sorted(
+            (a for a in arts if isinstance(a, dict) and a.get("type") == tp and a.get("image") and (extra_filter is None or extra_filter(a))),
+            key=rk,
+        ):
+            if len(out) >= lim:
+                break
+            fu = _normalize_tvdb_image_url(it.get("image"))
+            try:
+                validate_series_artwork_image_url(fu)
+            except ValueError:
+                continue
+            if fu in seen:
+                continue
+            seen.add(fu)
+            tu = _normalize_tvdb_image_url(it.get("thumbnail") or fu)
+            try:
+                validate_series_artwork_image_url(tu)
+            except ValueError:
+                tu = fu
+            entry = {
+                "url": fu,
+                "thumb_url": tu,
+                "lang": str(it.get("language") or ""),
+                "width": int(it.get("width") or 0),
+                "height": int(it.get("height") or 0),
+                "source": "tvdb",
+            }
+            if season_tag is not None:
+                entry["season"] = season_tag
+            out.append(entry)
+        return out
+
+    sp_list = []
+    if season_num is not None:
+        try:
+            target_s = int(season_num)
+        except (ValueError, TypeError):
+            target_s = None
+        if target_s is not None and target_s >= 0:
+            target_season_ids = set()
+            for s_obj in seasons_meta:
+                if not isinstance(s_obj, dict):
+                    continue
+                s_id = s_obj.get("id")
+                s_no = s_obj.get("number")
+                if s_id is not None and s_no is not None and str(s_no).isdigit() and int(s_no) == target_s:
+                    target_season_ids.add(str(s_id))
+
+            def _matches_season(art):
+                a_sid = art.get("seasonId")
+                if a_sid is not None and str(a_sid) in target_season_ids:
+                    return True
+                a_snum = art.get("seasonNumber")
+                if a_snum is not None and str(a_snum).isdigit() and int(a_snum) == target_s:
+                    return True
+                return False
+
+            sp_list = _bld(7, extra_filter=_matches_season, season_tag=target_s)
+
+    return {"tvdb_id": cid, "posters": _bld(2), "backdrops": _bld(3), "logos": _bld(23), "season_posters": sp_list}
+
+
+def _cleanup_competing_season_posters(show_folder_path, season_num, keep_path, validator):
+    """Remove competing season poster files for the exact same season_num without touching other seasons."""
+    if not show_folder_path or not os.path.isdir(show_folder_path):
+        return
+    keep_real = os.path.realpath(keep_path) if keep_path else ""
+    checked_dirs = {}
+    for expected in validator.get_season_poster_names(int(season_num)):
+        if "/" in expected:
+            sub_dir, sub_name = expected.split("/", 1)
+            target_dir = os.path.join(show_folder_path, sub_dir)
+        else:
+            sub_name = expected
+            target_dir = show_folder_path
+        if not os.path.isdir(target_dir) or os.path.islink(target_dir):
+            continue
+        if target_dir not in checked_dirs:
+            try:
+                checked_dirs[target_dir] = sorted(os.listdir(target_dir))
+            except OSError:
+                checked_dirs[target_dir] = []
+        for entry in checked_dirs[target_dir]:
+            cand = os.path.join(target_dir, entry)
+            if os.path.islink(cand) or not os.path.isfile(cand):
+                continue
+            if validator.matches_artwork_name(entry, sub_name):
+                if keep_real and os.path.realpath(cand) == keep_real:
+                    continue
+                try:
+                    os.remove(cand)
+                except OSError:
+                    pass
+
+
+def apply_season_poster_overrides(
+    show_folder_path,
+    artwork_overrides=None,
+    mapped_seasons=None,
+    provider="",
+    show_id="",
+    fallback_videos_by_season=None,
+    existing_check_dir=None,
+    settings=None,
+):
+    """Write or protect media-server-specific season posters (Emby, Jellyfin, Plex; skipped for 'none')."""
+    eff_settings = settings if isinstance(settings, dict) else load_settings()
+    val = artwork_validators.get_validator(eff_settings.get("media_server", "emby") or "emby")
+    if not val.supports_season_posters:
+        return {}
+    if not show_folder_path:
+        return {}
+    os.makedirs(show_folder_path, exist_ok=True)
+
+    raw_sp_map = (
+        artwork_overrides.get("season_posters")
+        if isinstance(artwork_overrides, dict) and isinstance(artwork_overrides.get("season_posters"), dict)
+        else {}
+    )
+    seasons_set = set()
+    for s in (mapped_seasons or []):
+        if str(s).strip().isdigit():
+            seasons_set.add(int(str(s).strip()))
+    for k in raw_sp_map.keys():
+        if str(k).strip().isdigit():
+            seasons_set.add(int(str(k).strip()))
+    if not seasons_set:
+        return {}
+
+    fb_map = fallback_videos_by_season if isinstance(fallback_videos_by_season, dict) else {}
+    pv = str(provider or "").strip().lower()
+    sid = str(show_id or "").strip()
+    results = {}
+
+    for s_num in sorted(seasons_set):
+        s_key = str(s_num)
+        raw_spec = raw_sp_map.get(s_key) if s_key in raw_sp_map else raw_sp_map.get(s_num)
+        try:
+            mode, payload = _parse_series_artwork_override_spec(raw_spec, role="season_poster", _allow_multi=False)
+        except ValueError as exc:
+            log_message(f"⚠️ [Staffel-Poster] Ungültiger Override S{s_num:02d}: {exc}")
+            results[s_key] = {"ok": False, "mode": "error", "path": None, "error": str(exc)}
+            continue
+
+        if mode in ("keep", "none"):
+            results[s_key] = {"ok": True, "mode": mode, "path": None, "error": None}
+            continue
+
+        relpath = val.resolve_season_poster_relpath(show_folder_path, s_num)
+        rel_dir, pref_file = os.path.split(relpath)
+        base_stem = os.path.splitext(pref_file)[0]
+        target_dir = os.path.join(show_folder_path, rel_dir) if rel_dir else show_folder_path
+
+        try:
+            if mode in ("url", "staged", "upload"):
+                os.makedirs(target_dir, exist_ok=True)
+                saved = _save_series_artwork_item(mode, payload, target_dir, base_stem, role="poster", label=f"S{s_num:02d}")
+                _cleanup_competing_season_posters(show_folder_path, s_num, saved, val)
+                results[s_key] = {
+                    "ok": True,
+                    "mode": mode,
+                    "path": saved,
+                    "relpath": os.path.relpath(saved, show_folder_path).replace("\\", "/"),
+                    "error": None,
+                }
+                continue
+
+            # mode == "auto": never overwrite an existing season poster in outbox or NAS
+            exp_names = val.get_season_poster_names(s_num)
+            if val.find_existing_artwork_relpath(show_folder_path, exp_names):
+                results[s_key] = {"ok": True, "mode": "keep", "path": None, "error": None}
+                continue
+            if existing_check_dir and val.find_existing_artwork_relpath(existing_check_dir, exp_names):
+                results[s_key] = {"ok": True, "mode": "keep", "path": None, "error": None}
+                continue
+
+            online_url = None
+            if pv in ("tmdb_tv", "tmdb_tv_en") and sid.isdigit():
+                cands = fetch_tmdb_season_poster_candidates(sid, s_num, limit=1)
+                if cands:
+                    online_url = cands[0].get("url")
+            elif pv == "tvdb" and sid:
+                try:
+                    tvdb_c = fetch_tvdb_image_candidates(sid, limit_per_role=1, season_num=s_num)
+                    sp_cands = tvdb_c.get("season_posters") or []
+                    if sp_cands:
+                        online_url = sp_cands[0].get("url")
+                except Exception as exc:
+                    log_message(f"⚠️ [Staffel-Poster] TVDB-Abruf S{s_num:02d} fehlgeschlagen: {exc}")
+
+            if online_url:
+                os.makedirs(target_dir, exist_ok=True)
+                saved = _save_series_artwork_item("url", online_url, target_dir, base_stem, role="poster", label=f"S{s_num:02d}")
+                _cleanup_competing_season_posters(show_folder_path, s_num, saved, val)
+                results[s_key] = {
+                    "ok": True,
+                    "mode": "auto_online",
+                    "path": saved,
+                    "relpath": os.path.relpath(saved, show_folder_path).replace("\\", "/"),
+                    "error": None,
+                }
+                continue
+
+            video_src = fb_map.get(s_num) or fb_map.get(s_key)
+            if video_src and os.path.isfile(video_src) and not os.path.islink(video_src):
+                import tempfile as _tempfile
+                from gui.core import media as _media
+                pr = _media.probe_video_streams_for_artwork(video_src)
+                if pr and pr.get("video_stream_index") is not None:
+                    with _tempfile.TemporaryDirectory(prefix="mw_sp_auto_") as wd:
+                        frames = _media.extract_video_scene_frames(
+                            video_src,
+                            pr["video_stream_index"],
+                            pr.get("duration"),
+                            wd,
+                            scene_offset=0,
+                            is_bt2020=bool(pr.get("is_bt2020")),
+                            video_width=pr.get("width", 0),
+                            video_height=pr.get("height", 0),
+                        )
+                        if frames:
+                            card_p = os.path.join(wd, "sp_card.jpg")
+                            crop_p = os.path.join(wd, "sp_crop.jpg")
+                            card_ok, crop_ok = _media.generate_dual_2x3_posters(frames[0]["path"], card_p, crop_p)
+                            chosen = card_p if card_ok and os.path.isfile(card_p) else (crop_p if crop_ok and os.path.isfile(crop_p) else None)
+                            if chosen:
+                                with open(chosen, "rb") as fh:
+                                    raw_img = fh.read(MAX_REMOTE_IMAGE_BYTES + 1)
+                                ext = _validate_series_image_bytes(raw_img, role="poster")[0]
+                                os.makedirs(target_dir, exist_ok=True)
+                                dst = os.path.join(target_dir, f"{base_stem}{ext}")
+                                tmp = f"{dst}.part"
+                                try:
+                                    with open(tmp, "wb") as out_fh:
+                                        out_fh.write(raw_img)
+                                    os.replace(tmp, dst)
+                                except Exception:
+                                    if os.path.exists(tmp):
+                                        try:
+                                            os.remove(tmp)
+                                        except OSError:
+                                            pass
+                                    raise
+                                _cleanup_competing_season_posters(show_folder_path, s_num, dst, val)
+                                results[s_key] = {
+                                    "ok": True,
+                                    "mode": "auto_video",
+                                    "path": dst,
+                                    "relpath": os.path.relpath(dst, show_folder_path).replace("\\", "/"),
+                                    "error": None,
+                                }
+                                continue
+
+            results[s_key] = {"ok": False, "mode": "auto", "path": None, "error": None}
+        except Exception as exc:
+            log_message(f"⚠️ [Staffel-Poster] S{s_num:02d}: {exc}")
+            results[s_key] = {"ok": False, "mode": "error", "path": None, "error": str(exc)}
+
+    return results
+
+
+def resolve_series_artwork_candidates(provider="", show_id="", tmdb_id="", tvdb_id="", query="", year="", project="", files=None, source_mode="", scene_offset=0, limit_per_role=24, season=None, settings=None):
     from gui.core.helpers import validate_group_files
+    eff_settings = settings if isinstance(settings, dict) else load_settings()
+    val = artwork_validators.get_validator(eff_settings.get("media_server", "emby") or "emby")
+    supports_sp = bool(val.supports_season_posters)
+    season_int = None
+    if season is not None and str(season).strip() != "":
+        try:
+            season_int = int(season)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Ungültiger season-Parameter.") from exc
+        if season_int < 0:
+            raise ValueError("Ungültiger season-Parameter.")
+
     pv, sid, ct = str(provider or "").strip().lower(), str(show_id or "").strip(), str(tmdb_id or "").strip()
     if ct.lower().startswith("tmdb:"): ct = ct[5:].strip()
     if not ct and pv in ("tmdb_tv", "tmdb_tv_en") and sid.isdigit(): ct = sid
     cv = str(tvdb_id or "").strip() or (sid if pv == "tvdb" and sid else "")
-    res, seen = {"tmdb_id": ct, "tvdb_id": cv, "matched_title": "", "matches": [], "posters": [], "backdrops": [], "logos": []}, {"posters": set(), "backdrops": set(), "logos": set()}
+    res = {
+        "tmdb_id": ct,
+        "tvdb_id": cv,
+        "matched_title": "",
+        "matches": [],
+        "media_server": val.server_name,
+        "supports_season_posters": supports_sp,
+        "posters": [],
+        "backdrops": [],
+        "logos": [],
+        "season_posters": [],
+    }
+    seen = {"posters": set(), "backdrops": set(), "logos": set(), "season_posters": set()}
+
     def _mg(src):
         for k in seen:
             for it in (src.get(k) or []):
                 u = it.get("url") or it.get("staged_id") or ""
-                if u and u not in seen[k]: seen[k].add(u); res[k].append(it)
-    if ct.isdigit(): _mg(fetch_tmdb_image_candidates("tv", ct, limit_per_role=limit_per_role))
-    if cv: _mg(fetch_tvdb_image_candidates(cv, limit_per_role=limit_per_role))
+                if u and u not in seen[k]:
+                    seen[k].add(u)
+                    res[k].append(it)
+
+    if ct.isdigit():
+        _mg(fetch_tmdb_image_candidates("tv", ct, limit_per_role=limit_per_role))
+        if supports_sp and season_int is not None:
+            _mg({"season_posters": fetch_tmdb_season_poster_candidates(ct, season_int, limit=limit_per_role)})
+    if cv:
+        _mg(fetch_tvdb_image_candidates(cv, limit_per_role=limit_per_role, season_num=(season_int if supports_sp else None)))
     ep = str(project or "").strip()
     if not ep and files is not None:
-        vf = validate_group_files(str((settings if isinstance(settings, dict) else load_settings()).get("inbox_dir") or "").strip(), files)
+        vf = validate_group_files(str(eff_settings.get("inbox_dir") or "").strip(), files)
         if vf: ep = vf[0]
     if (source_mode in ("doku", "local") or pv in ("mediathek", "manual", "tvmaze", "fernsehserien", "local_info") or (not res["posters"] and not res["backdrops"] and ep)) and (ep or sid.startswith(("mediathek_item:", "url_mediathek:"))):
-        dr = resolve_doku_artwork_candidates(movie_id=sid if sid.startswith(("mediathek_item:", "url_mediathek:")) else "", project=ep, provider=pv, query=query, year=year, scene_offset=scene_offset, settings=settings)
-        _mg(dr); res.update({k: dr[k] for k in ("source_mode", "source_label", "has_video_scenes", "scene_offset", "recommended_backdrop_count") if k in dr})
+        dr = resolve_doku_artwork_candidates(movie_id=sid if sid.startswith(("mediathek_item:", "url_mediathek:")) else "", project=ep, provider=pv, query=query, year=year, scene_offset=scene_offset, settings=eff_settings)
+        _mg(dr)
+        if supports_sp and not res["season_posters"] and dr.get("posters"):
+            fb_sp = [
+                {**it, **({"season": season_int} if season_int is not None else {})}
+                for it in (dr.get("posters") or [])
+                if isinstance(it, dict)
+            ]
+            _mg({"season_posters": fb_sp})
+        res.update({k: dr[k] for k in ("source_mode", "source_label", "has_video_scenes", "scene_offset", "recommended_backdrop_count") if k in dr})
     return res
 
 def fetch_episode_online_stills(provider, show_id, seasons=None):
@@ -5073,6 +5470,18 @@ def _parse_image_dimensions(raw_bytes):
             return (w, h) if (w > 0 and h > 0) else None
         pos += seg_len
     return None
+
+
+def _detect_image_format_and_dimensions(raw_bytes):
+    """Detect genuine JPEG/PNG/WebP format and dimensions; returns ('jpeg'|'png'|'webp', w, h) or (None, 0, 0)."""
+    ext = _detect_image_magic(raw_bytes)
+    if ext is None:
+        return None, 0, 0
+    dims = _parse_image_dimensions(raw_bytes)
+    if not dims:
+        return None, 0, 0
+    fmt = {".jpg": "jpeg", ".png": "png", ".webp": "webp"}.get(ext)
+    return fmt, int(dims[0]), int(dims[1])
 
 
 def _meets_min_artwork_dimensions(width, height):
