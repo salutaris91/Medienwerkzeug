@@ -233,3 +233,58 @@ test('E3-AK3 & E3-AK4: 5-theme WCAG AA (>=4.5:1 / >=3.0:1), <640px CSS, CSS inva
   const lb = JSON.parse(readRepo('docs/graphify-community-labels.labels'));
   assert.deepStrictEqual([lb['Frontend Workflow Modals'], lb['Series Selection Frontend']], [['gui_static_js_series_wizard_js'], ['static_app_detectexistingseries']]);
 });
+
+test('R1-F5: Step 3 mapping/skip/override changes invalidate epThumbs & previewPrefetch, goToStep(4) reloads active episodes tab & clean_title uses NAS folder name', async () => {
+  const { doc, $ } = createMockDom(), epCalls = [], previewCalls = [], files = ['Dark.S01E01.mkv', 'Dark.S01E02.mkv'];
+  const wiz = createSeriesWizard({
+    document: doc, FileReader: MockFR,
+    fetch: makeBaseFetch(
+      {
+        prov: 'tmdb_tv', id: '70523', name: 'Dark', files,
+        detect: {
+          found: true, provider: 'tmdb_tv', show_id: '70523', show_name: 'Dark (2017)', folder_found: true,
+          existing_nfo: { title: 'Dark', year: '2017', plot: 'Plot', fsk: '16', genres: ['Sci-Fi'] },
+        },
+      },
+      (u, b) => {
+        if (u.includes('/artwork/candidates')) return jr({ posters: [], backdrops: [], logos: [] });
+        if (u.includes('/preview_process')) { previewCalls.push(b); return jr({ destination: 'NAS: /Serien/Dark (2017)/Staffel 1', renames: [], subs: [], junk: [] }); }
+        if (!u.includes('/episode-thumbs')) return undefined;
+        epCalls.push(b);
+        const it = b.items[0];
+        return jr({ status: 'ok', items: [{ file: it.file, season: it.season, episode: it.episode, source: 'online', online_url: `${TMDB}original/ep${it.episode}.jpg`, url: `${TMDB}original/ep${it.episode}.jpg`, thumb_url: `${TMDB}w300/ep${it.episode}.jpg`, nas_exists: false, scene_offset: 0 }] });
+      },
+    ),
+  });
+  await wiz.open({ projectName: 'Dark', files });
+  wiz.goToStep(4); await tick(20);
+  $('mw-sw-art-tab-episodes').click(); await tick(30);
+  assert.strictEqual(epCalls[0].items[0].clean_title, 'Dark (2017) - S01E01 - Folge 1');
+  assert.strictEqual(wiz.buildSeriesPayload().episode_artwork_overrides['Dark.S01E01.mkv'].url, `${TMDB}original/ep1.jpg`);
+  assert.strictEqual(previewCalls.length, 1);
+
+  // Back to Step 3: reassign Dark.S01E01.mkv from episode 1 -> episode 2
+  wiz.goToStep(3);
+  const sel0 = $('mw-sw-ep-tbody').querySelectorAll('.mw-sw-ep-select')[0];
+  sel0.value = '2'; sel0.dispatchEvent({ type: 'change', target: sel0 }); await tick(20);
+  assert.strictEqual(wiz.buildSeriesPayload().episode_artwork_overrides['Dark.S01E01.mkv'], undefined);
+  assert.strictEqual(wiz.buildSeriesPayload().episode_artwork_overrides['Dark.S01E02.mkv'].url, `${TMDB}original/ep2.jpg`);
+
+  // Return to Step 4 with episodes tab still active -> auto-reloads only invalidated Dark.S01E01.mkv & invalidates previewPrefetch
+  epCalls.length = 0;
+  wiz.goToStep(4); await tick(30);
+  assert.deepStrictEqual(epCalls.map((c) => [c.items[0].file, c.items[0].episode]), [['Dark.S01E01.mkv', 2]]);
+  assert.strictEqual(wiz.buildSeriesPayload().episode_artwork_overrides['Dark.S01E01.mkv'].url, `${TMDB}original/ep2.jpg`);
+  assert.strictEqual(previewCalls.length, 2);
+
+  // Override episode number in Step 3 also invalidates Dark.S01E01.mkv thumb
+  wiz.goToStep(3);
+  const ovrEp = $('mw-sw-ep-tbody').querySelectorAll('.mw-sw-ovr-episode')[0];
+  ovrEp.value = '9'; ovrEp.dispatchEvent({ type: 'change', target: ovrEp });
+  assert.strictEqual(wiz.buildSeriesPayload().episode_artwork_overrides['Dark.S01E01.mkv'], undefined);
+
+  // Skip button invalidates Dark.S01E02.mkv thumb too
+  $('mw-sw-ep-tbody').querySelectorAll('.mw-sw-skip-btn')[1].click();
+  assert.strictEqual(wiz.getState().epThumbs.has('Dark.S01E02.mkv'), false);
+  wiz.destroy();
+});

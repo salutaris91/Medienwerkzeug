@@ -22,8 +22,46 @@ let activeSeriesWizardInstance = null;
 
 const normStr = (v) => String(v ?? "").trim();
 const normGenres = (v) => (Array.isArray(v) ? v : parseGenresInput(v)).map((g) => String(g || "").trim()).filter(Boolean);
+const normalizeShowcasePrefix = (raw) => String(raw ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim();
 const isVideoFile = (n) => Boolean(n) && !String(n).endsWith("/") && VIDEO_EXT_RE.test(String(n));
+const getEffectiveRowFiles = (list) => {
+    const arr = Array.isArray(list) ? list : [];
+    const vids = arr.filter(isVideoFile);
+    return vids.length ? vids : arr.filter((f) => f && !String(f).endsWith("/"));
+};
 const isTmdbTv = (p) => ["tmdb_tv", "tmdb_tv_en", "tmdb"].includes(String(p || "").toLowerCase());
+
+// Lokal definiert (wie privat in film_wizard.js:969) mit TV-Provider-Priorisierung (isTmdbTv):
+// nfo_editor.js exportiert extractMatchContextFromMetadata nicht und ist per Invariante auf exakt 26 Exporte festgenagelt.
+function extractMatchContextFromMetadata(data) {
+    if (!data || typeof data !== "object") return { suggestions: null, keywords: [], title_en: "", plot_en: "", showcase_prefix: "" };
+    if (data.providers && typeof data.providers === "object") {
+        const order = Array.isArray(data.provider_order) && data.provider_order.length ? data.provider_order : Object.keys(data.providers);
+        const ok = order.map((p) => ({ prov: String(p || "").toLowerCase(), entry: data.providers[p] }))
+            .filter(({ entry }) => entry && entry.status !== "error" && !entry.error);
+        const best = ok.find(({ prov, entry }) => isTmdbTv(prov) && entry.collection_suggestions)
+            || ok.find(({ entry }) => entry.collection_suggestions && Array.isArray(entry.keywords) && entry.keywords.length)
+            || ok.find(({ entry }) => entry.collection_suggestions)
+            || ok.find(({ entry }) => Array.isArray(entry.keywords) && entry.keywords.length)
+            || null;
+        const foundPrefix = ok.map(({ entry }) => normalizeShowcasePrefix(entry.showcase_prefix)).find(Boolean) || "";
+        const ent = best ? best.entry : null;
+        return {
+            suggestions: ent?.collection_suggestions || null,
+            keywords: Array.isArray(ent?.keywords) ? ent.keywords.slice() : [],
+            title_en: ent?.title_en ? String(ent.title_en) : "",
+            plot_en: ent?.plot_en ? String(ent.plot_en) : "",
+            showcase_prefix: foundPrefix,
+        };
+    }
+    return {
+        suggestions: data.collection_suggestions || null,
+        keywords: Array.isArray(data.keywords) ? data.keywords.slice() : [],
+        title_en: data.title_en ? String(data.title_en) : "",
+        plot_en: data.plot_en ? String(data.plot_en) : "",
+        showcase_prefix: normalizeShowcasePrefix(data.showcase_prefix),
+    };
+}
 const normMatch = (n) => cleanSeriesName(String(n || "")).replace(/\(\d{4}\)/g, "").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
 const googleUrl = (q) => (normStr(q) ? `https://www.google.com/search?${new URLSearchParams({ q: normStr(q) }).toString()}` : "");
 const sanitizeTitlePart = (s) => normStr(s).replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
@@ -265,6 +303,7 @@ export function createSeriesWizard(initOptions = {}) {
         artError: "", artUploadError: "", artSceneOffset: 0,
         artSelections: { poster: { mode: "auto" }, backdrop: { mode: "auto", items: [] }, logo: { mode: "auto" } },
         epThumbs: new Map(), epThumbsLoaded: false, epThumbsLoading: false, epThumbsBusyAll: false,
+        matchSuggestions: null, matchExtra: { keywords: [], title_en: "", plot_en: "" }, showcasePrefix: "",
         previewPrefetchKey: "", previewPrefetchPromise: null, previewPrefetchData: null,
         previewData: null, hasInefficientCodec: undefined, codecChecked: false,
         smartConversionDefault: true, userTouchedConvert: false, callbacks: {},
@@ -272,11 +311,53 @@ export function createSeriesWizard(initOptions = {}) {
 
     const nfoEditor = renderNfoEditor($("mw-sw-nfo-editor-container"), {}, {
         idPrefix: "mw-sw-nfo", titleLabel: "Serientitel", showSourceBadges: true,
-        onChange: () => { state.isDirty = true; updateExistingNfoNote(); },
+        onChange: () => {
+            state.isDirty = true;
+            updateExistingNfoNote();
+            if (state.matchSuggestions || state.showcasePrefix || state.matchExtra?.keywords?.length) {
+                syncCollectionsMatchContext({ preserveEpoch: true });
+            }
+        },
     });
     const collectionsPicker = typeof renderCollectionsPicker === "function" && $("mw-sw-collections-container")
         ? renderCollectionsPicker($("mw-sw-collections-container"), { idPrefix: "mw-sw-col", mediaType: "tvshow", onChange: () => { state.isDirty = true; } })
         : null;
+
+    function resetCollectionsMatchContext() {
+        state.matchSuggestions = null;
+        state.matchExtra = { keywords: [], title_en: "", plot_en: "" };
+        state.showcasePrefix = "";
+        collectionsPicker?.setMatchContext?.(null);
+    }
+
+    function syncCollectionsMatchContext({ preserveEpoch = false } = {}) {
+        if (!collectionsPicker || typeof collectionsPicker.setMatchContext !== "function") return;
+        if (!state.matchSuggestions && !state.showcasePrefix && !(state.matchExtra?.keywords?.length)) {
+            collectionsPicker.setMatchContext(null);
+            return;
+        }
+        const vals = nfoEditor.getValues();
+        collectionsPicker.setMatchContext({
+            suggestions: state.matchSuggestions,
+            title: vals.title,
+            plot: vals.plot,
+            title_en: state.matchExtra?.title_en || "",
+            plot_en: state.matchExtra?.plot_en || "",
+            media_type: "tvshow",
+            keywords: state.matchExtra?.keywords || [],
+            genres: vals.genres || [],
+            filename: state.projectName || state.groupName || "",
+            showcase_prefix: state.showcasePrefix || "",
+        }, { preserveEpoch });
+    }
+
+    function applyMatchMetadata(data) {
+        const extracted = extractMatchContextFromMetadata(data);
+        if (extracted.showcase_prefix && !state.showcasePrefix) state.showcasePrefix = extracted.showcase_prefix;
+        state.matchSuggestions = extracted.suggestions;
+        state.matchExtra = { keywords: extracted.keywords, title_en: extracted.title_en, plot_en: extracted.plot_en };
+        syncCollectionsMatchContext();
+    }
 
     const abortChannel = (ch) => { const c = controllers.get(ch); if (c) { try { c.abort(); } catch (_) {} controllers.delete(ch); } };
     const abortAll = () => { for (const k of Array.from(controllers.keys())) abortChannel(k); if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; } };
@@ -407,8 +488,27 @@ export function createSeriesWizard(initOptions = {}) {
         state.epThumbs.clear(); invalidatePreviewPrefetch();
     }
 
+    function invalidateEpisodeThumb(file = null) {
+        if (file) {
+            const ep = state.epThumbs.get(file);
+            if (ep && ep.source !== "upload") state.epThumbs.delete(file);
+            else if (ep) {
+                const entry = getMappedEpisodeEntries().find((x) => x.file === file);
+                if (entry) state.epThumbs.set(file, { ...ep, ...entry });
+            }
+        } else {
+            for (const [f, ep] of Array.from(state.epThumbs.entries())) {
+                if (!ep || ep.source !== "upload") state.epThumbs.delete(f);
+            }
+        }
+        state.epThumbsLoaded = false;
+        invalidatePreviewPrefetch();
+    }
+
     function getMappedEpisodeEntries() {
-        const isManual = state.selectedShow?.provider === "manual", showTitle = sanitizeTitlePart(normStr(nfoEditor.getValues().title) || state.selectedShow?.name || ""), out = [];
+        const isManual = state.selectedShow?.provider === "manual";
+        const showTitle = sanitizeTitlePart(normStr($("mw-sw-nas-folder")?.value) || state.nasFolderDetected || normStr(nfoEditor.getValues().title) || state.selectedShow?.name || "");
+        const out = [];
         for (const r of state.rowStates.values()) {
             if (r.skipped) continue;
             let s = state.season || 1, e = 1, title = "";
@@ -508,7 +608,10 @@ export function createSeriesWizard(initOptions = {}) {
 
     async function loadEpisodeThumbsForMapped() {
         if (!fetchImpl || !state.selectedShow) return;
-        const pending = getMappedEpisodeEntries().filter((e) => { const ex = state.epThumbs.get(e.file); return !ex || ex.season !== e.season || ex.episode !== e.episode || (ex.source === "none" && !ex.customized); });
+        const pending = getMappedEpisodeEntries().filter((e) => {
+            const ex = state.epThumbs.get(e.file);
+            return !ex || (ex.source !== "upload" && (ex.season !== e.season || ex.episode !== e.episode || ex.clean_title !== e.clean_title || (ex.source === "none" && !ex.customized)));
+        });
         if (!pending.length) { state.epThumbsLoaded = true; renderArtworkShell(); return; }
         await runEpThumbPool(pending, "epThumbsLoading", (e, signal) => fetchSingleEpThumb(e, { sceneOffset: 0, forceScene: false, signal }));
     }
@@ -625,6 +728,7 @@ export function createSeriesWizard(initOptions = {}) {
         if (clamped === 3 && state.selectedShow?.provider !== "manual" && state.episodes.length === 0) loadEpisodesAndMatch();
         if (clamped === 4) {
             if (!state.artLoaded && !state.artLoading) loadSeriesArtworkCandidates();
+            if (state.activeArtTab === "episodes" && !state.epThumbsLoading) loadEpisodeThumbsForMapped();
             prefetchPreview();
         }
         if (clamped === 5 && !skipPreviewLoad) loadPreview();
@@ -711,6 +815,7 @@ export function createSeriesWizard(initOptions = {}) {
             if (hit.plot && !row.overridePlot) row.overridePlot = String(hit.plot);
             row.mediathekStatus = `Übernommen: ${cleaned || hit.name}`;
             state.isDirty = true;
+            invalidateEpisodeThumb(row.file);
             renderEpisodeRows();
         } catch (err) {
             if (!isAbort(err)) { row.mediathekError = `Verbindungsfehler beim URL-Abruf: ${err.message || err}`; renderEpisodeRows(); }
@@ -743,6 +848,7 @@ export function createSeriesWizard(initOptions = {}) {
 
     async function loadEpisodesAndMatch({ autoMatch = true } = {}) {
         if (!state.selectedShow) return;
+        invalidateEpisodeThumb();
         if (state.selectedShow.provider === "manual") {
             state.episodes = [];
             if ($("mw-sw-ep-status")) $("mw-sw-ep-status").textContent = "Manuell-Modus: Staffel, Folge und Titel direkt eintragen.";
@@ -780,6 +886,7 @@ export function createSeriesWizard(initOptions = {}) {
             }
         } catch (err) { if (!isAbort(err)) console.error("Auto-match failed:", err); }
         if (seq !== state.sessionSeq) return;
+        invalidateEpisodeThumb();
         renderEpisodeRows();
         await Promise.all(Array.from(state.rowStates.values()).map((r) => checkDuplicateForRow(r)));
         if (seq === state.sessionSeq) renderEpisodeRows();
@@ -791,6 +898,7 @@ export function createSeriesWizard(initOptions = {}) {
         if ($("mw-sw-provider-badge")) $("mw-sw-provider-badge").textContent = formatProviderLabel(show.provider) + (paired ? ` + ${formatProviderLabel(paired.provider)}` : "");
         if (show.provider === "manual") {
             nfoEditor.clearProviderComparison();
+            resetCollectionsMatchContext();
             nfoEditor.setValues({ title: show.name || cleanSeriesName(state.groupName || state.projectName), year: "", plot: "", fsk: "", genres: [] }, true);
             updateExistingNfoNote();
             return;
@@ -810,11 +918,12 @@ export function createSeriesWizard(initOptions = {}) {
             if (res.data.providers && typeof res.data.providers === "object") {
                 nfoEditor.setProviderComparison(res.data);
                 applyEx();
-                const sug = (res.data.provider_order || Object.keys(res.data.providers)).flatMap((k) => (Array.isArray(res.data.providers[k]?.collection_suggestions) ? res.data.providers[k].collection_suggestions : []));
-                if (sug.length) collectionsPicker?.setSuggestions?.(sug);
-            } else if (!res.data.error && !preserveExistingNfo) {
-                nfoEditor.setValues({ title: res.data.title || show.name || "", year: res.data.year || "", plot: res.data.plot || "", fsk: res.data.fsk || "", genres: normGenres(res.data.genres) }, true);
-                if (Array.isArray(res.data.collection_suggestions)) collectionsPicker?.setSuggestions?.(res.data.collection_suggestions);
+                applyMatchMetadata(res.data);
+            } else if (!res.data.error) {
+                if (!preserveExistingNfo) {
+                    nfoEditor.setValues({ title: res.data.title || show.name || "", year: res.data.year || "", plot: res.data.plot || "", fsk: res.data.fsk || "", genres: normGenres(res.data.genres) }, true);
+                }
+                applyMatchMetadata(res.data);
             }
             updateExistingNfoNote();
         } catch (err) { if (!isAbort(err)) console.error("Series metadata fetch failed:", err); }
@@ -969,7 +1078,13 @@ export function createSeriesWizard(initOptions = {}) {
         if (collectionsPicker?.getSelected) {
             const curCols = normalizeCollectionsSelection(collectionsPicker.getSelected());
             if (curCols.length || (state.originalCollections.length && !collectionsListsEqual(curCols, state.originalCollections))) {
-                showOvr.collections = curCols.map((c) => (typeof c === "string" ? c : c.name)).filter(Boolean);
+                showOvr.collections = curCols
+                    .map((c) => (
+                        c && typeof c === "object" && c.tmdb_collection_id
+                            ? { name: c.name, tmdb_collection_id: c.tmdb_collection_id }
+                            : (typeof c === "string" ? c : c.name)
+                    ))
+                    .filter((c) => Boolean(typeof c === "string" ? c : c?.name));
                 showOvr.collections_explicit = true;
             }
         }
@@ -1129,6 +1244,11 @@ export function createSeriesWizard(initOptions = {}) {
         applyInitialOptions(openOptions);
         resetArtworkState();
         initRowStates();
+        resetCollectionsMatchContext();
+        if (openOptions.detectedCollectionPrefix) {
+            state.showcasePrefix = normalizeShowcasePrefix(openOptions.detectedCollectionPrefix);
+            if (state.showcasePrefix) syncCollectionsMatchContext();
+        }
         collectionsPicker?.setSelected([]);
         nfoEditor.clearProviderComparison();
         nfoEditor.setValues({ title: "", year: "", plot: "", fsk: "", genres: [] }, true);
@@ -1142,7 +1262,17 @@ export function createSeriesWizard(initOptions = {}) {
 
     function setProjectContext(ctx = {}) {
         if (!state.isOpen || state.groupFiles || (ctx.projectName && state.projectName && ctx.projectName !== state.projectName)) return;
-        if (Array.isArray(ctx.files) && ctx.files.length && !state.files.length) { state.files = [...ctx.files]; initRowStates(); if (state.step === 3) renderEpisodeRows(); }
+        if (Array.isArray(ctx.files) && ctx.files.length) {
+            const curRows = getEffectiveRowFiles(state.files), nextRows = getEffectiveRowFiles(ctx.files);
+            const differs = curRows.length !== nextRows.length || curRows.some((f, i) => f !== nextRows[i]);
+            if (!state.files.length || (!state.isDirty && differs)) {
+                state.files = [...ctx.files];
+                initRowStates();
+                invalidateEpisodeThumb();
+                if (state.episodes.length > 0 && state.selectedShow?.provider !== "manual") runAutoMatch();
+                else if (state.step === 3) renderEpisodeRows();
+            }
+        }
         if (ctx.codecChecked === true && typeof ctx.hasInefficientVideo === "boolean") {
             state.codecChecked = true; state.hasInefficientCodec = ctx.hasInefficientVideo;
             if (!state.userTouchedConvert && $("mw-sw-option-convert")) { $("mw-sw-option-convert").checked = Boolean(state.smartConversionDefault && ctx.hasInefficientVideo); updateOptionSubcontainers(); }
@@ -1192,7 +1322,7 @@ export function createSeriesWizard(initOptions = {}) {
     on("mw-sw-search-btn", "click", () => { if (searchTimer) clearTimeout(searchTimer); runSearch($("mw-sw-search-input")?.value); });
     on("mw-sw-manual-btn", "click", () => { state.fasttrackActive = false; selectShowHit({ id: "manual", name: normStr($("mw-sw-search-input")?.value) || cleanSeriesName(state.groupName || state.projectName) || "Unbenannte Serie", provider: "manual" }, { jumpToStep: 2, markDirty: true }); });
     on("mw-sw-search-results", "click", (e) => { const b = e.target?.closest?.(".mw-sw-select-hit-btn"); const it = b ? state.searchResults[Number(b.getAttribute("data-idx"))] : null; if (it) { state.fasttrackActive = false; selectShowHit(it, { jumpToStep: 2, markDirty: true }); } });
-    on("mw-sw-nas-folder", "input", () => { state.isDirty = true; });
+    on("mw-sw-nas-folder", "input", () => { state.isDirty = true; invalidateEpisodeThumb(); });
     on("mw-sw-fasttrack-change-btn", "click", () => goToStep(1));
     on("mw-sw-season-input", "change", () => { state.season = parseInt($("mw-sw-season-input").value, 10) || 1; state.isDirty = true; });
     on("mw-sw-all-seasons", "change", () => { state.allSeasons = Boolean($("mw-sw-all-seasons").checked); state.isDirty = true; loadEpisodesAndMatch({ autoMatch: true }); });
@@ -1200,17 +1330,26 @@ export function createSeriesWizard(initOptions = {}) {
     on("mw-sw-automatch-btn", "click", () => runAutoMatch());
     on("mw-sw-ep-filter", "input", () => renderEpisodeRows());
 
+    const ROW_THUMB_INVALIDATING = new Set(["mw-sw-manual-s", "mw-sw-manual-e", "mw-sw-manual-t", "mw-sw-ovr-title", "mw-sw-ovr-season", "mw-sw-ovr-episode"]);
     const ROW_FIELDS = [["mw-sw-manual-s", (r, v) => { r.manualSeason = parseInt(v, 10) || 1; }], ["mw-sw-manual-e", (r, v) => { r.manualEpisode = parseInt(v, 10) || 1; }], ["mw-sw-manual-t", (r, v) => { r.manualTitle = v; }], ["mw-sw-ovr-title", (r, v) => { r.overrideTitle = v; }], ["mw-sw-ovr-season", (r, v) => { r.overrideSeason = v; }], ["mw-sw-ovr-episode", (r, v) => { r.overrideEpisode = v; }], ["mw-sw-ovr-aired", (r, v) => { r.overrideAired = v; }], ["mw-sw-ovr-plot", (r, v) => { r.overridePlot = v; }], ["mw-sw-ovr-url", (r, v) => { r.mediathekUrl = v; }]];
     on("mw-sw-ep-tbody", "change", (e) => {
         const t = e.target, row = t ? getRow(t.getAttribute("data-idx")) : null;
         if (!row) return;
-        if (t.classList.contains("mw-sw-ep-select")) { row.selectedKey = t.value; row.skipped = t.value === "skip"; state.isDirty = true; checkDuplicateForRow(row).then(renderEpisodeRows); return; }
-        for (const [cls, set] of ROW_FIELDS) if (t.classList.contains(cls)) { set(row, t.value); if (cls !== "mw-sw-ovr-url") state.isDirty = true; return; }
+        if (t.classList.contains("mw-sw-ep-select")) { row.selectedKey = t.value; row.skipped = t.value === "skip"; state.isDirty = true; invalidateEpisodeThumb(row.file); checkDuplicateForRow(row).then(renderEpisodeRows); return; }
+        for (const [cls, set] of ROW_FIELDS) if (t.classList.contains(cls)) {
+            set(row, t.value);
+            if (cls !== "mw-sw-ovr-url") {
+                state.isDirty = true;
+                if (ROW_THUMB_INVALIDATING.has(cls)) invalidateEpisodeThumb(row.file);
+                else invalidatePreviewPrefetch();
+            }
+            return;
+        }
     });
     on("mw-sw-ep-tbody", "input", (e) => { if (e.target?.classList.contains("mw-sw-ovr-url")) { const r = getRow(e.target.getAttribute("data-idx")); if (r) r.mediathekUrl = e.target.value; } });
     on("mw-sw-ep-tbody", "click", (e) => {
         const skip = e.target?.closest?.(".mw-sw-skip-btn");
-        if (skip) { const r = getRow(skip.getAttribute("data-idx")); if (r) { r.skipped = !r.skipped; if (!r.skipped && r.selectedKey === "skip") r.selectedKey = ""; state.isDirty = true; renderEpisodeRows(); } return; }
+        if (skip) { const r = getRow(skip.getAttribute("data-idx")); if (r) { r.skipped = !r.skipped; if (!r.skipped && r.selectedKey === "skip") r.selectedKey = ""; state.isDirty = true; invalidateEpisodeThumb(r.file); renderEpisodeRows(); } return; }
         const uBtn = e.target?.closest?.(".mw-sw-ovr-url-btn");
         if (uBtn) { resolveEpisodeMediathekUrl(uBtn.getAttribute("data-idx")); return; }
         const dup = e.target?.closest?.(".mw-sw-chip-warn.duplicate-badge");

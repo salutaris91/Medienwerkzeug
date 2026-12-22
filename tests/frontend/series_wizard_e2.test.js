@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import { createSeriesWizard, computeSeriesDirtyFields, guessSeasonFromFilesAndProject } from '../../gui/static/js/series_wizard.js';
 import * as nfoUiMod from '../../gui/static/js/nfo_ui.js';
-import { formatProviderLabel } from '../../gui/static/js/nfo_editor.js';
+import * as nfoEditorMod from '../../gui/static/js/nfo_editor.js';
+const { formatProviderLabel } = nfoEditorMod;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -297,5 +299,138 @@ test('E2-AK4: Step 5 Behalten vs. Aktualisiert, mismatch 1-click, cold-start del
     assert.strictEqual(calls.some((c) => c.url === '/api/profile'), false);
     assert.strictEqual(calls.some((c) => c.url === '/api/process'), true);
     delete globalThis.localStorage;
+    wiz.destroy();
+});
+
+test('R1-F1 & R1-F2 (app.js): scanProject skips series auto-click/selectShow with wizard (keeps legacy path) & openSeriesWizardForContext uses video_relpaths / single-file [project]', async () => {
+    const appSrc = readRepo('gui/static/app.js').replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '');
+    const runAppHarness = (withWizard) => {
+        const { doc } = createMockDom();
+        doc.querySelectorAll = () => [];
+        doc.querySelector = () => null;
+        doc.documentElement = { scrollTop: 0 };
+        doc.body = { scrollTop: 0 };
+        const ensured = new Map();
+        const origGet = doc.getElementById.bind(doc);
+        doc.getElementById = (id) => {
+            if (!withWizard && id === 'modal-series-wizard') return null;
+            const hit = origGet(id);
+            if (hit) return hit;
+            if (!ensured.has(id)) { const el = doc.createElement(id.includes('tbody') ? 'tbody' : 'div'); el.id = id; ensured.set(id, el); }
+            return ensured.get(id);
+        };
+        const modeClicks = [], wizOpens = [], selectShowCalls = [];
+        doc.getElementById('mode-series').addEventListener('click', () => modeClicks.push('series'));
+        const timers = [];
+        const stubs = `const applyTheme=()=>{},cleanSeriesName=n=>String(n||''),formatBytes=b=>b+' B',guessSeasonAndEpisode=()=>null,guessEpisodeNumber=()=>1,cleanFilenameForManualTitle=f=>f,osBasename=p=>String(p||''),formatFskLabel=f=>f,fetchStats=()=>Promise.resolve(),fetchSmartInboxSuggestions=()=>Promise.resolve([]),loadConversionRecommendations=()=>{},triggerQualityHintUpdates=()=>{},updateMwDataPanel=()=>{},prepareSeriesPayload=(s,p)=>({...p}),setupMaskedInput=()=>{},setMaskedInputValue=()=>{},validateAllMaskedFields=()=>true,renderNfoEditor=()=>({}),buildMovieNfoOverrides=()=>({}),buildWizardMovieOverrides=()=>({}),normalizeFsk=v=>v,parseGenres=v=>v,buildFskLookupUrl=()=>'',syncFskLookupAnchor=()=>'',renderPreviewData=()=>{},collectPreviewSelection=()=>({explicit_renames:[],explicit_subs:[],explicit_junk:[]}),initFilmWizard=()=>null,openFilmWizard=()=>null,renderCollectionsPicker=()=>null,normalizeCollectionsSelection=x=>x||[],collectionsListsEqual=()=>true,ensureCollectionsLoaded=()=>Promise.resolve([]),openCollectionsNewDialog=()=>{},openCollectionsManageDialog=()=>{},openCollectionsKeywordsDialog=()=>{},getCachedCollections=()=>[];${withWizard ? 'const initSeriesWizard=()=>null,openSeriesWizard=(o)=>{globalThis.__wizOpens.push(o);return o;};' : ''}`;
+        const tail = `selectShow=(...a)=>{globalThis.__selectShowCalls.push(a);};globalThis.__scan=async p=>{currentProject=p;return scanProject(p);};globalThis.__setSug=s=>{currentSmartInboxRawSuggestions=s;};globalThis.__openSW=openSeriesWizardForContext;globalThis.__resolveCtx=resolveWizardProjectContext;`;
+        const sb = {
+            document: doc, window: { addEventListener: () => {}, scrollTo: () => {}, goHome: () => {} },
+            console, URLSearchParams, Event: class { constructor(t) { this.type = t; } },
+            localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+            setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
+            fetch: async (u) => String(u).startsWith('/api/scan-project')
+                ? { ok: true, status: 200, json: async () => ({ current_dir: '/in/Dark', files: ['Staffel 1/S01E01.mkv'], metadata_provider: 'tvdb', metadata_id: '81189', metadata_name: 'Dark' }) }
+                : { ok: true, status: 200, json: async () => ({}) },
+            __wizOpens: wizOpens, __selectShowCalls: selectShowCalls,
+        };
+        sb.globalThis = sb;
+        vm.runInNewContext(`${stubs}\n${appSrc}\n${tail}`, sb);
+        return { sb, timers, modeClicks, wizOpens, selectShowCalls };
+    };
+
+    const hWiz = runAppHarness(true);
+    await hWiz.sb.__scan('Dark');
+    while (hWiz.timers.length) hWiz.timers.shift()();
+    assert.deepStrictEqual([hWiz.modeClicks.length, hWiz.selectShowCalls.length], [0, 0]);
+
+    hWiz.sb.__setSug([
+        { project: 'SubShow', is_dir: true, video_filenames: ['S01E01.mkv'], video_relpaths: ['Staffel 1/S01E01.mkv'], detected_collection_prefix: 'ARD' },
+        { project: 'Dark.S01E01.mkv', is_dir: false, video_filenames: [] },
+    ]);
+    hWiz.sb.__openSW({ projectName: 'SubShow' });
+    hWiz.sb.__openSW({ projectName: 'Dark.S01E01.mkv' });
+    hWiz.sb.__openSW({ projectName: 'Unlisted.S01E02.mkv' });
+    assert.deepStrictEqual(Array.from(hWiz.wizOpens[0].files), ['Staffel 1/S01E01.mkv']);
+    assert.strictEqual(hWiz.wizOpens[0].detectedCollectionPrefix, 'ARD');
+    assert.deepStrictEqual(Array.from(hWiz.wizOpens[1].files), ['Dark.S01E01.mkv']);
+    assert.deepStrictEqual(Array.from(hWiz.wizOpens[2].files), ['Unlisted.S01E02.mkv']);
+
+    const hLeg = runAppHarness(false);
+    await hLeg.sb.__scan('Dark');
+    while (hLeg.timers.length) hLeg.timers.shift()();
+    assert.deepStrictEqual([hLeg.modeClicks, hLeg.selectShowCalls.length], [['series'], 1]);
+});
+
+test('R1-F2 & R1-F3 (series_wizard.js): setProjectContext updates relpaths/single-file + runs autoMatch (respects isDirty), collections setMatchContext + tmdb_collection_id', async () => {
+    const { doc } = createMockDom();
+    const matchCalls = [];
+    const wiz = createSeriesWizard({
+        document: doc,
+        fetch: (url, opts) => {
+            const u = String(url), b = opts?.body ? JSON.parse(opts.body) : null;
+            if (u.includes('/api/series/detect')) return jsonRes({ found: true, provider: 'tvdb', show_id: '77', show_name: 'Dark', folder_found: true });
+            if (u.includes('/api/profiles')) return jsonRes({ profiles: [] });
+            if (u.includes('/api/metadata/fetch')) return jsonRes({
+                provider_order: ['tvdb'],
+                providers: {
+                    tvdb: {
+                        provider: 'tvdb', show_id: '77', status: 'ok',
+                        fields: { title: 'Dark', year: '2017', plot: 'Zeitreise', fsk: '16', genres: ['Sci-Fi'] },
+                        keywords: ['time travel'], title_en: 'Dark', plot_en: 'Time travel', showcase_prefix: 'Netflix',
+                        collection_suggestions: {
+                            tier1_tag_matches: [{ collection_id: 'c1', name: 'Zeitreise-Serien', score: 0.9, matched_tags: ['time travel'] }],
+                            tier2_text_matches: [], tier3_core_tags: [{ tag: 'time travel', de_hint: 'Zeitreise' }], tier4_other_tags: [], total_keywords: 1,
+                        },
+                    },
+                },
+            });
+            if (u.includes('/api/fetch-episodes')) return jsonRes({ '1': { title: 'Geheimnisse', season: 1, episode: 1 } });
+            if (u.includes('/api/match-episodes')) { matchCalls.push(b.filenames); return jsonRes({ matches: Object.fromEntries(b.filenames.map((f) => [f, '1'])) }); }
+            if (u.includes('/api/check-nas-duplicate')) return jsonRes({ duplicate: null });
+            return jsonRes({});
+        },
+    });
+
+    // 1) Loose single-file starts with files: [] during fast-track; late setProjectContext triggers runAutoMatch
+    await wiz.open({ projectName: 'Dark.S01E01.mkv', files: [] });
+    assert.deepStrictEqual(Object.keys(wiz.buildSeriesPayload().mappings), []);
+    wiz.setProjectContext({ projectName: 'Dark.S01E01.mkv', files: ['Dark.S01E01.mkv'] });
+    await tick(25);
+    assert.deepStrictEqual(Object.keys(wiz.buildSeriesPayload().mappings), ['Dark.S01E01.mkv']);
+
+    // 2) Folder project starts with preliminary basename; late scan supplies subfolder relpath -> replaced & re-matched while !isDirty
+    matchCalls.length = 0;
+    await wiz.open({ projectName: 'Dark', files: ['S01E01.mkv'] });
+    wiz.setProjectContext({ projectName: 'Dark', files: ['Staffel 1/S01E01.mkv', 'tvshow.nfo'] });
+    await tick(25);
+    assert.deepStrictEqual(Object.keys(wiz.buildSeriesPayload().mappings), ['Staffel 1/S01E01.mkv']);
+    assert.ok(matchCalls.some((fs) => fs.includes('Staffel 1/S01E01.mkv')));
+
+    // 3) Collections matchContext bound (4-tier suggestions + keywords + preserveEpoch on edit + reset on manual) & tmdb_collection_id preserved
+    assert.strictEqual(nfoEditorMod.extractMatchContextFromMetadata, undefined, 'nfo_editor.js does not export extractMatchContextFromMetadata (locked to 26 baseline exports)');
+    assert.strictEqual(Object.keys(nfoEditorMod).filter((k) => k !== 'default').length, 26);
+    const picker = doc.getElementById('mw-sw-collections-container')._collectionsPicker;
+    const mc = picker.getMatchContext();
+    assert.ok(mc && mc.media_type === 'tvshow');
+    assert.deepStrictEqual(mc.suggestions.tier1_tag_matches.map((m) => m.name), ['Netflix', 'Zeitreise-Serien']);
+    assert.deepStrictEqual(mc.keywords, ['time travel']);
+    assert.strictEqual(mc.showcase_prefix, 'Netflix');
+    const epBefore = picker.getContextEpoch();
+    const titleInp = doc.getElementById('mw-sw-nfo-title');
+    titleInp.value = 'Dark (Edited)'; titleInp.dispatchEvent({ type: 'input', target: titleInp });
+    assert.strictEqual(picker.getContextEpoch(), epBefore);
+    assert.strictEqual(picker.getMatchContext().title, 'Dark (Edited)');
+
+    // Dirty wizard must not overwrite files on subsequent setProjectContext
+    wiz.setProjectContext({ projectName: 'Dark', files: ['Staffel 1/Other.mkv'] });
+    assert.deepStrictEqual(Object.keys(wiz.buildSeriesPayload().mappings), ['Staffel 1/S01E01.mkv']);
+
+    picker.setSelected([{ name: 'Zeitreise-Reihe', tmdb_collection_id: '9988' }, { name: 'Eigene Sammlung' }]);
+    assert.deepStrictEqual(wiz.buildSeriesPayload().nfo_overrides.show.collections, [{ name: 'Zeitreise-Reihe', tmdb_collection_id: '9988' }, 'Eigene Sammlung']);
+
+    // Manual mode resets matchContext to null
+    doc.getElementById('mw-sw-manual-btn').click(); await tick(15);
+    assert.strictEqual(picker.getMatchContext(), null);
     wiz.destroy();
 });

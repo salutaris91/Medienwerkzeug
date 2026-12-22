@@ -2787,30 +2787,49 @@ def _process_worker_body(params):
                     from gui.core.artwork_validators import get_validator as _get_outbox_validator
                     outbox_val = _get_outbox_validator(settings.get("media_server", "emby") or "emby")
                     outbox_role_modes = mw_metadata._get_explicit_series_artwork_modes(artwork_overrides)
+                    outbox_tvshow_existed = os.path.isfile(os.path.join(dest_show_dir_outbox, "tvshow.nfo"))
                     col_fields_show_outbox = _extract_collections_patch_fields(show_overrides)
+                    dirty_patch_show_outbox = _extract_dirty_show_patch(show_overrides)
                     outbox_tvshow_patch_ok = True
                     outbox_tvshow_patched = False
+                    outbox_tvshow_dirty_patched = False
+                    transferred_outbox_files = set()
+                    transferred_outbox_roles = set()
                     for f in meta_files:
                         p_src = os.path.join(current_dir, f)
                         if os.path.exists(p_src):
                             p_dest = os.path.join(dest_show_dir_outbox, f)
                             f_role = _classify_series_meta_role(f, outbox_val)
+                            if f_role in ("poster", "backdrop", "logo") and outbox_role_modes.get(f_role) == "none":
+                                log_message(f"Serien-Artwork-Rolle '{f_role}' auf 'none' gesetzt — überspringe Transfer nach Output: {f}")
+                                continue
                             if os.path.exists(p_dest):
                                 if f_role in ("poster", "backdrop", "logo") and outbox_role_modes.get(f_role) in ("url", "upload", "staged", "multi"):
                                     _atomic_copy_file(p_src, p_dest)
+                                    transferred_outbox_files.add(f.lower())
+                                    transferred_outbox_roles.add(f_role)
                                     try: os.unlink(p_src)
                                     except OSError: pass
                                     continue
                                 log_message(f"Serien-Metadatei existiert bereits im Output-Ordner und wird nicht überschrieben: {f}")
-                                if f == "tvshow.nfo" and col_fields_show_outbox is not None:
-                                    from gui.core.nfo_mutation import patch_nfo_fields
-                                    patch_ok, patch_msg = patch_nfo_fields(p_dest, col_fields_show_outbox)
-                                    outbox_tvshow_patched = True
-                                    if not patch_ok:
-                                        outbox_tvshow_patch_ok = False
-                                        log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
-                                    else:
-                                        log_message(f"Output-tvshow.nfo Sammlungs-Patch: {patch_msg}")
+                                if f == "tvshow.nfo":
+                                    if dirty_patch_show_outbox:
+                                        from gui.core.nfo_mutation import patch_nfo_fields
+                                        d_ok, d_msg = patch_nfo_fields(p_dest, dirty_patch_show_outbox, allow_clear=True)
+                                        outbox_tvshow_dirty_patched = True
+                                        if not d_ok:
+                                            log_message(f"⚠️ Output-tvshow.nfo Feld-Patch fehlgeschlagen: {d_msg}")
+                                        else:
+                                            log_message(f"Output-tvshow.nfo Feld-Patch: {d_msg}")
+                                    if col_fields_show_outbox is not None:
+                                        from gui.core.nfo_mutation import patch_nfo_fields
+                                        patch_ok, patch_msg = patch_nfo_fields(p_dest, col_fields_show_outbox)
+                                        outbox_tvshow_patched = True
+                                        if not patch_ok:
+                                            outbox_tvshow_patch_ok = False
+                                            log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                                        else:
+                                            log_message(f"Output-tvshow.nfo Sammlungs-Patch: {patch_msg}")
                                     if os.path.realpath(p_src) != os.path.realpath(p_dest):
                                         try:
                                             os.unlink(p_src)
@@ -2818,9 +2837,35 @@ def _process_worker_body(params):
                                             pass
                             else:
                                 shutil.move(p_src, p_dest)
+                                transferred_outbox_files.add(f.lower())
+                                if f_role in ("poster", "backdrop", "logo"):
+                                    transferred_outbox_roles.add(f_role)
                                 log_message(f"Serien-Metadatei in Output-Ordner verschoben: {f}")
+                    for existing_f in _list_series_meta_files_in_dir(dest_show_dir_outbox, settings):
+                        ex_role = _classify_series_meta_role(existing_f, outbox_val)
+                        if ex_role not in ("poster", "backdrop", "logo"):
+                            continue
+                        role_mode = outbox_role_modes.get(ex_role)
+                        if role_mode not in ("url", "upload", "staged", "multi", "none"):
+                            continue
+                        if existing_f.lower() in transferred_outbox_files:
+                            continue
+                        if role_mode != "none" and ex_role not in transferred_outbox_roles:
+                            continue
+                        try:
+                            os.remove(os.path.join(dest_show_dir_outbox, existing_f))
+                            log_message(f"Veraltete Output-Artwork-Datei bereinigt ({ex_role}): {existing_f}")
+                        except OSError:
+                            pass
                     outbox_tvshow_nfo = os.path.join(dest_show_dir_outbox, "tvshow.nfo")
                     if os.path.isfile(outbox_tvshow_nfo):
+                        if outbox_tvshow_existed and dirty_patch_show_outbox and not outbox_tvshow_dirty_patched:
+                            from gui.core.nfo_mutation import patch_nfo_fields
+                            d_ok, d_msg = patch_nfo_fields(outbox_tvshow_nfo, dirty_patch_show_outbox, allow_clear=True)
+                            if not d_ok:
+                                log_message(f"⚠️ Output-tvshow.nfo Feld-Patch fehlgeschlagen: {d_msg}")
+                            else:
+                                log_message(f"Output-tvshow.nfo Feld-Patch: {d_msg}")
                         if col_fields_show_outbox is not None and not outbox_tvshow_patched:
                             from gui.core.nfo_mutation import patch_nfo_fields
                             patch_ok, patch_msg = patch_nfo_fields(outbox_tvshow_nfo, col_fields_show_outbox)

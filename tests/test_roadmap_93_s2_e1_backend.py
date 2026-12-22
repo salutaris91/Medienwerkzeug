@@ -212,6 +212,67 @@ class TestRoadmap93S2E1Backend(unittest.TestCase):
         processor._handle_transfer_task({"type": "show_metadata_nas_transfer", "dest_show_dir_outbox": ob, "dest_show_dir_nas": ns, "artwork_overrides": {"backdrop": "none"}, "show_name": "Terra X"}, None, {}, {}, lk, 1, lambda _m: None, lambda: None)
         ok(os.path.isfile(f"{ns}/fanart.jpg"))
 
+    def test_r1_f4_folder_project_cleans_stale_outbox_artwork_and_patches_outbox_nfo(self):
+        eq, ok, no = self.assertEqual, self.assertTrue, self.assertFalse
+        self._mk("ShowOrd/e1.mkv")
+        ob = f"{self.outbox}/Serien/ShowOrd"
+        ns = f"{self.nas}/Serien/ShowOrd"
+        os.makedirs(ob, exist_ok=True); os.makedirs(ns, exist_ok=True)
+        for fn, data in (("fanart.jpg", b"OLD_BD0"), ("fanart-1.jpg", b"OLD_BD1"), ("fanart-2.jpg", b"OLD_BD2"), ("poster.png", b"OLD_PNG"), ("logo.png", b"OLD_LOGO")):
+            self._mk(fn, data, ob)
+        ob_nfo = self._mk("tvshow.nfo", b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<tvshow><title>ShowOrd</title><plot>Alt Outbox</plot><actor><name>Alice</name></actor></tvshow>\n', ob)
+        for fn, data in (("fanart.jpg", b"NAS_BD0"), ("fanart-1.jpg", b"NAS_BD1"), ("poster.png", b"NAS_PNG"), ("logo.png", b"NAS_LOGO")):
+            self._mk(fn, data, ns)
+        new_bd = _JPG(1280, 720)
+        new_poster_du = f"data:image/jpeg;base64,{base64.b64encode(_JPG(600, 900)).decode('ascii')}"
+        art_ovr = {"backdrop": {"mode": "url", "url": f"{_T}/fresh_bd.jpg"}, "poster": {"mode": "upload", "data_url": new_poster_du}, "logo": {"mode": "none"}}
+        show_ovr = {"title": "ShowOrd", "plot": "Neu Outbox", "dirty_fields": ["plot"]}
+        with patch.object(mw_metadata, "_fetch_pinned_bytes", return_value=(new_bd, {"Content-Type": "image/jpeg"})), \
+             patch.object(processor, "ensure_nas_mounted", return_value=True), \
+             patch.object(processor, "run_rsync_with_progress", return_value=True), \
+             patch.object(media, "probe_video_streams_for_artwork", return_value={"video_stream_index": None}):
+            processor.process_worker(self._tv(
+                "ShowOrd", show_name="ShowOrd", provider="manual", show_id='{"title":"ShowOrd"}',
+                mappings={"e1.mkv": {"season": 1, "episode": 1, "title": "Start"}},
+                nfo_overrides={"show": show_ovr, "episodes": {}},
+                artwork_overrides=art_ovr,
+                copy_to_nas=False, copy_to_pcloud=False, convert=False,
+            ))
+        ok(os.path.isfile(f"{ob}/fanart.jpg")); eq(_rd(f"{ob}/fanart.jpg", True), new_bd)
+        no(os.path.exists(f"{ob}/fanart-1.jpg")); no(os.path.exists(f"{ob}/fanart-2.jpg"))
+        ok(os.path.isfile(f"{ob}/poster.jpg")); no(os.path.exists(f"{ob}/poster.png"))
+        no(os.path.exists(f"{ob}/logo.png"))
+        ob_xml = _rd(ob_nfo)
+        self.assertIn("<plot>Neu Outbox</plot>", ob_xml); self.assertIn("<name>Alice</name>", ob_xml)
+        no(os.path.exists(f"{self.inbox}/ShowOrd/tvshow.nfo"))
+
+        lk = threading.Lock()
+        processor._handle_transfer_task({"type": "show_metadata_nas_transfer", "dest_show_dir_outbox": ob, "dest_show_dir_nas": ns, "show_name": "ShowOrd", "artwork_overrides": art_ovr}, None, {}, {}, lk, 1, lambda _m: None, lambda: None)
+        ok(os.path.isfile(f"{ns}/fanart.jpg")); no(os.path.exists(f"{ns}/fanart-1.jpg"))
+        ok(os.path.isfile(f"{ns}/poster.jpg")); no(os.path.exists(f"{ns}/poster.png"))
+        ok(os.path.isfile(f"{ns}/logo.png")); eq(_rd(f"{ns}/logo.png", True), b"NAS_LOGO")
+
+    def test_r1_f5_episode_thumbs_nas_exists_with_year_suffix_folder(self):
+        eq = self.assertEqual
+        for fn in ("e1.mkv", "e2.mkv", "e3.mkv"):
+            self._mk(f"Dark/{fn}", b"v" * 2048)
+        self._mk("Serien/Dark (2017)/Staffel 1/Dark (2017) - S01E01 - Geheimnisse/Dark (2017) - S01E01 - Geheimnisse-thumb.jpg", _JPG(640, 360), self.nas)
+        self._mk("Serien/Dark (2017)/Staffel 1/Dark (2017) - S01E02 - Luegen/Dark (2017) - S01E02 - Luegen-thumb.webp", _JPG(640, 360), self.nas)
+        self._mk("Serien/Dark (2017)/Staffel 1/Dark (2017) - S01E10 - Alpha/Dark (2017) - S01E10 - Alpha-thumb.jpg", _JPG(640, 360), self.nas)
+        stills = {(1, 1): {"url": f"{_T}/s1.jpg", "thumb_url": f"{_T}/s1.jpg"}, (1, 2): {"url": f"{_T}/s2.jpg", "thumb_url": f"{_T}/s2.jpg"}, (1, 3): {"url": f"{_T}/s3.jpg", "thumb_url": f"{_T}/s3.jpg"}}
+        with patch.object(mw_metadata, "fetch_episode_online_stills", return_value=stills):
+            resp = self._p("/api/artwork/episode-thumbs", {
+                "project": "Dark", "provider": "tmdb_tv", "show_id": "70523",
+                "show_name": "Dark", "nas_show_folder": "Dark (2017)",
+                "items": [
+                    {"file": "e1.mkv", "season": 1, "episode": 1, "clean_title": "Dark - S01E01 - Geheimnisse"},
+                    {"file": "e2.mkv", "season": 1, "episode": 2, "clean_title": "Dark - S01E02 - Abweichender Titel"},
+                    {"file": "e3.mkv", "season": 1, "episode": 3, "clean_title": "Dark - S01E03 - Gestern"},
+                ],
+            })
+        its = resp.get_json()["items"]
+        eq((resp.status_code, [it["nas_exists"] for it in its]), (200, [True, True, False]))
+
 
 if __name__ == "__main__":
     unittest.main()

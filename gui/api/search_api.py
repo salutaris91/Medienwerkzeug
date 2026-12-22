@@ -1080,6 +1080,50 @@ def _confine_no_symlink(real_inbox, real_base, rel_path, require_video=True):
     return rp, st.st_size
 
 
+def _episode_thumb_exists_on_nas(nas_show_dir, season, episode, clean_title=""):
+    import re as _re
+    if not nas_show_dir or season is None:
+        return False
+    try:
+        season_num = int(season)
+        season_dir = os.path.join(nas_show_dir, f"Staffel {season_num}")
+        if not os.path.isdir(season_dir):
+            return False
+        exts = tuple(e.lower() for e in mw_metadata._IMG_EXTS)
+        def _is_thumb_name(name):
+            low = str(name or "").lower()
+            return any(low.endswith(f"-thumb{e}") for e in exts)
+        nas_folder = os.path.basename(os.path.normpath(nas_show_dir))
+        stems = []
+        ct = str(clean_title or "").strip()
+        if ct and "/" not in ct and "\\" not in ct and ct not in (".", ".."):
+            stems.append(ct)
+            m = _re.search(r"\s+-\s+(S\d+E\d+.*)$", ct, _re.IGNORECASE)
+            if m and nas_folder:
+                alt = f"{nas_folder} - {m.group(1)}"
+                if alt not in stems:
+                    stems.append(alt)
+        for stem in stems:
+            nd = os.path.join(season_dir, stem)
+            if os.path.isdir(nd) and any(os.path.isfile(os.path.join(nd, f"{stem}-thumb{e}")) for e in mw_metadata._IMG_EXTS):
+                return True
+        if episode is not None and str(episode).isdigit():
+            ep_num = int(episode)
+            ep_re = _re.compile(rf"(?:^|[^A-Za-z0-9])S0*{season_num}E0*{ep_num}(?:$|[^0-9])", _re.IGNORECASE)
+            for entry in os.listdir(season_dir):
+                if not ep_re.search(entry):
+                    continue
+                ep_path = os.path.join(season_dir, entry)
+                if os.path.isdir(ep_path):
+                    if any(_is_thumb_name(fn) and os.path.isfile(os.path.join(ep_path, fn)) for fn in os.listdir(ep_path)):
+                        return True
+                elif os.path.isfile(ep_path) and _is_thumb_name(entry):
+                    return True
+    except (ValueError, TypeError, OSError):
+        return False
+    return False
+
+
 @search_api.route('/artwork/episode-thumbs', methods=['POST'])
 def handle_api_artwork_episode_thumbs():
     import tempfile as _tempfile
@@ -1134,12 +1178,7 @@ def handle_api_artwork_episode_thumbs():
         out = []
         for ent, rp, _ in resolved:
             es, en, ct, off = ent.get("season"), ent.get("episode"), str(ent.get("clean_title") or "").strip(), _po(ent.get("scene_offset", def_off), def_off)
-            nex = False
-            if nas_show_dir and ct and es is not None:
-                try:
-                    nd = os.path.join(nas_show_dir, f"Staffel {int(es)}", ct)
-                    nex = os.path.isdir(nd) and any(os.path.isfile(os.path.join(nd, f"{ct}-thumb{e}")) for e in mw_metadata._IMG_EXTS)
-                except (ValueError, TypeError, OSError): pass
+            nex = _episode_thumb_exists_on_nas(nas_show_dir, es, en, ct) if (nas_show_dir and es is not None) else False
             st_i = stills.get((int(es), int(en))) if (str(es or "").isdigit() and str(en or "").isdigit()) else None
             ou = st_i["url"] if st_i else None
             ir = {"file": ent["file"], "season": es, "episode": en, "source": "none", "online_url": ou, "url": None, "thumb_url": None, "staged_id": None, "override": None, "timestamp_sec": None, "scene_offset": off, "width": 0, "height": 0, "nas_exists": nex}

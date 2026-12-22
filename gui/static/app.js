@@ -3562,6 +3562,10 @@ async function scanProject(project) {
                 currentProjectIsDoku = latest.effectiveIsDoku;
                 if ((inboxMediaTypeOverrideGen.get(project) || 0) !== startOverrideGen) return;
 
+                if (latest.effectiveMediaType === "series" && typeof openSeriesWizard === "function" && Boolean(document.getElementById("modal-series-wizard"))) {
+                    return;
+                }
+
                 const modeCard = document.getElementById(latest.effectiveMediaType === "series" ? "mode-series" : "mode-movie");
                 if (modeCard) {
                     modeCard.click();
@@ -12535,11 +12539,16 @@ function openSeriesWizardForContext(opts = {}) {
     }
     const targetProject = isGroup ? "" : String(opts.projectName ?? currentProject ?? "");
     const projCtx = !isGroup && targetProject ? resolveWizardProjectContext(targetProject) : {};
+    const fallbackFiles = (Array.isArray(projCtx.videoRelpaths) && projCtx.videoRelpaths.length > 0)
+        ? projCtx.videoRelpaths
+        : ((projCtx.isDir === false || (projCtx.isDir !== true && INBOX_VIDEO_EXT_RE.test(targetProject))) && targetProject
+            ? [targetProject]
+            : (projCtx.videoFilenames || []));
     const files = isGroup
         ? [...opts.groupFiles]
         : (Array.isArray(opts.files) && opts.files.length > 0
             ? [...opts.files]
-            : (Array.isArray(projectFiles) && projectFiles.length > 0 ? [...projectFiles] : (projCtx.videoFilenames || [])));
+            : (Array.isArray(projectFiles) && projectFiles.length > 0 && currentProject === targetProject ? [...projectFiles] : fallbackFiles));
     const dokuSubId = getCatIdBySub("/Dokus/Doku-Serien", "4");
     const getDestOpts = () => {
         const sel = document.getElementById("series-nas-destination");
@@ -12567,6 +12576,7 @@ function openSeriesWizardForContext(opts = {}) {
         hasInefficientCodec: opts.hasInefficientCodec !== undefined ? opts.hasInefficientCodec : projCtx.hasInefficientCodec,
         codecChecked: opts.codecChecked !== undefined ? opts.codecChecked : Boolean(projCtx.codecChecked),
         smartConversionDefault: isSmartConversionEnabled(),
+        detectedCollectionPrefix: opts.detectedCollectionPrefix ?? projCtx.detectedCollectionPrefix ?? "",
         getDestinationOptions: getDestOpts,
         resolveDefaultDestinationId: (sub) => (sub === "doku_series" ? dokuSubId : getCatIdBySub("/Serien", "2")),
         isDokuSeriesDestination: isDokuDest,
@@ -12858,9 +12868,14 @@ function resolveWizardProjectContext(projectName) {
         const matchPrefix = (typeof match.detected_collection_prefix === "string" && match.detected_collection_prefix.trim())
             ? match.detected_collection_prefix.trim()
             : ((projectName && currentScannedProject === projectName) ? currentScannedDetectedCollectionPrefix : null);
+        const dirRelpaths = match.is_dir ? getInboxItemVideoRelpaths(match) : [];
+        const videoRelpaths = match.is_dir
+            ? (dirRelpaths.length > 0 ? dirRelpaths : (match.single_video_relpath ? [String(match.single_video_relpath).replace(/\\/g, "/").trim()].filter(Boolean) : []))
+            : (match.project ? [String(match.project)] : []);
         return {
             isDir: Boolean(match.is_dir),
             videoFilenames: getInboxItemVideoFilenames(match),
+            videoRelpaths,
             hasInefficientCodec,
             codecChecked,
             localMetadata: (projectName && currentScannedProject === projectName) ? currentScannedLocalMetadata : undefined,
@@ -12872,6 +12887,9 @@ function resolveWizardProjectContext(projectName) {
         return {
             isDir: !currentScannedIsSingleFile,
             videoFilenames: currentScannedVideoFilenames.slice(),
+            videoRelpaths: (Array.isArray(projectFiles) && projectFiles.length > 0 && currentProject === projectName)
+                ? projectFiles.slice()
+                : (currentScannedIsSingleFile ? [projectName] : currentScannedVideoFilenames.slice()),
             hasInefficientCodec: currentScannedCodecKnown ? currentScannedHasInefficientVideo : undefined,
             codecChecked: Boolean(currentScannedCodecKnown),
             localMetadata: currentScannedLocalMetadata,
@@ -12882,6 +12900,7 @@ function resolveWizardProjectContext(projectName) {
     return {
         isDir: undefined,
         videoFilenames: [],
+        videoRelpaths: [],
         hasInefficientCodec: undefined,
         codecChecked: false,
         localMetadata: undefined,
