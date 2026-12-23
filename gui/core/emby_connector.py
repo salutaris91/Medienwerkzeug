@@ -927,8 +927,11 @@ class EmbyConnector:
                         )
 
                     resolved_ids = list(dict.fromkeys(resolved_map.values()))
-                    params = {"Name": profile["name"], **({"Ids": ",".join(resolved_ids)} if resolved_ids else {})}
-                    created = self.client.request_json("POST", "/emby/Collections", params=params) or {}
+                    if not resolved_ids:
+                        st, hint = ("pending", f"Wartet auf Emby-Bibliotheksscan ({len(unresolved_paths)} Titel offen)") if unresolved_paths else ("local", "Wartet auf NAS-Transfer für zugewiesene Titel." if profile.get("items") else "Wird in Emby angelegt, sobald der erste Titel zugewiesen ist.")
+                        update_collection_sync_metadata(profile_id, sync_state=st, connector_hint=self._safe(hint), pending_conflict=None)
+                        return {"ok": not unresolved_paths, "state": st, "deferred_empty": True, "reason": hint}
+                    created = self.client.request_json("POST", "/emby/Collections", params={"Name": profile["name"], "Ids": ",".join(resolved_ids)}) or {}
                     boxset_id = str(created.get("Id") or "").strip()
                     if not boxset_id:
                         raise EmbyConnectionError("Emby gab beim Anlegen der Sammlung keine ID zurück.")
