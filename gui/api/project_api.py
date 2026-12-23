@@ -2004,18 +2004,41 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
         profile = None
 
         # Determine media type via regex
-        tv_pattern = re.compile(r'(?i)(s\d{1,2}e\d{1,2}|season\s*\d+|staffel\s*\d+)')
+        tv_pattern = re.compile(r'(?i)(s\d{1,2}e\d{1,2}|\b\d{1,2}x\d{2}\b|season\s*\d+|staffel\s*\d+|\bfolge\s*\d+|\bepisode\s*\d+)')
         doku_pattern = re.compile(r'(?i)(doku|documentary|dokumentation)')
         year_pattern = re.compile(r'(19|20)\d{2}')
 
-        if tv_pattern.search(item):
+        item_matches_tv = bool(tv_pattern.search(item))
+        file_matches_tv = False
+        for vf in files_to_check:
+            rel_to_item = os.path.relpath(vf, full_path).replace('\\', '/') if is_dir else os.path.basename(vf)
+            if tv_pattern.search(rel_to_item) or tv_pattern.search(os.path.basename(vf)):
+                file_matches_tv = True
+                break
+        has_multi_videos = len(files_to_check) > 1
+
+        if item_matches_tv or file_matches_tv or has_multi_videos:
             media_type = "tv"
-            confidence = "medium"
-            match = tv_pattern.search(query_source_item)
-            if match:
-                sliced = query_source_item[:match.start()].strip(' ._-')
-                if sliced:
-                    suggested_query = sliced
+            confidence = "medium" if (item_matches_tv or file_matches_tv) else "low"
+            if item_matches_tv:
+                match = tv_pattern.search(query_source_item)
+                if match:
+                    sliced = query_source_item[:match.start()].strip(' ._-')
+                    if sliced:
+                        suggested_query = sliced
+            else:
+                base_q = folder_base if (is_dir and not is_obfuscated and folder_base) else suggested_query
+                match = tv_pattern.search(base_q)
+                if match:
+                    sliced = base_q[:match.start()].strip(' ._-')
+                    if sliced:
+                        base_q = sliced
+                if base_q:
+                    suggested_query = base_q
+            if is_doku or doku_pattern.search(item):
+                cleaned_doku = _clean_doku_suggested_query(suggested_query)
+                if cleaned_doku:
+                    suggested_query = cleaned_doku
         elif doku_pattern.search(item) or is_doku:
             media_type = "doku"
             confidence = "medium"
@@ -2030,9 +2053,6 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
                 sliced = query_source_item[:match.start()].strip(' ._-')
                 if sliced:
                     suggested_query = sliced
-        elif video_count > 1:
-            media_type = "tv"
-            confidence = "low"
             
         # Clean up query
         clean_query = clean_show_name(suggested_query)
@@ -2084,21 +2104,32 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
             profile_match = True
             confidence = "high"
             profile = prof
-            schema = str(prof.get("schema", "")).lower()
-            nas_dest = str(prof.get("nas_destination_id") or prof.get("destination_id") or "")
-            if "doku" in schema or nas_dest in ("3", "4"):
+            schema = str(prof.get("schema", "")).lower().strip()
+            nas_dest = str(prof.get("nas_destination_id") or prof.get("destination_id") or "").strip()
+            is_single_doku_schema = schema in ("doku", "doku-film", "doku_film", "einzeldoku")
+            if nas_dest == "4":
+                media_type = "tv"
+                is_doku = True
+            elif nas_dest == "3" or (is_single_doku_schema and nas_dest != "2"):
                 media_type = "doku"
+                is_doku = True
             elif schema == "anime":
                 media_type = "anime"
             else:
                 media_type = "tv"
-                
+
+        is_doku_flag = bool(
+            is_doku
+            or doku_pattern.search(item)
+            or (profile_match and str((profile or {}).get("nas_destination_id") or (profile or {}).get("destination_id") or "") == "4")
+        )
+
         # Build human-readable reasons for the suggestion (shown as badges in UI)
         reasons = []
         if profile_match:
             reasons.append("Profil gefunden")
         type_labels = {
-            "tv": "Serie erkannt",
+            "tv": "Doku-Serie erkannt" if is_doku_flag else "Serie erkannt",
             "movie": "Film erkannt",
             "doku": "Doku erkannt",
             "anime": "Anime erkannt",
@@ -2111,6 +2142,7 @@ def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
         suggestion_entry = {
             "project": item,
             "media_type": media_type,
+            "is_doku": is_doku_flag,
             "confidence": confidence,
             "profile_match": profile_match,
             "profile": profile,

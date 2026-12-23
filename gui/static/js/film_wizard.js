@@ -5,12 +5,12 @@ import {
     renderCollectionsPicker,
     normalizeCollectionsSelection,
     upsertCollectionInCache,
-} from './nfo_editor.js?v=156';
-import { formatBytes } from './format.js?v=156';
+} from './nfo_editor.js?v=159';
+import { formatBytes } from './format.js?v=159';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=156';
+} from './preview_render.js?v=159';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -637,6 +637,12 @@ function buildWizardDom(doc, modalOverlay) {
                         }),
                     ]
                 ),
+                mkEl(doc, "button", {
+                    id: "mw-wizard-header-switch-series-btn",
+                    cls: "btn btn-secondary btn-sm mw-sw-switch-btn",
+                    type: "button",
+                    text: "Als Serie fortfahren",
+                }),
                 mkEl(doc, "button", { id: "mw-wizard-close", cls: "close-modal mw-wizard-close-btn", type: "button", text: "×", attrs: { "aria-label": "Schließen" } }),
             ]),
         ]),
@@ -686,6 +692,7 @@ export function createFilmWizard(options = {}) {
     const wizardTitleEl = getEl("mw-wizard-title");
     const typeSwitchMovieBtn = getEl("mw-wizard-type-movie");
     const typeSwitchDokuBtn = getEl("mw-wizard-type-doku");
+    const headerSwitchSeriesBtn = getEl("mw-wizard-header-switch-series-btn");
     const switchSeriesBtn = getEl("mw-wizard-switch-series-btn");
     const searchResolveEl = getEl("mw-wizard-search-resolve");
     const durationCheckEl = getEl("mw-wizard-duration-check");
@@ -1366,6 +1373,20 @@ export function createFilmWizard(options = {}) {
         updateOptionsSummary();
     }
 
+    function updateSwitchSeriesButtons() {
+        const isDoku = currentMediaType === "doku";
+        const hideForMultiQueue = Boolean(queueActive && queueItems.length > 1);
+        if (headerSwitchSeriesBtn) {
+            headerSwitchSeriesBtn.textContent = isDoku ? "Als Doku-Serie fortfahren" : "Als Serie fortfahren";
+            if (headerSwitchSeriesBtn.classList) {
+                headerSwitchSeriesBtn.classList.toggle("hidden", hideForMultiQueue);
+            }
+        }
+        if (switchSeriesBtn && switchSeriesBtn.classList) {
+            switchSeriesBtn.classList.toggle("hidden", hideForMultiQueue);
+        }
+    }
+
     function applyMediaTypeUI() {
         const isDoku = currentMediaType === "doku";
         if (wizardTitleEl) {
@@ -1391,6 +1412,7 @@ export function createFilmWizard(options = {}) {
                 typeSwitchDokuBtn.setAttribute("aria-pressed", isDoku ? "true" : "false");
             }
         }
+        updateSwitchSeriesButtons();
         if (queueActive) {
             renderQueueHeader();
         }
@@ -1705,6 +1727,7 @@ export function createFilmWizard(options = {}) {
     }
 
     function renderQueueHeader() {
+        updateSwitchSeriesButtons();
         if (!queueActive || queueItems.length === 0) {
             if (seriesContextEl && seriesContextEl.classList) {
                 seriesContextEl.classList.add("hidden");
@@ -4782,15 +4805,18 @@ export function createFilmWizard(options = {}) {
     bindClick(closeBtn, () => close({ force: false }));
     bindClick(typeSwitchMovieBtn, () => setMediaType("movie", { fromUser: true }));
     bindClick(typeSwitchDokuBtn, () => setMediaType("doku", { fromUser: true }));
-    bindClick(switchSeriesBtn, () => {
+    const handleSwitchToSeriesClick = () => {
         if (isExecutingProcess) return;
         const proj = currentProjectName;
         const queryVal = searchInput ? String(searchInput.value || "").trim() : "";
+        const mediaTypeSnapshot = currentMediaType;
         if (!close({ force: false, skipOnClosed: true })) return;
         if (typeof onSwitchToSeriesCallback === "function") {
-            onSwitchToSeriesCallback(proj, queryVal);
+            onSwitchToSeriesCallback(proj, queryVal, mediaTypeSnapshot);
         }
-    });
+    };
+    bindClick(switchSeriesBtn, handleSwitchToSeriesClick);
+    bindClick(headerSwitchSeriesBtn, handleSwitchToSeriesClick);
     bindClick(queueSkipBtn, () => skipQueueMovie());
     bindClick(backBtn, () => prevStep());
     bindClick(skipBtn, () => skipCurrentStep());

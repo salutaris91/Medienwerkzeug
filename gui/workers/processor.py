@@ -27,6 +27,95 @@ def _get_series_meta_files(settings):
 
     return ["tvshow.nfo"] + unique_artworks
 
+
+def _list_series_meta_files_in_dir(directory, settings):
+    if not directory or not os.path.isdir(directory): return []
+    bl = {n.lower(): i for i, n in enumerate(_get_series_meta_files(settings))}
+    found, num = [], []
+    try: ents = sorted(os.listdir(directory))
+    except OSError: return []
+    for e in ents:
+        if not os.path.isfile(os.path.join(directory, e)): continue
+        if e.lower() in bl: found.append((bl[e.lower()], e))
+        elif mw_metadata._NUMBERED_BACKDROP_RE.match(e): num.append(e)
+    found.sort(key=lambda x: x[0])
+    return [n for _, n in found] + num
+
+
+def _classify_series_meta_role(filename, validator):
+    if str(filename or "").lower() == "tvshow.nfo": return "nfo"
+    if mw_metadata._NUMBERED_BACKDROP_RE.match(filename): return "backdrop"
+    for role, names in (("poster", validator.get_series_poster_names()), ("backdrop", validator.get_series_backdrop_names()), ("logo", validator.get_series_logo_names()), ("banner", validator.get_series_banner_names())):
+        if any(validator.matches_artwork_name(filename, exp) for exp in names): return role
+    return None
+
+
+def _atomic_copy_file(src_path, dst_path):
+    tmp = f"{dst_path}.part"
+    try: shutil.copy2(src_path, tmp); os.replace(tmp, dst_path)
+    except Exception:
+        if os.path.exists(tmp):
+            try: os.remove(tmp)
+            except OSError: pass
+        raise
+
+
+def _extract_dirty_show_patch(show_overrides):
+    if not isinstance(show_overrides, dict) or not isinstance(show_overrides.get("dirty_fields"), (list, tuple, set)): return {}
+    return {df: show_overrides[df] for df in show_overrides["dirty_fields"] if df in ("title", "year", "plot", "fsk", "genres") and df in show_overrides and show_overrides[df] is not None}
+
+
+def _apply_episode_thumb_or_fallback(filename, target_filename, target_filepath, current_dir, dest_dir_outbox, nas_serien, clean_show_name, ep_season, clean_title, ep_thumb_name, ep_thumb_path, episode_artwork_overrides, tv_origin_map, tv_renamed_map, tv_thumb_map, protected_episode_paths, task_id, log_fn):
+    spec = next((episode_artwork_overrides[lk] for lk in (filename, filename.replace("\\", "/"), tv_origin_map.get(filename), tv_origin_map.get(target_filename), tv_renamed_map.get(filename), target_filename, os.path.basename(filename)) if isinstance(episode_artwork_overrides, dict) and lk and lk in episode_artwork_overrides), None)
+    mode, payload = "auto", ""
+    if spec is not None:
+        try: mode, payload = mw_metadata._parse_series_artwork_override_spec(spec, role="thumb", _allow_multi=False)
+        except ValueError as err:
+            log_fn(f"⚠️ [Episoden-Bild] Ungültiger Override für {clean_title}: {err}")
+            return ep_thumb_name, ep_thumb_path, False, False
+    if mode in ("staged", "upload", "url"):
+        try:
+            saved = mw_metadata._save_series_artwork_item(mode, payload, current_dir, f"{clean_title}-thumb", role="thumb", label=clean_title)
+            bn = os.path.basename(saved)
+            protected_episode_paths.add(saved); tv_thumb_map[filename] = bn
+            if task_id: commit_job_retry_state(task_id, retry_state={"tv_thumb_generated": {filename: bn}})
+            log_fn(f"Episoden-Vorschaubild per Override gespeichert ({mode}): {bn}")
+            return bn, saved, True, True
+        except Exception as exc:
+            from gui.core.jobs import JobCancelledError
+            if isinstance(exc, JobCancelledError): raise
+            log_fn(f"⚠️ [Episoden-Bild] Override ({mode}) für {clean_title} fehlgeschlagen: {exc}")
+            return ep_thumb_name, ep_thumb_path, False, False
+    if mode != "auto" or tv_thumb_map.get(filename): return ep_thumb_name, ep_thumb_path, False, False
+    _has = lambda d: bool(d and os.path.isdir(d) and any(os.path.isfile(os.path.join(d, f"{clean_title}-thumb{e}")) for e in (".jpg", ".jpeg", ".png", ".webp")))
+    try: nas_ep_dir = os.path.join(nas_serien, clean_show_name, f"Staffel {int(ep_season)}", clean_title)
+    except (ValueError, TypeError): nas_ep_dir = None
+    if _has(current_dir) or _has(dest_dir_outbox) or _has(nas_ep_dir): return ep_thumb_name, ep_thumb_path, False, False
+    vsrc = next((p for p in (target_filepath, os.path.join(current_dir, tv_renamed_map.get(filename, "")) if tv_renamed_map.get(filename) else None, os.path.join(current_dir, filename)) if p and os.path.isfile(p) and not os.path.islink(p)), None)
+    if not vsrc: return ep_thumb_name, ep_thumb_path, False, False
+    tmp_p = f"{ep_thumb_path}.tmp"
+    try:
+        import tempfile as _tempfile
+        pr = media.probe_video_streams_for_artwork(vsrc)
+        if pr and pr.get("video_stream_index") is not None:
+            with _tempfile.TemporaryDirectory(prefix="mw_ep_thumb_") as td:
+                frs = media.extract_video_scene_frames(vsrc, pr["video_stream_index"], pr.get("duration"), td, scene_offset=0, is_bt2020=bool(pr.get("is_bt2020")), video_width=pr.get("width", 0), video_height=pr.get("height", 0))
+                if frs:
+                    shutil.copyfile(frs[0]["path"], tmp_p); os.replace(tmp_p, ep_thumb_path)
+                    protected_episode_paths.add(ep_thumb_path); tv_thumb_map[filename] = ep_thumb_name
+                    if task_id: commit_job_retry_state(task_id, retry_state={"tv_thumb_generated": {filename: ep_thumb_name}})
+                    log_fn(f"Episoden-Vorschaubild automatisch aus Video erzeugt: {ep_thumb_name}")
+                    return ep_thumb_name, ep_thumb_path, True, False
+    except Exception as exc:
+        from gui.core.jobs import JobCancelledError
+        if isinstance(exc, JobCancelledError): raise
+        log_fn(f"ℹ️ [Episoden-Bild] Automatischer Video-Fallback für {clean_title} übersprungen: {exc}")
+    finally:
+        if os.path.exists(tmp_p):
+            try: os.remove(tmp_p)
+            except OSError: pass
+    return ep_thumb_name, ep_thumb_path, False, False
+
 def _update_transfer_progress(target_id, file_idx, percent, msg, target_progresses, target_speeds, progress_lock, N, task_id, update_global_job_progress):
     import re
 
@@ -406,17 +495,34 @@ def _handle_transfer_task(
         show_overrides = task.get("show_overrides") if isinstance(task.get("show_overrides"), dict) else None
         show_name_task = task.get("show_name") or os.path.basename(os.path.normpath(dest_show_dir_nas))
         col_fields_show = _extract_collections_patch_fields(show_overrides)
+        dirty_patch_show = _extract_dirty_show_patch(show_overrides)
 
         log_message(f"[Transfer Thread]: Kopiere Serien-Metadaten auf {dest_show_dir_nas}...")
         os.makedirs(dest_show_dir_nas, exist_ok=True)
         settings = load_settings()
-        meta_files = _get_series_meta_files(settings)
+        val = artwork_validators.get_validator(settings.get("media_server", "emby") or "emby")
+        rmodes = mw_metadata._get_explicit_series_artwork_modes(task.get("artwork_overrides"))
+        meta_files = _list_series_meta_files_in_dir(dest_show_dir_outbox, settings)
+        ex_nas = {"poster": [], "backdrop": [], "logo": [], "banner": []}
+        try:
+            for ne in sorted(os.listdir(dest_show_dir_nas)):
+                nr = _classify_series_meta_role(ne, val) if os.path.isfile(os.path.join(dest_show_dir_nas, ne)) else None
+                if nr in ex_nas: ex_nas[nr].append(ne)
+        except OSError: pass
+        copied_r = {"poster": set(), "backdrop": set(), "logo": set(), "banner": set()}
+        nas_nfo_pre = os.path.isfile(os.path.join(dest_show_dir_nas, "tvshow.nfo"))
         tvshow_handled = False
         nas_patch_ok = True
         for f in meta_files:
             p_src = os.path.join(dest_show_dir_outbox, f)
             if os.path.exists(p_src):
                 p_dest = os.path.join(dest_show_dir_nas, f)
+                fr = _classify_series_meta_role(f, val)
+                if fr in copied_r:
+                    rm = rmodes.get(fr, "auto")
+                    if rm in ("keep", "none") or ((os.path.exists(p_dest) or ex_nas[fr]) and rm not in ("url", "upload", "staged", "multi")):
+                        log_message(f"[Transfer Thread]: {f} übersprungen ({rm})."); continue
+                    _atomic_copy_file(p_src, p_dest); copied_r[fr].add(f.lower()); continue
                 if os.path.exists(p_dest):
                     log_message(f"[Transfer Thread]: {f} existiert bereits. Wird nicht überschrieben.")
                     if f == "tvshow.nfo":
@@ -455,7 +561,7 @@ def _handle_transfer_task(
                                 nas_patch_ok = False
                                 log_message(f"⚠️ [Transfer Thread]: Fehler beim Sammlungs-Patch in tvshow.nfo auf NAS: {e}")
                 else:
-                    shutil.copy(p_src, p_dest)
+                    _atomic_copy_file(p_src, p_dest)
                     if f == "tvshow.nfo":
                         tvshow_handled = True
                         if col_fields_show is not None:
@@ -471,8 +577,67 @@ def _handle_transfer_task(
                                 nas_patch_ok = False
                                 log_message(f"⚠️ [Transfer Thread]: Fehler beim Sammlungs-Patch in tvshow.nfo auf NAS: {e}")
 
+        for role in ("poster", "backdrop", "logo"):
+            if rmodes.get(role) in ("url", "upload", "staged", "multi") and copied_r[role]:
+                for on in ex_nas[role]:
+                    if on.lower() not in copied_r[role]:
+                        try: os.remove(os.path.join(dest_show_dir_nas, on))
+                        except OSError: pass
+
+        if val.supports_season_posters:
+            sp_modes = mw_metadata._get_explicit_season_poster_modes(task.get("artwork_overrides"))
+            sp_seasons = set()
+            for ms in (task.get("mapped_seasons") or []):
+                if str(ms).strip().isdigit():
+                    sp_seasons.add(int(str(ms).strip()))
+            sp_seasons.update(sp_modes.keys())
+            try:
+                for entry in os.listdir(dest_show_dir_outbox):
+                    entry_path = os.path.join(dest_show_dir_outbox, entry)
+                    if os.path.islink(entry_path):
+                        continue
+                    entry_clean = entry.strip()
+                    if os.path.isdir(entry_path):
+                        m_dir = re.match(r"^(?:staffel|season)\s*(\d+)$", entry_clean, re.IGNORECASE)
+                        if m_dir:
+                            sp_seasons.add(int(m_dir.group(1)))
+                        elif entry_clean.lower() == "specials":
+                            sp_seasons.add(0)
+                    elif os.path.isfile(entry_path):
+                        m_file = re.match(r"^season(\d+)(?:-poster)?\.(?:jpg|jpeg|png|webp)$", entry_clean, re.IGNORECASE)
+                        if m_file:
+                            sp_seasons.add(int(m_file.group(1)))
+                        elif re.match(r"^season-specials(?:-poster)?\.(?:jpg|jpeg|png|webp)$", entry_clean, re.IGNORECASE):
+                            sp_seasons.add(0)
+            except OSError:
+                pass
+            for s_num in sorted(sp_seasons):
+                outbox_sp_rel = val.find_existing_artwork_relpath(dest_show_dir_outbox, val.get_season_poster_names(s_num))
+                if not outbox_sp_rel:
+                    continue
+                sm = sp_modes.get(s_num, "auto")
+                nas_sp_rel = val.find_existing_artwork_relpath(dest_show_dir_nas, val.get_season_poster_names(s_num))
+                if sm in ("keep", "none") or (nas_sp_rel and sm not in ("url", "upload", "staged")):
+                    log_message(f"[Transfer Thread]: Staffel-Poster S{s_num:02d} ({outbox_sp_rel}) übersprungen ({sm}).")
+                    continue
+                p_src_sp = os.path.join(dest_show_dir_outbox, outbox_sp_rel)
+                target_rel_base = val.resolve_season_poster_relpath(dest_show_dir_nas, s_num)
+                src_ext = os.path.splitext(outbox_sp_rel)[1].lower() or ".jpg"
+                target_rel = os.path.splitext(target_rel_base)[0] + src_ext
+                p_dest_sp = os.path.join(dest_show_dir_nas, target_rel)
+                os.makedirs(os.path.dirname(p_dest_sp), exist_ok=True)
+                _atomic_copy_file(p_src_sp, p_dest_sp)
+                if sm in ("url", "upload", "staged"):
+                    mw_metadata._cleanup_competing_season_posters(dest_show_dir_nas, s_num, p_dest_sp, val)
+
         outbox_tvshow_nfo = os.path.join(dest_show_dir_outbox, "tvshow.nfo")
         nas_tvshow_nfo = os.path.join(dest_show_dir_nas, "tvshow.nfo")
+        if nas_nfo_pre and dirty_patch_show and os.path.isfile(nas_tvshow_nfo):
+            try:
+                from gui.core.nfo_mutation import patch_nfo_fields
+                patch_nfo_fields(nas_tvshow_nfo, dirty_patch_show, allow_clear=True)
+            except JobCancelledError: raise
+            except Exception as e: log_message(f"⚠️ [Transfer Thread]: Feld-Patch NAS-tvshow.nfo: {e}")
         if not tvshow_handled and col_fields_show is not None and os.path.isfile(nas_tvshow_nfo):
             try:
                 from gui.core.nfo_mutation import patch_nfo_fields
@@ -1765,8 +1930,14 @@ def _process_worker_body(params):
         tv_renamed_map = dict(_step0_renamed)
         if isinstance(retry_state.get("tv_renamed"), dict):
             tv_renamed_map.update(retry_state["tv_renamed"])
+        tv_origin_map = {v: k for k, v in tv_renamed_map.items() if k != v}
+        for _er in (explicit_renames or []):
+            if isinstance(_er, dict) and _er.get("old") and _er.get("new"):
+                tv_origin_map.setdefault(_er["new"], _er["old"])
         tv_nfo_map = dict(retry_state.get("tv_nfo_generated", {})) if isinstance(retry_state.get("tv_nfo_generated"), dict) else {}
         tv_thumb_map = dict(retry_state.get("tv_thumb_generated", {})) if isinstance(retry_state.get("tv_thumb_generated"), dict) else {}
+        artwork_overrides = params.get("artwork_overrides") if isinstance(params.get("artwork_overrides"), dict) else None
+        episode_artwork_overrides = params.get("episode_artwork_overrides") if isinstance(params.get("episode_artwork_overrides"), dict) else None
 
         is_metadata_done = pipeline.get("metadata", {}).get("status") == "done"
         is_convert_done = pipeline.get("convert", {}).get("status") == "done"
@@ -1802,9 +1973,10 @@ def _process_worker_body(params):
 
         # 1. Generate tvshow.nfo and download show artwork (poster.jpg, fanart.jpg)
         dest_show_dir_outbox = os.path.join(outbox_serien, clean_show_name)
-        show_target_dir = dest_show_dir_outbox if files_param is not None else current_dir
+        use_outbox_for_show_meta = (files_param is not None) or is_inbox_root_dir
+        show_target_dir = dest_show_dir_outbox if use_outbox_for_show_meta else current_dir
         show_overrides = nfo_overrides.get("show") if isinstance(nfo_overrides, dict) else None
-        if files_param is not None:
+        if use_outbox_for_show_meta:
             os.makedirs(dest_show_dir_outbox, exist_ok=True)
 
         if not is_metadata_done:
@@ -1822,7 +1994,7 @@ def _process_worker_body(params):
                         "tvshow"
                     )
                                 
-                    res = mw_metadata.generate_tvshow_nfo(provider, show_id, show_target_dir, nfo_overrides=show_overrides, overwrite=should_overwrite_show)
+                    res = mw_metadata.generate_tvshow_nfo(provider, show_id, show_target_dir, nfo_overrides=show_overrides, overwrite=should_overwrite_show, artwork_overrides=artwork_overrides)
                     log_message(f"tvshow.nfo Status: {res}")
                     col_fields_show = _extract_collections_patch_fields(show_overrides)
                     if col_fields_show is not None and os.path.isfile(show_nfo_target_path):
@@ -1830,7 +2002,7 @@ def _process_worker_body(params):
                         patch_ok, patch_msg = patch_nfo_fields(
                             show_nfo_target_path,
                             col_fields_show,
-                            create_backup=(files_param is not None),
+                            create_backup=use_outbox_for_show_meta,
                         )
                         if not patch_ok:
                             log_message(f"⚠️ tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
@@ -2043,6 +2215,8 @@ def _process_worker_body(params):
 
         try:
             # 4. Process mappings sequentially
+            processed_seasons = set()
+            fallback_videos_by_season = {}
             for file_idx, (filename, ep_num_val) in enumerate(mapping_items):
                 wait_if_paused_or_cancelled(task_id)
                 protected_episode_paths = set()
@@ -2372,6 +2546,17 @@ def _process_worker_body(params):
                                         task_id,
                                         retry_state={"tv_thumb_generated": {filename: ep_thumb_name}},
                                     )
+                ep_thumb_override_applied = False
+                if not file_already_in_outbox:
+                    ep_thumb_name, ep_thumb_path, _ep_gen, ep_thumb_override_applied = _apply_episode_thumb_or_fallback(filename, target_filename, target_filepath, current_dir, dest_dir_outbox, nas_serien, clean_show_name, ep_season, clean_title, ep_thumb_name, ep_thumb_path, episode_artwork_overrides, tv_origin_map, tv_renamed_map, tv_thumb_map, protected_episode_paths, task_id, log_message)
+                    if _ep_gen: ep_thumb_generated_this_run = True
+                try:
+                    ep_season_int = int(ep_season)
+                    processed_seasons.add(ep_season_int)
+                    if os.path.isfile(target_filepath) and ep_season_int not in fallback_videos_by_season:
+                        fallback_videos_by_season[ep_season_int] = target_filepath
+                except (ValueError, TypeError):
+                    pass
                 current_prog = 50 + int(50 * (file_idx + 1) / N)
                 _update_pipeline_metadata_progress(task_id, current_prog)
 
@@ -2537,7 +2722,7 @@ def _process_worker_body(params):
 
                         if ep_thumb_generated_this_run and os.path.isfile(ep_thumb_path):
                             dst_thumb = os.path.join(dest_dir_outbox, ep_thumb_name)
-                            if os.path.exists(dst_thumb) and not overwrite_nfo:
+                            if os.path.exists(dst_thumb) and not overwrite_nfo and not ep_thumb_override_applied:
                                 try:
                                     os.remove(ep_thumb_path)
                                     log_message(
@@ -2548,6 +2733,12 @@ def _process_worker_body(params):
                                     log_message(
                                         f"⚠️ Frisch erzeugtes Episoden-Thumb-Duplikat konnte nicht entfernt werden ({ep_thumb_path}): {rm_err}"
                                     )
+                            elif ep_thumb_override_applied and os.path.exists(dst_thumb):
+                                _atomic_copy_file(ep_thumb_path, dst_thumb)
+                                try:
+                                    os.remove(ep_thumb_path)
+                                except OSError:
+                                    pass
                             else:
                                 move_with_fallback(ep_thumb_path, dest_dir_outbox, clean_title, whitelist=whitelist_tv)
 
@@ -2571,6 +2762,10 @@ def _process_worker_body(params):
                     finally:
                         if video_moved and os.path.isfile(outbox_tv_video_path):
                             manifest[filename] = dict(confirmed_tv_entry)
+                            try:
+                                fallback_videos_by_season[int(ep_season)] = outbox_tv_video_path
+                            except (ValueError, TypeError):
+                                pass
                         else:
                             manifest.pop(filename, None)
                         if task_id:
@@ -2640,32 +2835,60 @@ def _process_worker_body(params):
 
             # Move show-level files to local Output (only for non-files_param jobs, as files_param writes directly to dest_show_dir_outbox)
             wait_if_paused_or_cancelled(task_id)
-            if files_param is None:
+            if not use_outbox_for_show_meta:
                 nas_serien = destination if destination else f"{nas_root}/Serien"
                 rel_dest = os.path.relpath(nas_serien, nas_root)
                 outbox_serien = os.path.join(outbox_root, rel_dest)
                 dest_show_dir_outbox = os.path.join(outbox_serien, clean_show_name)
                 try:
                     os.makedirs(dest_show_dir_outbox, exist_ok=True)
-                    meta_files = _get_series_meta_files(settings)
+                    meta_files = _list_series_meta_files_in_dir(current_dir, settings)
+                    from gui.core.artwork_validators import get_validator as _get_outbox_validator
+                    outbox_val = _get_outbox_validator(settings.get("media_server", "emby") or "emby")
+                    outbox_role_modes = mw_metadata._get_explicit_series_artwork_modes(artwork_overrides)
+                    outbox_tvshow_existed = os.path.isfile(os.path.join(dest_show_dir_outbox, "tvshow.nfo"))
                     col_fields_show_outbox = _extract_collections_patch_fields(show_overrides)
+                    dirty_patch_show_outbox = _extract_dirty_show_patch(show_overrides)
                     outbox_tvshow_patch_ok = True
                     outbox_tvshow_patched = False
+                    outbox_tvshow_dirty_patched = False
+                    transferred_outbox_files = set()
+                    transferred_outbox_roles = set()
                     for f in meta_files:
                         p_src = os.path.join(current_dir, f)
                         if os.path.exists(p_src):
                             p_dest = os.path.join(dest_show_dir_outbox, f)
+                            f_role = _classify_series_meta_role(f, outbox_val)
+                            if f_role in ("poster", "backdrop", "logo") and outbox_role_modes.get(f_role) == "none":
+                                log_message(f"Serien-Artwork-Rolle '{f_role}' auf 'none' gesetzt — überspringe Transfer nach Output: {f}")
+                                continue
                             if os.path.exists(p_dest):
+                                if f_role in ("poster", "backdrop", "logo") and outbox_role_modes.get(f_role) in ("url", "upload", "staged", "multi"):
+                                    _atomic_copy_file(p_src, p_dest)
+                                    transferred_outbox_files.add(f.lower())
+                                    transferred_outbox_roles.add(f_role)
+                                    try: os.unlink(p_src)
+                                    except OSError: pass
+                                    continue
                                 log_message(f"Serien-Metadatei existiert bereits im Output-Ordner und wird nicht überschrieben: {f}")
-                                if f == "tvshow.nfo" and col_fields_show_outbox is not None:
-                                    from gui.core.nfo_mutation import patch_nfo_fields
-                                    patch_ok, patch_msg = patch_nfo_fields(p_dest, col_fields_show_outbox)
-                                    outbox_tvshow_patched = True
-                                    if not patch_ok:
-                                        outbox_tvshow_patch_ok = False
-                                        log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
-                                    else:
-                                        log_message(f"Output-tvshow.nfo Sammlungs-Patch: {patch_msg}")
+                                if f == "tvshow.nfo":
+                                    if dirty_patch_show_outbox:
+                                        from gui.core.nfo_mutation import patch_nfo_fields
+                                        d_ok, d_msg = patch_nfo_fields(p_dest, dirty_patch_show_outbox, allow_clear=True)
+                                        outbox_tvshow_dirty_patched = True
+                                        if not d_ok:
+                                            log_message(f"⚠️ Output-tvshow.nfo Feld-Patch fehlgeschlagen: {d_msg}")
+                                        else:
+                                            log_message(f"Output-tvshow.nfo Feld-Patch: {d_msg}")
+                                    if col_fields_show_outbox is not None:
+                                        from gui.core.nfo_mutation import patch_nfo_fields
+                                        patch_ok, patch_msg = patch_nfo_fields(p_dest, col_fields_show_outbox)
+                                        outbox_tvshow_patched = True
+                                        if not patch_ok:
+                                            outbox_tvshow_patch_ok = False
+                                            log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                                        else:
+                                            log_message(f"Output-tvshow.nfo Sammlungs-Patch: {patch_msg}")
                                     if os.path.realpath(p_src) != os.path.realpath(p_dest):
                                         try:
                                             os.unlink(p_src)
@@ -2673,9 +2896,35 @@ def _process_worker_body(params):
                                             pass
                             else:
                                 shutil.move(p_src, p_dest)
+                                transferred_outbox_files.add(f.lower())
+                                if f_role in ("poster", "backdrop", "logo"):
+                                    transferred_outbox_roles.add(f_role)
                                 log_message(f"Serien-Metadatei in Output-Ordner verschoben: {f}")
+                    for existing_f in _list_series_meta_files_in_dir(dest_show_dir_outbox, settings):
+                        ex_role = _classify_series_meta_role(existing_f, outbox_val)
+                        if ex_role not in ("poster", "backdrop", "logo"):
+                            continue
+                        role_mode = outbox_role_modes.get(ex_role)
+                        if role_mode not in ("url", "upload", "staged", "multi", "none"):
+                            continue
+                        if existing_f.lower() in transferred_outbox_files:
+                            continue
+                        if role_mode != "none" and ex_role not in transferred_outbox_roles:
+                            continue
+                        try:
+                            os.remove(os.path.join(dest_show_dir_outbox, existing_f))
+                            log_message(f"Veraltete Output-Artwork-Datei bereinigt ({ex_role}): {existing_f}")
+                        except OSError:
+                            pass
                     outbox_tvshow_nfo = os.path.join(dest_show_dir_outbox, "tvshow.nfo")
                     if os.path.isfile(outbox_tvshow_nfo):
+                        if outbox_tvshow_existed and dirty_patch_show_outbox and not outbox_tvshow_dirty_patched:
+                            from gui.core.nfo_mutation import patch_nfo_fields
+                            d_ok, d_msg = patch_nfo_fields(outbox_tvshow_nfo, dirty_patch_show_outbox, allow_clear=True)
+                            if not d_ok:
+                                log_message(f"⚠️ Output-tvshow.nfo Feld-Patch fehlgeschlagen: {d_msg}")
+                            else:
+                                log_message(f"Output-tvshow.nfo Feld-Patch: {d_msg}")
                         if col_fields_show_outbox is not None and not outbox_tvshow_patched:
                             from gui.core.nfo_mutation import patch_nfo_fields
                             patch_ok, patch_msg = patch_nfo_fields(outbox_tvshow_nfo, col_fields_show_outbox)
@@ -2748,6 +2997,29 @@ def _process_worker_body(params):
                 if settings.get("open_outbox_finder"):
                     open_folder_in_finder(dest_show_dir_outbox)
 
+            # Apply media-server-aware season posters in Outbox (before NAS transfer)
+            try:
+                sp_settings = load_settings()
+                nas_show_dir_check = os.path.join(nas_serien, clean_show_name)
+                if not os.path.isdir(nas_show_dir_check):
+                    nas_show_dir_check = None
+                sp_res = mw_metadata.apply_season_poster_overrides(
+                    dest_show_dir_outbox,
+                    artwork_overrides,
+                    mapped_seasons=processed_seasons,
+                    provider=provider,
+                    show_id=show_id,
+                    fallback_videos_by_season=fallback_videos_by_season,
+                    existing_check_dir=nas_show_dir_check,
+                    settings=sp_settings,
+                )
+                if sp_res:
+                    log_message(f"Staffel-Poster Status: {sp_res}")
+            except JobCancelledError:
+                raise
+            except Exception as e:
+                log_message(f"⚠️ Fehler bei Staffel-Postern: {e}")
+
             # Copy show-level files to NAS targets if requested
             for target in settings.get("storage_targets", []):
                 t_id = target.get("id")
@@ -2776,6 +3048,8 @@ def _process_worker_body(params):
                         "source_url": params.get("source_url"),
                         "resolved_topic": params.get("resolved_topic"),
                         "show_overrides": show_overrides,
+                        "artwork_overrides": artwork_overrides,
+                        "mapped_seasons": sorted(processed_seasons),
                         "show_name": show_name,
                     })
 

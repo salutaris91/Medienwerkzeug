@@ -420,6 +420,16 @@ Schätzt die Konvertierungs-Ersparnis (Payload: `filenames`, `quality`).
 ### `POST /api/toggle-visibility`
 Sichtbarkeits-Toggle für erlaubte Medienpfade.
 
+### Serien-Assistent Backend (`ROADMAP #93` E1 & E4)
+- `GET /api/search?type=tv`: Direkt-URLs (`fernsehserien.de/<slug>`, `themoviedb.org/tv/<id>`, `thetvdb.com/series/<slug-or-id>`) rein per `urllib.parse` (`0` DNS/HTTP); `fernsehserien.de`-Episoden HTTPS-/IP-gepinnt via `_fetch_pinned_bytes` (Verstoß → `400`).
+- `GET|POST /api/metadata/fetch` (`media_type="tv"`): alle 7 Serien-Provider (inkl. `tvmaze`/`fernsehserien` ohne TMDb-Fallthrough) + Multi-Provider-Vergleich (`providers`, inkl. `collection_suggestions`).
+- `GET|POST /api/artwork/candidates` (`media_type` in `tv|series|doku_series`, optional `season` ≥ 0): TMDb-TV (`/3/tv/{id}/images` & `/3/tv/{id}/season/{s}/images`), TVDB v4 (`artworks[]` Typ `2`/`3`/`23` + Typ `7` je Staffel, `deu`→neutral→`eng`, `/banners/...` normalisiert), `#108`-Staged-Fallback (inkl. confiniertem `files[]` → `400` bei Verstoß) sowie additiv `media_server`, `supports_season_posters` und `season_posters[]`.
+- `POST /api/artwork/episode-thumbs`: max. `30` unter `inbox_dir` confinierte Nicht-Symlink-/Nicht-Sample-Videos (`project`, `items[]`/`files[]`, `provider`, `show_id`, `scene_offset` `0..4`, `force_scene` → `400` bei Verstoß); liefert Online-Still oder gestagte `ffmpeg`-Szene + `nas_exists` + `nas_preview_url` (bei `nas_exists=true`).
+- `GET /api/series/detect`: additiv `media_server`, `supports_season_posters`, `matched_destination_id`, `existing_nfo` (`title`/`year`/`plot`/`fsk`/`genres`), `existing_artwork` (`poster`/`backdrop`/`backdrop_count`/`logo`/`season_posters`).
+- `GET /api/series/existing-artwork`: gehärteter Read-Only-Bildabruf für vorhandenen NAS-/Outbox-Bestand (`show_folder`, optional `nas_destination_id`, `role` in `poster|backdrop|logo|season_poster|episode_thumb`, optional `season`/`episode`/`clean_title`). Strikte Confinement-Prüfung per `realpath`/`commonpath`/`is_path_allowed`, segmentweise Symlink-Abwehr, `stat.S_ISREG`, ≤ 15 MiB, echte JPEG-/PNG-/WebP-Magic-Bytes (Verstöße → HTTP `400`/`404`) sowie `Content-Security-Policy: default-src 'none'` und `X-Content-Type-Options: nosniff`.
+- `POST /api/preview-process` & `/api/process` (`media_type="tv"`): `nas_show_folder`-Confinement (`400` bei Traversal/Steuerzeichen), `series_existing_status` (`keep|update|create`, inkl. `artwork.season_posters` bei `supports_season_posters=true`), gepinnte `artwork_overrides` (`.webp`, Multi-Backdrop, medienservergerechte `season_posters` für Emby/Jellyfin/Plex, Uploads ≤ 15 MiB), selektives `dirty_fields`-Patching ohne Überschreiben bei Default/`keep`/`none` sowie `episode_artwork_overrides` + `#108`-Thumb-Fallback vor Konvertierung.
+- `GET /api/inbox/suggestions`: erkennt Serien-Muster (`SxxExx`, `1x01`, `Staffel/Season/Folge/Episode`) auch an enthaltenen Nicht-Sample-Videodateien, liefert additiv `is_doku` (inkl. `"Doku-Serie erkannt"` bei Doku-Serien-Ordnern und Profilen mit `nas_destination_id == "4"`).
+
 ---
 
 ## queue_api — Verarbeitung

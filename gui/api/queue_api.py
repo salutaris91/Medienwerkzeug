@@ -472,15 +472,10 @@ def handle_api_preview_process():
         outbox_serien = os.path.join(outbox_root, rel_dest)
 
         from gui.core.series_helper import resolve_series_folder_name
-        clean_show_name = resolve_series_folder_name(
-            destination=nas_serien,
-            outbox_root=outbox_serien,
-            provider=provider,
-            show_id=show_id,
-            show_name=show_name,
-            nas_show_folder=nas_show_folder,
-            log_reason=False
-        )
+        try:
+            clean_show_name = resolve_series_folder_name(nas_serien, outbox_serien, provider, show_id, show_name, nas_show_folder=nas_show_folder, log_reason=False)
+        except ValueError as ve:
+            return jsonify({"status": "error", "error": str(ve), "message": str(ve)}), 400
 
         nas_serien = destination if destination else f"{nas_root}/Serien"
         dest_show_dir = os.path.join(nas_serien, clean_show_name)
@@ -499,6 +494,10 @@ def handle_api_preview_process():
                     episodes = mw_metadata.fetch_tvmaze(show_id, season)
                 elif provider == "mediathek":
                     episodes = mw_metadata.fetch_mediathek_episodes(show_id)
+                elif provider == "fernsehserien":
+                    episodes = mw_metadata.get_fernsehserien_episodes(show_id, season)
+            except ValueError as ve:
+                return jsonify({"status": "error", "error": str(ve), "message": str(ve)}), 400
             except mw_metadata.MetadataProviderUnavailable as e:
                 print(f"Provider Error: {e}")
                 return jsonify({"error": str(e), "status": "error"}), getattr(e, 'status_code', 503)
@@ -716,16 +715,67 @@ def handle_api_preview_process():
         else:
             dest_str += "\n☁️ pCloud: (nicht aktiv)"
 
-        if params.get("copy_to_nas", True) and os.path.exists(dest_show_dir):
-            server_type = settings.get("media_server", "emby") or "emby"
-            from gui.core.artwork_validators import get_validator
-            val = get_validator(server_type)
-            check_names = ["tvshow.nfo"] + val.get_series_poster_names() + val.get_series_backdrop_names()
-            seen = set()
-            unique_check_names = [x for x in check_names if not (x in seen or seen.add(x))]
-            existing_files = [f for f in unique_check_names if os.path.exists(os.path.join(dest_show_dir, f))]
+        from gui.core.artwork_validators import get_validator
+        val = get_validator(settings.get("media_server", "emby") or "emby")
+        nas_ex = bool(params.get("copy_to_nas", True) and os.path.isdir(dest_show_dir))
+        if nas_ex:
+            check_names = ["tvshow.nfo"] + val.get_series_poster_names() + val.get_series_backdrop_names() + val.get_series_logo_names()
+            existing_files = [f for f in dict.fromkeys(check_names) if os.path.exists(os.path.join(dest_show_dir, f))]
             if existing_files:
                 dest_str += f"\n⚠️ Serie existiert bereits auf NAS mit vorhandenen Metadaten ({', '.join(existing_files)}). Diese Dateien werden nicht überschrieben."
+        nfo_ex = bool(nas_ex and os.path.isfile(os.path.join(dest_show_dir, "tvshow.nfo")))
+        show_ovr = nfo_overrides.get("show") if isinstance(nfo_overrides, dict) and isinstance(nfo_overrides.get("show"), dict) else {}
+        dirty = set(show_ovr.get("dirty_fields") or []) if isinstance(show_ovr.get("dirty_fields"), (list, tuple, set)) else set()
+        art_modes = mw_metadata._get_explicit_series_artwork_modes(params.get("artwork_overrides"))
+        art_st, any_art = {}, False
+        for role, exp in (("poster", val.get_series_poster_names()), ("backdrop", val.get_series_backdrop_names()), ("logo", val.get_series_logo_names())):
+            rex = bool(nas_ex and val.has_artwork_file(dest_show_dir, exp))
+            any_art = any_art or rex
+            m = art_modes.get(role, "auto")
+            art_st[role] = ("update" if m in ("url", "upload", "staged", "multi") else "keep") if rex else ("keep" if m in ("none", "keep") else "create")
+        preview_mapped_seasons = set()
+        if params.get("force_absolute_season_1", False):
+            preview_mapped_seasons.add(1)
+        else:
+            if season and season != "all":
+                try:
+                    preview_mapped_seasons.add(int(season))
+                except (ValueError, TypeError):
+                    pass
+            for m_val in mappings.values():
+                if isinstance(m_val, dict):
+                    s = m_val.get("season")
+                    if s is not None:
+                        try:
+                            preview_mapped_seasons.add(int(s))
+                        except (ValueError, TypeError):
+                            pass
+                elif isinstance(m_val, str):
+                    match = re.match(r"^S(\d+)", m_val, re.IGNORECASE)
+                    if match:
+                        preview_mapped_seasons.add(int(match.group(1)))
+                elif isinstance(m_val, (int, float)):
+                    if season and season != "all":
+                        try:
+                            preview_mapped_seasons.add(int(season))
+                        except (ValueError, TypeError):
+                            pass
+        if val.supports_season_posters:
+            sp_modes = mw_metadata._get_explicit_season_poster_modes(params.get("artwork_overrides"))
+            sp_seasons = sorted(set(preview_mapped_seasons) | set(sp_modes.keys()))
+            sp_status = {}
+            for s_num in sp_seasons:
+                s_ex = bool(nas_ex and val.find_existing_artwork_relpath(dest_show_dir, val.get_season_poster_names(s_num)))
+                any_art = any_art or s_ex
+                m = sp_modes.get(s_num, "auto")
+                sp_status[str(s_num)] = ("update" if m in ("url", "upload", "staged") else "keep") if s_ex else ("keep" if m in ("none", "keep") else "create")
+            art_st["season_posters"] = sp_status
+        preview["series_existing_status"] = {
+            "exists_on_nas": bool(nas_ex and (nfo_ex or any_art)),
+            "nfo_exists": nfo_ex,
+            "fields": {f: ("create" if not nfo_ex else ("update" if f in dirty else "keep")) for f in ("title", "year", "plot", "fsk", "genres")},
+            "artwork": art_st,
+        }
         preview["destination"] = dest_str
 
     # Season year warning
@@ -832,6 +882,18 @@ def handle_api_process():
     if media_type in ("youtube", "youtube_merge", "youtube_subscription_check"):
         msg = f"Job-Typ '{media_type}' wird nicht mehr unterstützt (Video-Downloader/YouTube entfernt)."
         return jsonify({"status": "error", "error": msg, "message": msg}), 400
+
+    if media_type == "tv" and "nas_show_folder" in params:
+        from gui.core.series_helper import validate_nas_show_folder
+        nr, dp, did = settings.get("nas_root", ""), params.get("destination"), str(params.get("nas_destination_id") or params.get("destination_id") or "")
+        for cat in (settings.get("sync_categories", []) if did and nr else []):
+            if cat.get("id") == did or (cat.get("nas_sub") and cat["nas_sub"] in did):
+                dp = os.path.join(nr, cat.get("nas_sub", "").lstrip("/"))
+                break
+        try:
+            validate_nas_show_folder(params.get("nas_show_folder"), category_root=dp or (os.path.join(nr, "Serien") if nr else None))
+        except ValueError as ve:
+            return jsonify({"status": "error", "error": str(ve), "message": str(ve)}), 400
 
     files_param = params.get("files")
     if files_param is not None:

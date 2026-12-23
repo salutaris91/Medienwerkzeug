@@ -277,37 +277,66 @@ class TestMetadataRetry(unittest.TestCase):
             self.assertEqual(mw_metadata.search_ofdb("Killing Faith"), [])
         self.assertEqual(len(ofdb_404_calls), 1)
 
-        # 2. get_fernsehserien_episodes recovers from transient URLError and does not retry 404
+        # 2. get_fernsehserien_episodes recovers from transient URLError and does not retry 404 or validation errors
+        public_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 443))]
         fs_calls = []
         fs_html = (
             '<td class="episodenliste-episodennummer">1.</td>'
             '<span itemprop="name">Der Anfang</span>'
         )
 
-        def fake_fs_urlopen(request, timeout=None):
-            fs_calls.append(request.full_url)
-            if len(fs_calls) == 1:
-                raise urllib.error.URLError("temporary stall")
-            return _FakeResponse(fs_html)
+        class _FakeFsOpener:
+            def open(self, request, timeout=None):
+                fs_calls.append((request.full_url, getattr(request, "_mw_pinned_ip", None)))
+                if len(fs_calls) == 1:
+                    raise urllib.error.URLError("temporary stall")
+                return _FakeResponse(fs_html)
 
-        with patch.object(urllib.request, "urlopen", fake_fs_urlopen), \
+        with patch.object(mw_metadata._socket, "getaddrinfo", return_value=public_addrinfo), \
+             patch.object(mw_metadata, "_build_pinned_opener", return_value=_FakeFsOpener()), \
              patch.object(mw_metadata.time, "sleep", lambda seconds: None), \
              patch.object(mw_metadata, "log_message", lambda msg: None):
             episodes = mw_metadata.get_fernsehserien_episodes("Dark", 1)
 
         self.assertEqual(episodes, {"1": "Der Anfang"})
         self.assertEqual(len(fs_calls), 2)
+        self.assertEqual(
+            fs_calls[0],
+            ("https://www.fernsehserien.de/dark/episodenguide/staffel-1", "93.184.216.34"),
+        )
 
         fs_404_calls = []
 
-        def fake_fs_404(request, timeout=None):
-            fs_404_calls.append(request.full_url)
-            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+        class _FakeFsOpener404:
+            def open(self, request, timeout=None):
+                fs_404_calls.append(request.full_url)
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
 
-        with patch.object(urllib.request, "urlopen", fake_fs_404), \
+        with patch.object(mw_metadata._socket, "getaddrinfo", return_value=public_addrinfo), \
+             patch.object(mw_metadata, "_build_pinned_opener", return_value=_FakeFsOpener404()), \
              patch.object(mw_metadata.time, "sleep", lambda seconds: None):
             self.assertEqual(mw_metadata.get_fernsehserien_episodes("Unknown", 1), {})
         self.assertEqual(len(fs_404_calls), 1)
+
+        fs_invalid_dns_calls = []
+        fs_invalid_open_calls = []
+
+        def fake_private_addrinfo(host, port, *args, **kwargs):
+            fs_invalid_dns_calls.append((host, port))
+            return [(2, 1, 6, "", ("127.0.0.1", 443))]
+
+        class _FakeFsOpenerUnused:
+            def open(self, request, timeout=None):
+                fs_invalid_open_calls.append(request.full_url)
+                return _FakeResponse(fs_html)
+
+        with patch.object(mw_metadata._socket, "getaddrinfo", side_effect=fake_private_addrinfo), \
+             patch.object(mw_metadata, "_build_pinned_opener", return_value=_FakeFsOpenerUnused()), \
+             patch.object(mw_metadata.time, "sleep", lambda seconds: None):
+            with self.assertRaises(ValueError):
+                mw_metadata.get_fernsehserien_episodes("Dark", 1)
+        self.assertEqual(len(fs_invalid_dns_calls), 1)
+        self.assertEqual(len(fs_invalid_open_calls), 0)
 
         # 3. resolve_mediathek_url_topic uses opener with fetch_html_with_retry and does not retry HTTP 404
         opener_calls = []
@@ -319,7 +348,6 @@ class TestMetadataRetry(unittest.TestCase):
                     raise TimeoutError("Mediathek redirect stall")
                 return _FakeResponse("<html><head><title>Vorschau: Terra X - Die Erde | ZDFmediathek</title></head></html>")
 
-        public_addrinfo = [(2, 1, 6, "", ("93.184.216.34", 443))]
         with patch.object(mw_metadata._socket, "getaddrinfo", return_value=public_addrinfo), \
              patch.object(urllib.request, "build_opener", return_value=_FakeOpener()), \
              patch.object(mw_metadata.time, "sleep", lambda seconds: None), \

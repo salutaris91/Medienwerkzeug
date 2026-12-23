@@ -2447,7 +2447,7 @@ Groß; nur in Etappen. Planung zuerst (Kreativteam, direkt am Code), danach je E
 
 ## 93. Geführten Assistenten auf Doku und Serien ausweiten
 
-- [ ] **Status:** teilweise erledigt (2026-12-08 — **Stufe 1 Doku-Assistent erledigt**, `docs/sessions/2026-12-08-doku-assistent-93/`: Einzeldokus laufen vollständig im geführten 4-Schritte-Assistenten `#modal-film-wizard` im Doku-Modus inkl. `/Dokus/Einzelne Dokus`-Zielvorbelegung, `Film · Doku · Serie`-Aufklapp-Umschalter in `Deine Projekte`, verlustfreiem `Film | Doku`-Umschalter im Assistenten-Header + Serien-Ausweg, sichtbarer Direkt-Link-Eingabe für Mediathek/TMDb/OFDb, Mediathek-Einzelsendungen `mediathek_item:`, lokaler `ffprobe`/`.txt`-`Datei-Info` und Laufzeit-Abgleich; `#context-movie` bleibt bis nach Stufe 2 als versteckte DOM-Brücke erhalten; **Stufe 2 Serien-Assistent** weiterhin offen; Schritt-3-Artwork-Fallback siehe `#108`, weitere Online-Metadatenquellen siehe `#109`)
+- [ ] **Status:** teilweise erledigt (2026-12-08 Stufe 1 Doku-Assistent erledigt; 2026-12-22 **Stufe 2 Serien-Assistent (Serien & Doku-Serien) — Kette 1 erledigt**, `docs/sessions/2026-12-21-serien-assistent-93/`: E1 SSRF-/Traversal-Härtung, 7-Provider-Parität, Bestandsvertrag, Multi-Backdrop & `/api/artwork/episode-thumbs`; E2 5-Schritte-Serien-Assistent `#modal-series-wizard` / `series_wizard.js` mit `Serie | Doku-Serie`-Umschalter & Staffel-2+-Schnellweg; E3 4-Reiter-Artwork inkl. lazy `Folgen-Bilder (16:9)`-Staffel-Raster mit 1-Klick-`↻ Andere Szene`, `"keep"`-Schutz, Prefetch, 5-Theme-WCAG-AA & `?v=158`; **Kette 2** [Rückbau `#context-series`, `#context-movie`, `#preview-modal-overlay` + `#46` nach Live-Handtest] noch offen; Bestands-Folgenbilder siehe `#123`)
 
 **Einordnung / Priorität:** Mittel. Während Filme seit #92 direkt im geführten 4-Schritte-Assistenten (`#modal-film-wizard`) verarbeitet werden, laufen **Doku** (`#context-movie` + `#preview-modal`) und **Serien** (`#context-series` + `#preview-modal`) weiterhin über die lange Scroll-Ansicht mit anschließendem Vorschau-Modal. Im E3-Handtest wurden die dringendsten Theme-/Kontrast-Altlasten an `.mode-card` und `#preview-modal` bereits über CSS-Variablen behoben; mittelfristig sollen auch Doku und Serie in das geführte Assistenten-Muster überführt werden, damit `#context-movie`, `#context-series` und `#preview-modal` vollständig entfallen können.
 
@@ -2985,3 +2985,18 @@ Mittel (2 Etappen: Backend-Normalisierung & Tests + Frontend-Karten-Renderer & T
 
 ### Aufwand (grob)
 Klein bis mittel (Frontend-/Text- & UX-Polishing in `index.html`, `app.js`, CSS & Prüftexten in `onboarding_api.py` ohne Backend-Datenmodell-Änderung).
+
+---
+
+## 123. Staffel-Raster-Editor für Folgen-Bilder bereits archivierter NAS-/Emby-Serien (NFO-Agent / Bibliothek pflegen)
+
+- [ ] **Status:** offen
+
+**Einordnung / Priorität:** Mittel — Wiederverwendung des `16:9`-Staffel-Rasters aus `ROADMAP #93` Stufe 2 Kette 1 für **bereits auf dem NAS / in Emby liegende Serien** ohne erneuten Inbox-Import.
+
+**Ziel & geplante Bausteine:**
+1. **`16:9`-Staffel-Raster in „Bibliothek pflegen“ / NFO-Agent:** Vorhandene oder fehlende `<Folge>-thumb.jpg` je Staffel gesammelt anzeigen, mit 1-Klick-`↻ Andere Szene` (`scene_offset 0..4`), eigenem Bild-Upload (`<= 15 MB`), `↺ Standard` und Sammel-Wechsel `↻ Alle Video-Szenen wechseln` (max. 2 parallele Extraktionen).
+2. **Sicheres Schreiben & Emby-Refresh:** Pfad-Confinement & Symlink-Abwehr unter den Bibliotheks-Wurzeln (`nas_root` / `storage_targets`), atomares Schreiben ohne Überschreiben unberührter Folgenbilder und gezielter Emby-Refresh.
+
+### Aufwand (grob)
+Klein bis mittel (1–2 Gate-A2-Etappen).

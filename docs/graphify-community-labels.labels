@@ -25,7 +25,7 @@
     "road_to_glory_md"
   ],
   "Frontend Workflow Modals": [
-    "static_app_executeseriesworkflow"
+    "gui_static_js_series_wizard_js"
   ],
   "Dashboard, Smart Inbox and Conversion Intelligence Frontend": [
     "gui_static_js_intelligence_js"
@@ -34,7 +34,7 @@
     "readme_md"
   ],
   "Series Selection Frontend": [
-    "static_app_detectexistingseries"
+    "static_app_executeseriesworkflow"
   ],
   "Claude Project Rules": [
     "claude_md"

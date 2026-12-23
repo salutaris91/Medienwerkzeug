@@ -34,7 +34,8 @@ _IGNORABLE_OS_FILES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
 _IGNORABLE_OS_DIRS = frozenset({"@eadir", ".@__thumb", ".medienwerkzeug-trash"})
 _INBOX_LOOSE_JUNK_EXTS = (".txt", ".url", ".sfv", ".db", ".ds_store")
 _RSYNC_TEMP_RE = re.compile(r"^\.(?!_).+\.[A-Za-z0-9]{6}$")
-_SERIES_META_PREFIXES = ("tvshow.nfo", "poster.", "fanart.", "folder.", "backdrop.", "logo.", "clearlogo.", "banner.")
+_SERIES_META_PREFIXES = ("tvshow.nfo", "poster.", "fanart.", "fanart-", "folder.", "backdrop.", "backdrop-", "logo.", "clearlogo.", "banner.")
+_NUMBERED_BACKDROP_RE = re.compile(r"^(?:fanart|backdrop)-[1-9]\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
 _MTIME_TOLERANCE_SECONDS = 2.0
 _NAS_HEALTH_TTL_S = 3.0
 _SUGGEST_TTL_S = 900.0
@@ -732,7 +733,7 @@ def _verify_outbox_unit(unit_rel_dir, records, has_sym, has_tmp, cat_entry, medi
                     any_incomplete = True
             elif nas_st.st_size <= 0:
                 fname_low = os.path.basename(rec["rel_path"]).lower()
-                is_known = not is_show_meta or (known_meta and fname_low in known_meta) or any(fname_low.startswith(p) for p in _SERIES_META_PREFIXES)
+                is_known = not is_show_meta or (known_meta and fname_low in known_meta) or bool(_NUMBERED_BACKDROP_RE.match(fname_low)) or any(fname_low.startswith(p) for p in _SERIES_META_PREFIXES)
                 if is_known:
                     any_incomplete = True
                 else:
