@@ -94,7 +94,7 @@ test('E3-AK1: Step 4 artwork tabs, "keep", multi-backdrop <=10, upload, "none", 
   wiz.goToStep(4); await tick(25);
   const ac = calls.find((c) => c.url === '/api/artwork/candidates'), pLen = () => calls.filter((c) => c.url === '/api/preview_process').length;
   assert.deepStrictEqual([ac.body.media_type, ac.body.project, ac.body.files, pLen(), Boolean(ac.signal && 'aborted' in ac.signal)], ['doku_series', '', ['Dark.S01E01.mkv'], 1, true]);
-  assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides, { poster: { mode: 'keep' }, backdrop: { mode: 'keep' }, logo: { mode: 'auto' }, season_posters: { '1': { mode: 'auto' } } });
+  assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides, { poster: { mode: 'keep' }, backdrop: { mode: 'keep' }, logo: { mode: 'staged', id: 'st-l' }, season_posters: { '1': { mode: 'auto' } } });
   assert.strictEqual($('mw-sw-artwork-shell').querySelectorAll('[role="tab"]').length, 5);
   assert.ok($('mw-sw-art-attribution').textContent.includes('TMDb') && $('mw-sw-art-attribution').textContent.includes('TheTVDB'));
 
@@ -221,10 +221,10 @@ test('E3-AK3 & E3-AK4: 5-theme WCAG AA (>=4.5:1 / >=3.0:1), <640px CSS, CSS inva
 
   const imp = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
   const appImps = imp(appJs, /from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g), filmImps = imp(filmJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g), swImps = imp(swJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g);
-  assert.match(html, /style\.css\?v=159/); assert.match(html, /app\.js\?v=159/);
-  assert.deepStrictEqual([appImps.length, appImps.every((v) => v === '159'), filmImps.length, filmImps.every((v) => v === '159'), swImps.every((v) => v === '159')], [12, true, 3, true, true]);
-  assert.match(nfoJs, /collections_ui\.js\?v=159/); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
-  assert.match(readRepo('gui/static/js/nfo_ui.js'), /series_wizard\.js\?v=159/); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /collections_ui\.js\?v=159/);
+  assert.match(html, /style\.css\?v=160/); assert.match(html, /app\.js\?v=160/);
+  assert.deepStrictEqual([appImps.length, appImps.every((v) => v === '160'), filmImps.length, filmImps.every((v) => v === '160'), swImps.every((v) => v === '160')], [12, true, 3, true, true]);
+  assert.match(nfoJs, /collections_ui\.js\?v=160/); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
+  assert.match(readRepo('gui/static/js/nfo_ui.js'), /series_wizard\.js\?v=160/); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /collections_ui\.js\?v=160/);
 
   const rm = readRepo('ROADMAP.md'), r93 = rm.slice(rm.indexOf('## 93.'), rm.indexOf('## 94.')), r123 = rm.slice(rm.indexOf('## 123.'));
   assert.match(r93, /Stufe 2 Serien-Assistent \(Serien & Doku-Serien\) — Kette 1 erledigt/);

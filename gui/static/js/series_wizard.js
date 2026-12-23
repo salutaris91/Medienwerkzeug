@@ -1,10 +1,10 @@
 import {
     renderNfoEditor, formatProviderLabel, renderCollectionsPicker,
     normalizeCollectionsSelection, collectionsListsEqual, parseGenresInput,
-} from './nfo_editor.js?v=159';
-import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=159';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=159';
-import { cleanSeriesName } from './utils.js?v=159';
+} from './nfo_editor.js?v=160';
+import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=160';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=160';
+import { cleanSeriesName } from './utils.js?v=160';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -256,6 +256,7 @@ function renderWizardShellHtml() {
       </div>
     </div>
     <div id="mw-sw-similar-box" class="mw-wizard-similar-box hidden"><div id="mw-sw-similar-text" class="mw-wizard-similar-text"></div></div>
+    <div id="mw-sw-artwork-summary" class="mw-sw-info-banner mw-sw-ep-thumbs-summary"></div>
     <div id="mw-sw-ep-thumbs-summary" class="mw-sw-info-banner mw-sw-ep-thumbs-summary"></div>
     <div class="mw-wizard-result-summary"><div class="mw-wizard-result-dest-label">Zielpfad</div><div id="mw-sw-preview-destination" class="mw-wizard-result-destination">Wird berechnet...</div></div>
     ${grp("renames", "Umbenennungen")}${grp("subs", "Untertitel &amp; Extras")}${grp("junk", "Junk-Dateien")}
@@ -309,7 +310,7 @@ export function createSeriesWizard(initOptions = {}) {
         artError: "", artUploadError: "", artSceneOffset: 0,
         mediaServer: "emby", supportsSeasonPosters: true, activeArtSeason: 1,
         seasonPosterCandidates: {}, seasonPosterLoading: false,
-        artSelections: { poster: { mode: "auto" }, backdrop: { mode: "auto", items: [] }, logo: { mode: "auto" }, season_posters: {} },
+        artSelections: { poster: { mode: "auto", explicit: false }, backdrop: { mode: "auto", items: [], explicit: false }, logo: { mode: "auto", explicit: false }, season_posters: {} },
         epThumbs: new Map(), epThumbsLoaded: false, epThumbsLoading: false, epThumbsBusyAll: false,
         matchSuggestions: null, matchExtra: { keywords: [], title_en: "", plot_en: "" }, showcasePrefix: "",
         previewPrefetchKey: "", previewPrefetchPromise: null, previewPrefetchData: null,
@@ -487,21 +488,103 @@ export function createSeriesWizard(initOptions = {}) {
     const postJson = (url, body, ch = null, signal = undefined) => apiJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body), signal }, ch);
     const invalidatePreviewPrefetch = () => { state.previewPrefetchKey = ""; state.previewPrefetchData = null; state.previewPrefetchPromise = null; };
     const getVisibleArtTabs = () => ALL_ART_TABS.filter(([id]) => id !== "season_poster" || state.supportsSeasonPosters !== false);
-    const defaultRoleSel = (r) => { const m = state.existingArtwork?.[r] ? "keep" : "auto"; return r === "backdrop" ? { mode: m, items: [] } : { mode: m }; };
-    const defaultSeasonPosterSel = (s) => ({ mode: state.existingArtwork?.season_posters?.[String(s)] ? "keep" : (getActiveMappedSeasons().includes(Number(s)) ? "auto" : "none") });
-    const setBackdropItems = (items) => { state.artSelections.backdrop = items.length ? { mode: items.length >= 2 ? "multi" : items[0].mode, items } : defaultRoleSel("backdrop"); };
+    const getExistingNasBackdrops = () => {
+        const list = Array.isArray(state.existingArtwork?.backdrops) ? state.existingArtwork.backdrops.filter(Boolean) : [];
+        if (list.length) return list;
+        return state.existingArtwork?.backdrop ? [String(state.existingArtwork.backdrop)] : [];
+    };
+    const hasExistingRole = (r) => (r === "backdrop" ? getExistingNasBackdrops().length > 0 : Boolean(state.existingArtwork?.[r]));
+    const defaultRoleSel = (r) => { const m = hasExistingRole(r) ? "keep" : "auto"; return r === "backdrop" ? { mode: m, items: [], explicit: false } : { mode: m, explicit: false }; };
+    const defaultSeasonPosterSel = (s) => ({ mode: state.existingArtwork?.season_posters?.[String(s)] ? "keep" : (getActiveMappedSeasons().includes(Number(s)) ? "auto" : "none"), explicit: false });
+    const setBackdropItems = (items, { explicit = true } = {}) => {
+        if (items.length) state.artSelections.backdrop = { mode: items.length >= 2 ? "multi" : items[0].mode, items, explicit: Boolean(explicit) };
+        else if (explicit) state.artSelections.backdrop = { mode: getExistingNasBackdrops().length ? "keep" : "none", items: [], explicit: true };
+        else state.artSelections.backdrop = defaultRoleSel("backdrop");
+    };
     const syncExistingArtworkDefaults = () => {
-        for (const r of ART_ROLES) if (state.existingArtwork?.[r] && (!state.artSelections[r] || state.artSelections[r].mode === "auto")) state.artSelections[r] = defaultRoleSel(r);
+        for (const r of ART_ROLES) {
+            const cur = state.artSelections[r];
+            if (hasExistingRole(r) && (!cur || (!cur.explicit && cur.mode !== "keep"))) state.artSelections[r] = defaultRoleSel(r);
+        }
         if (!state.artSelections.season_posters || typeof state.artSelections.season_posters !== "object") state.artSelections.season_posters = {};
         const exSp = state.existingArtwork?.season_posters;
         if (exSp && typeof exSp === "object") {
             for (const sKey of Object.keys(exSp)) {
-                if (exSp[sKey] && (!state.artSelections.season_posters[sKey] || state.artSelections.season_posters[sKey].mode === "auto")) {
-                    state.artSelections.season_posters[sKey] = { mode: "keep" };
+                const curSp = state.artSelections.season_posters[sKey];
+                if (exSp[sKey] && (!curSp || (!curSp.explicit && curSp.mode !== "keep"))) {
+                    state.artSelections.season_posters[sKey] = { mode: "keep", explicit: false };
                 }
             }
         }
     };
+
+    function applyAutoArtworkPreselection({ roles = ART_ROLES, seasonKey = null, candidates = null } = {}) {
+        const candStagedIds = (list) => new Set((Array.isArray(list) ? list : []).map((c) => (c?.staged_id ? String(c.staged_id) : "")).filter(Boolean));
+        for (const role of (Array.isArray(roles) ? roles : [])) {
+            if (!ART_ROLES.includes(role)) continue;
+            const cands = Array.isArray(state.artCandidates?.[`${role}s`]) ? state.artCandidates[`${role}s`] : [];
+            const sel = state.artSelections[role] || defaultRoleSel(role);
+            if (hasExistingRole(role) && !sel.explicit) {
+                state.artSelections[role] = defaultRoleSel(role);
+                continue;
+            }
+            let orphanedStaged = false;
+            if (sel.explicit && sel.mode !== "none" && sel.mode !== "upload" && sel.mode !== "keep") {
+                const availIds = candStagedIds(cands);
+                if (role === "backdrop" && Array.isArray(sel.items) && sel.items.length > 0) {
+                    if (sel.items.some((it) => it && it.mode === "staged")) {
+                        const surviving = sel.items.filter((it) => it && (it.mode !== "staged" || availIds.has(String(it.id))));
+                        if (surviving.length !== sel.items.length) {
+                            if (surviving.length > 0) {
+                                setBackdropItems(surviving, { explicit: true });
+                                continue;
+                            }
+                            orphanedStaged = true;
+                        }
+                    }
+                } else if (sel.mode === "staged" && sel.id && !availIds.has(String(sel.id))) {
+                    orphanedStaged = true;
+                }
+            }
+            if (!sel.explicit || orphanedStaged) {
+                if (cands.length > 0) {
+                    if (role === "backdrop") {
+                        const recCount = Number(state.artCandidates?.recommended_backdrop_count || 0);
+                        const pick = recCount >= 2 && cands.length >= 2
+                            ? [candidateToArtItem(cands[0]), candidateToArtItem(cands[1])]
+                            : [candidateToArtItem(cands[0])];
+                        setBackdropItems(pick, { explicit: false });
+                    } else {
+                        state.artSelections[role] = { ...candidateToArtItem(cands[0]), explicit: false };
+                    }
+                } else {
+                    state.artSelections[role] = defaultRoleSel(role);
+                }
+            }
+        }
+        if (seasonKey !== null && seasonKey !== undefined && state.supportsSeasonPosters !== false) {
+            const sKey = String(seasonKey), sNum = Number(sKey);
+            if (!state.artSelections.season_posters || typeof state.artSelections.season_posters !== "object") state.artSelections.season_posters = {};
+            const spCands = Array.isArray(candidates) ? candidates : (state.seasonPosterCandidates[sKey] || []);
+            const sel = state.artSelections.season_posters[sKey] || defaultSeasonPosterSel(sNum);
+            const isActive = getActiveMappedSeasons().includes(sNum);
+            const hasExSp = Boolean(state.existingArtwork?.season_posters?.[sKey]);
+            let orphanedStaged = false;
+            if (sel.explicit && sel.mode === "staged" && sel.id) {
+                const availIds = candStagedIds(spCands);
+                if (!availIds.has(String(sel.id))) orphanedStaged = true;
+            }
+            if (!isActive || hasExSp) {
+                if (orphanedStaged) state.artSelections.season_posters[sKey] = defaultSeasonPosterSel(sNum);
+                return;
+            }
+            if (!sel.explicit || orphanedStaged) {
+                state.artSelections.season_posters[sKey] = spCands.length > 0
+                    ? { ...candidateToArtItem(spCands[0]), explicit: false }
+                    : defaultSeasonPosterSel(sNum);
+            }
+        }
+    }
 
     function parseExistingSeasonLabel(raw) {
         const t = String(raw ?? "").trim();
@@ -572,6 +655,7 @@ export function createSeriesWizard(initOptions = {}) {
         if (destId) qs.set("nas_destination_id", destId);
         if (extra.season !== undefined && extra.season !== null) qs.set("season", String(extra.season));
         if (extra.episode !== undefined && extra.episode !== null) qs.set("episode", String(extra.episode));
+        if (extra.index !== undefined && extra.index !== null) qs.set("index", String(extra.index));
         if (extra.clean_title) qs.set("clean_title", String(extra.clean_title));
         return `/api/series/existing-artwork?${qs.toString()}`;
     }
@@ -630,7 +714,7 @@ export function createSeriesWizard(initOptions = {}) {
             else if (r === "backdrop" && s.items?.length >= 2) out[r] = { mode: "multi", items: s.items.slice(0, MAX_MULTI_BACKDROPS).map(serializeArtItem) };
             else if (r === "backdrop" && s.items?.length === 1) out[r] = serializeArtItem(s.items[0]);
             else if ((s.mode === "upload" && s.data_url) || (s.mode === "staged" && s.id) || (s.mode === "url" && s.url)) out[r] = serializeArtItem(s);
-            else out[r] = { mode: state.existingArtwork?.[r] ? "keep" : "auto" };
+            else out[r] = { mode: hasExistingRole(r) ? "keep" : "auto" };
         }
         if (state.supportsSeasonPosters !== false) {
             const spSel = state.artSelections.season_posters || {}, mappedSet = new Set(getActiveMappedSeasons());
@@ -655,6 +739,40 @@ export function createSeriesWizard(initOptions = {}) {
     }
 
     const buildEpisodeArtworkOverrides = (files) => Object.fromEntries(files.map((f) => [f, state.epThumbs.get(f)?.override]).filter(([, o]) => Boolean(o?.mode)));
+
+    function renderSeriesArtworkSummary() {
+        const el = $("mw-sw-artwork-summary");
+        if (!el) return;
+        const ovr = buildArtworkOverrides();
+        const exBdCount = getExistingNasBackdrops().length;
+        const fmtRole = (spec, isBackdrop = false) => {
+            const m = spec?.mode || "auto";
+            if (m === "keep") return isBackdrop && exBdCount > 0 ? `${exBdCount} auf NAS behalten` : "auf NAS behalten";
+            if (m === "none") return "kein Bild";
+            if (m === "auto") return "automatisch";
+            if (m === "multi") {
+                const n = Array.isArray(spec?.items) ? spec.items.length : 0;
+                return n > 1 ? `${n} neu` : "neu";
+            }
+            return "neu";
+        };
+        const parts = [
+            `Poster ${fmtRole(ovr.poster)}`,
+            `Hintergrund ${fmtRole(ovr.backdrop, true)}`,
+            `Logo ${fmtRole(ovr.logo)}`,
+        ];
+        if (state.supportsSeasonPosters !== false && ovr.season_posters && typeof ovr.season_posters === "object") {
+            const spEntries = Object.entries(ovr.season_posters)
+                .sort(([a], [b]) => Number(a) - Number(b))
+                .map(([sKey, spSpec]) => {
+                    const sNum = Number(sKey);
+                    const sLbl = sNum === 0 ? "Specials" : `S${String(sNum).padStart(2, "0")}`;
+                    return `${sLbl} ${fmtRole(spSpec)}`;
+                });
+            if (spEntries.length) parts.push(`Staffel-Poster ${spEntries.join(", ")}`);
+        }
+        el.textContent = `Serien-Bilder: ${parts.join(" · ")}`;
+    }
 
     function renderEpisodeThumbsSummary() {
         const el = $("mw-sw-ep-thumbs-summary");
@@ -702,7 +820,7 @@ export function createSeriesWizard(initOptions = {}) {
         }
     }
 
-    async function loadSeriesArtworkCandidates({ sceneOffset = state.artSceneOffset } = {}) {
+    async function loadSeriesArtworkCandidates({ sceneOffset = state.artSceneOffset, triggerPreviewPrefetch = false } = {}) {
         if (!state.selectedShow || !fetchImpl) return;
         const off = ((parseInt(sceneOffset, 10) || 0) % 5 + 5) % 5;
         const primarySeason = state.supportsSeasonPosters !== false ? ensureActiveArtSeason() : null;
@@ -719,13 +837,27 @@ export function createSeriesWizard(initOptions = {}) {
             else {
                 applyServerSupportFromResponse(res.data);
                 state.artCandidates = res.data || { posters: [], backdrops: [], logos: [] };
-                if (primarySeason !== null && Array.isArray(res.data?.season_posters)) {
+                const hasSeasonCands = primarySeason !== null && Array.isArray(res.data?.season_posters);
+                if (hasSeasonCands) {
                     state.seasonPosterCandidates[String(primarySeason)] = res.data.season_posters;
                 }
                 state.artLoaded = true;
+                applyAutoArtworkPreselection({
+                    roles: ART_ROLES,
+                    seasonKey: hasSeasonCands ? String(primarySeason) : null,
+                });
+                invalidatePreviewPrefetch();
             }
             renderArtworkShell();
-        } catch (err) { if (!isAbort(err)) { state.artLoading = false; state.artError = `Fehler: ${err.message || err}`; renderArtworkShell(); } }
+            if (triggerPreviewPrefetch && state.step === 4) prefetchPreview();
+        } catch (err) {
+            if (!isAbort(err)) {
+                state.artLoading = false;
+                state.artError = `Fehler: ${err.message || err}`;
+                renderArtworkShell();
+                if (triggerPreviewPrefetch && state.step === 4) prefetchPreview();
+            }
+        }
     }
 
     async function loadSeasonPosterCandidates(seasonNum, { sceneOffset = state.artSceneOffset, force = false } = {}) {
@@ -746,6 +878,8 @@ export function createSeriesWizard(initOptions = {}) {
             else {
                 applyServerSupportFromResponse(res.data);
                 state.seasonPosterCandidates[sKey] = Array.isArray(res.data?.season_posters) ? res.data.season_posters : [];
+                applyAutoArtworkPreselection({ roles: [], seasonKey: sKey, candidates: state.seasonPosterCandidates[sKey] });
+                invalidatePreviewPrefetch();
             }
             renderArtworkShell();
         } catch (err) { if (!isAbort(err)) { state.seasonPosterLoading = false; state.artError = `Fehler: ${err.message || err}`; renderArtworkShell(); } }
@@ -834,7 +968,8 @@ export function createSeriesWizard(initOptions = {}) {
         const nasSeasonSet = isSeason ? getExistingNasSeasonSet() : null;
         const hasCompareSeasons = Boolean(isSeason && seasons.some((s) => !mappedSet.has(s)));
         const sel = isSeason ? ((state.artSelections.season_posters || {})[sKey] || defaultSeasonPosterSel(activeSeason)) : (state.artSelections[role] || defaultRoleSel(role));
-        const ex = isSeason ? (state.existingArtwork?.season_posters?.[sKey] || null) : (state.existingArtwork?.[role] || null);
+        const exBackdrops = role === "backdrop" ? getExistingNasBackdrops() : [];
+        const ex = isSeason ? (state.existingArtwork?.season_posters?.[sKey] || null) : (role === "backdrop" ? (exBackdrops[0] || null) : (state.existingArtwork?.[role] || null));
         const cands = isSeason ? (state.seasonPosterCandidates[sKey] || []) : (state.artCandidates?.[`${role}s`] || []);
         const isLoading = isSeason ? (state.seasonPosterLoading || (state.artLoading && !Array.isArray(state.seasonPosterCandidates[sKey]))) : state.artLoading;
         const multi = role === "backdrop" && Array.isArray(sel.items) ? sel.items : [];
@@ -842,8 +977,11 @@ export function createSeriesWizard(initOptions = {}) {
         const ratioCls = isSeason ? "poster" : role;
         const gridCls = isSeason ? "poster" : role;
         const actBtn = (act, lbl, on) => `<button type="button" class="btn btn-secondary btn-sm mw-sw-art-action-btn${on ? " is-active" : ""}" data-art-role="${role}" data-art-action="${act}" aria-pressed="${on ? "true" : "false"}">${lbl}</button>`;
-        const exExtra = role === "backdrop" && state.existingArtwork?.backdrop_count > 1 ? ` (+${state.existingArtwork.backdrop_count - 1})` : "";
-        const keepBtn = ex ? actBtn("keep", `✓ Vorhandenes Bild auf NAS behalten (${escapeHTML(ex)}${exExtra})`, sel.mode === "keep") : "";
+        const keepBtn = role === "backdrop"
+            ? (exBackdrops.length > 1
+                ? actBtn("keep", `✓ Vorhandene Bilder auf NAS behalten (${exBackdrops.length})`, sel.mode === "keep")
+                : (exBackdrops.length === 1 ? actBtn("keep", `✓ Vorhandenes Bild auf NAS behalten (${escapeHTML(exBackdrops[0])})`, sel.mode === "keep") : ""))
+            : (ex ? actBtn("keep", `✓ Vorhandenes Bild auf NAS behalten (${escapeHTML(ex)})`, sel.mode === "keep") : "");
         const sceneBtn = (state.artCandidates?.has_video_scenes || cands.some((c) => c?.staged_id)) ? actBtn("next-scene", `↻ Andere Video-Szene (${state.artSceneOffset + 1}/5)`, false) : "";
         const fmtPill = (s) => {
             const base = s === 0 ? "Specials" : `Staffel ${s}`;
@@ -865,11 +1003,22 @@ export function createSeriesWizard(initOptions = {}) {
             : isSeason
                 ? `<div class="mw-sw-art-role-hint">${seasonHintText}</div>`
                 : "";
-        const toolbar = `${roleHint}<div class="mw-sw-art-toolbar">${seasonPills}${keepBtn}${actBtn("none", "Kein neues Bild laden", sel.mode === "none")}<label class="btn btn-secondary btn-sm mw-sw-art-upload-label">Eigenes Bild hochladen<input type="file" class="mw-sw-art-upload-input" data-art-role="${role}" accept="${IMG_ACCEPT}"></label>${sceneBtn}${role === "backdrop" ? `<span class="mw-sw-chip mw-sw-chip-neutral" id="mw-sw-art-backdrop-count">Ausgewählt: ${multi.length} / ${MAX_MULTI_BACKDROPS}</span>` : ""}</div>`;
+        const bdCountText = sel.mode === "keep" && exBackdrops.length
+            ? `Auf NAS behalten: ${exBackdrops.length}`
+            : `Ausgewählt: ${multi.length} / ${MAX_MULTI_BACKDROPS}`;
+        const toolbar = `${roleHint}<div class="mw-sw-art-toolbar">${seasonPills}${keepBtn}${actBtn("none", "Kein neues Bild laden", sel.mode === "none")}<label class="btn btn-secondary btn-sm mw-sw-art-upload-label">Eigenes Bild hochladen<input type="file" class="mw-sw-art-upload-input" data-art-role="${role}" accept="${IMG_ACCEPT}"></label>${sceneBtn}${role === "backdrop" ? `<span class="mw-sw-chip mw-sw-chip-neutral" id="mw-sw-art-backdrop-count">${bdCountText}</span>` : ""}</div>`;
 
         const tile = (src, alt, attr, isSel, order, bCls, badge, meta) => `<button type="button" class="mw-sw-art-tile${isSel ? " selected" : ""}" data-art-role="${role}" ${attr} aria-pressed="${isSel ? "true" : "false"}"><div class="mw-sw-art-thumb-wrap mw-sw-art-ratio-${ratioCls}"><img src="${escapeHTML(src)}" alt="${escapeHTML(alt)}" loading="lazy">${isSel ? `<span class="mw-sw-art-order-badge">${order}</span>` : ""}</div><div class="mw-sw-art-meta"><span class="mw-sw-chip ${bCls}">${escapeHTML(badge)}</span>${meta ? `<span class="mw-sw-art-dims">${escapeHTML(meta)}</span>` : ""}</div></button>`;
-        const nasUrl = ex ? buildExistingNasArtworkUrl(role, isSeason ? { season: activeSeason } : {}) : "";
-        const nasCard = (ex && nasUrl) ? tile(nasUrl, `Aktuell auf NAS (${ex})`, `data-art-action="keep"`, sel.mode === "keep", "✓", "mw-sw-chip-ok", "✓ Aktuell auf NAS", `${ex}${exExtra}`) : "";
+        let nasCard = "";
+        if (role === "backdrop" && exBackdrops.length) {
+            nasCard = exBackdrops.map((filename, idx) => {
+                const u = buildExistingNasArtworkUrl("backdrop", { index: idx });
+                return u ? tile(u, `Aktuell auf NAS (${filename})`, `data-art-action="keep" data-nas-backdrop-idx="${idx}"`, sel.mode === "keep", "✓", "mw-sw-chip-ok", "✓ Aktuell auf NAS", filename) : "";
+            }).join("");
+        } else if (ex) {
+            const nasUrl = buildExistingNasArtworkUrl(role, isSeason ? { season: activeSeason } : {});
+            if (nasUrl) nasCard = tile(nasUrl, `Aktuell auf NAS (${ex})`, `data-art-action="keep"`, sel.mode === "keep", "✓", "mw-sw-chip-ok", "✓ Aktuell auf NAS", ex);
+        }
         const uploads = role === "backdrop" ? multi.map((it, i) => ({ it, o: i + 1 })).filter(({ it }) => it.mode === "upload") : (sel.mode === "upload" && sel.data_url ? [{ it: sel, o: "✓" }] : []);
         const upCards = uploads.map(({ it, o }) => tile(it.data_url, "Eigener Upload", `data-art-upload-key="${escapeHTML(artItemKey(it))}"`, true, o, "mw-sw-chip-ok", "Eigener Upload", "")).join("");
         const tiles = cands.map((c, idx) => {
@@ -960,10 +1109,14 @@ export function createSeriesWizard(initOptions = {}) {
         updateStepUI(true);
         if (clamped === 3 && state.selectedShow?.provider !== "manual" && state.episodes.length === 0) loadEpisodesAndMatch();
         if (clamped === 4) {
-            if (!state.artLoaded && !state.artLoading) loadSeriesArtworkCandidates();
+            let startedCandidates = false;
+            if (!state.artLoaded && !state.artLoading) {
+                startedCandidates = true;
+                loadSeriesArtworkCandidates({ triggerPreviewPrefetch: true });
+            }
             if (state.activeArtTab === "season_poster" && state.supportsSeasonPosters !== false) loadSeasonPosterCandidates(ensureActiveArtSeason());
             if (state.activeArtTab === "episodes" && !state.epThumbsLoading) loadEpisodeThumbsForMapped();
-            prefetchPreview();
+            if (!startedCandidates && !state.artLoading) prefetchPreview();
         }
         if (clamped === 5 && !skipPreviewLoad) loadPreview();
     }
@@ -1382,7 +1535,7 @@ export function createSeriesWizard(initOptions = {}) {
         if ($("mw-sw-title-renames")) $("mw-sw-title-renames").textContent = `Umbenennungen (${data.renames?.length || 0})`;
         if ($("mw-sw-title-subs")) $("mw-sw-title-subs").textContent = `Untertitel & Extras (${data.subs?.length || 0})`;
         if ($("mw-sw-title-junk")) $("mw-sw-title-junk").textContent = `Junk-Dateien (${data.junk?.length || 0})`;
-        renderPreviewWarnings(data); renderExistingDiff(data.series_existing_status); renderEpisodeThumbsSummary();
+        renderPreviewWarnings(data); renderExistingDiff(data.series_existing_status); renderSeriesArtworkSummary(); renderEpisodeThumbsSummary();
     }
 
     function prefetchPreview() {
@@ -1399,7 +1552,7 @@ export function createSeriesWizard(initOptions = {}) {
 
     async function loadPreview({ force = false } = {}) {
         if (!state.selectedShow) return;
-        clearError(); renderEpisodeThumbsSummary();
+        clearError(); renderSeriesArtworkSummary(); renderEpisodeThumbsSummary();
         const body = JSON.stringify(buildSeriesPayload());
         if (!force && state.previewPrefetchKey === body) {
             if (state.previewPrefetchData) { applyPreviewData(state.previewPrefetchData); return; }
@@ -1633,11 +1786,11 @@ export function createSeriesWizard(initOptions = {}) {
             if (r === "season_poster" && (a === "keep" || a === "none")) {
                 state.artUploadError = "";
                 if (!state.artSelections.season_posters) state.artSelections.season_posters = {};
-                state.artSelections.season_posters[String(ensureActiveArtSeason())] = { mode: a };
+                state.artSelections.season_posters[String(ensureActiveArtSeason())] = { mode: a, explicit: true };
                 state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell();
                 return;
             }
-            if (ART_ROLES.includes(r) && (a === "keep" || a === "none")) { state.artUploadError = ""; state.artSelections[r] = r === "backdrop" ? { mode: a, items: [] } : { mode: a }; state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell(); }
+            if (ART_ROLES.includes(r) && (a === "keep" || a === "none")) { state.artUploadError = ""; state.artSelections[r] = r === "backdrop" ? { mode: a, items: [], explicit: true } : { mode: a, explicit: true }; state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell(); }
             return;
         }
         const tile = hit(".mw-sw-art-tile"), role = tile?.getAttribute("data-art-role");
@@ -1647,16 +1800,16 @@ export function createSeriesWizard(initOptions = {}) {
         if (role === "season_poster") {
             const sNum = ensureActiveArtSeason(), sKey = String(sNum);
             if (!state.artSelections.season_posters) state.artSelections.season_posters = {};
-            if (uk) state.artSelections.season_posters[sKey] = defaultSeasonPosterSel(sNum);
+            if (uk) state.artSelections.season_posters[sKey] = { mode: state.existingArtwork?.season_posters?.[sKey] ? "keep" : "none", explicit: true };
             else {
                 const cand = (state.seasonPosterCandidates[sKey] || [])[Number(tile.getAttribute("data-art-idx"))];
                 if (!cand) return;
-                state.artSelections.season_posters[sKey] = candidateToArtItem(cand);
+                state.artSelections.season_posters[sKey] = { ...candidateToArtItem(cand), explicit: true };
             }
             state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell();
             return;
         }
-        if (uk) { if (role === "backdrop") setBackdropItems((state.artSelections.backdrop?.items || []).filter((it) => artItemKey(it) !== uk)); else state.artSelections[role] = defaultRoleSel(role); }
+        if (uk) { if (role === "backdrop") setBackdropItems((state.artSelections.backdrop?.items || []).filter((it) => artItemKey(it) !== uk), { explicit: true }); else state.artSelections[role] = { mode: hasExistingRole(role) ? "keep" : "none", explicit: true }; }
         else {
             const cand = state.artCandidates?.[`${role}s`]?.[Number(tile.getAttribute("data-art-idx"))];
             if (!cand) return;
@@ -1664,8 +1817,8 @@ export function createSeriesWizard(initOptions = {}) {
             if (role === "backdrop") {
                 const cur = [...(state.artSelections.backdrop?.items || [])], fi = cur.findIndex((x) => artItemKey(x) === artItemKey(item));
                 if (fi >= 0) cur.splice(fi, 1); else if (cur.length >= MAX_MULTI_BACKDROPS) { state.artUploadError = `Maximal ${MAX_MULTI_BACKDROPS} Hintergrundbilder auswählbar.`; return renderArtworkShell(); } else cur.push(item);
-                setBackdropItems(cur);
-            } else state.artSelections[role] = item;
+                setBackdropItems(cur, { explicit: true });
+            } else state.artSelections[role] = { ...item, explicit: true };
         }
         state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell();
     });
@@ -1688,14 +1841,14 @@ export function createSeriesWizard(initOptions = {}) {
             if (seq !== state.sessionSeq) return;
             if (isRole) {
                 state.artUploadError = "";
-                const item = { mode: "upload", data_url: dataUrl, thumb_url: dataUrl, label: file.name || "Upload" };
+                const item = { mode: "upload", data_url: dataUrl, thumb_url: dataUrl, label: file.name || "Upload", explicit: true };
                 if (role === "season_poster") {
                     if (!state.artSelections.season_posters) state.artSelections.season_posters = {};
                     state.artSelections.season_posters[String(ensureActiveArtSeason())] = item;
                 } else if (role === "backdrop") {
                     const cur = state.artSelections.backdrop?.items || [];
                     if (cur.length >= MAX_MULTI_BACKDROPS) { state.artUploadError = `Maximal ${MAX_MULTI_BACKDROPS} Hintergrundbilder auswählbar.`; return renderArtworkShell(); }
-                    setBackdropItems([...cur, item]);
+                    setBackdropItems([...cur, item], { explicit: true });
                 } else state.artSelections[role] = item;
             } else state.epThumbs.set(epFile, { ...(state.epThumbs.get(epFile) || entry), ...entry, loading: false, error: "", source: "upload", preview_url: dataUrl, override: { mode: "upload", data_url: dataUrl }, customized: true });
             state.isDirty = true; invalidatePreviewPrefetch(); renderArtworkShell();
