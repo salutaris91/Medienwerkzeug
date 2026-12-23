@@ -3036,3 +3036,36 @@ Klein bis mittel (1–2 Gate-A2-Etappen).
 
 ### Aufwand (grob)
 Klein bis mittel (Vorauswahl-Logik, Multi-Backdrop-NAS-Kacheln + Schritt-5-Statuszeile in `gui/static/js/series_wizard.js`, `index`-Unterstützung in `gui/api/search_api.py` sowie `mode == "auto"`-Fallback für Nicht-TMDb/TVDB-Serien in `gui/mw_metadata.py`/`gui/workers/processor.py` + Frontend-/Backend-Regressionstests).
+
+---
+
+## 125. H.265-Konvertierung & Größenprognose: Mehrspur-Erhalt (alle Audio-/Untertitelspuren), mehrteilige Stichprobe & „Lohnt sich kaum“-Hinweis
+
+- [ ] **Status:** offen
+
+**Einordnung / Priorität:** Mittel bis hoch — Praxisbefund von Alex beim Verarbeiten eines zweisprachigen Blu-ray-Rips (`German.DTS.DL.1080p.BluRay.x264`, `9,16 GB`, Qualitätsstufe `70`, Prognose `9,16 GB → ~8,81 GB (-4 %)` am `2026-12-23`):
+1. Bei mehrsprachigen Filmen und Serienfolgen (`DL` / *Dual Language* oder mehrere Untertitelspuren) lässt die aktuelle H.265-Konvertierung die zweite Tonspur sowie zusätzliche Untertitelspuren stillschweigend weg, weil `ffmpeg` ohne explizites Spur-Mapping aufgerufen wird.
+2. Die Größenprognose basiert auf einem einzelnen 15-Sekunden-Ausschnitt exakt aus der Filmmitte (oder fällt nach 20 Sekunden still auf globale Historienwerte zurück) und gibt bei minimaler oder negativer Ersparnis noch keinen Hinweis, dass sich das stundenlange Umwandeln kaum lohnt.
+
+**Beobachtete Ursachen im Ist-Code (`gui/core/media.py`, `gui/api/search_api.py`, `gui/workers/processor.py`, `gui/static/js/film_wizard.js`, `gui/static/js/series_wizard.js`):**
+1. **Stiller Verlust zweiter Ton- & Untertitelspuren durch fehlendes Stream-Mapping (`gui/core/media.py:122–176, 637–714`, `gui/workers/processor.py:2631–2644, 3739–3752, 4134–4147`):**
+   - `build_hevc_ffmpeg_cmd()` (`gui/core/media.py:122–176`) übergibt an `ffmpeg` lediglich `-c:v <encoder>` und `-c:a copy` (Z. `174`), aber weder `-map` noch `-c:s copy`. Obwohl alle drei Produktivpfade in `gui/workers/processor.py` (`2634`, `3742`, `4137`) in den mehrspurfähigen `.mkv`-Container schreiben, übernimmt FFmpeg per Default-Stream-Selection maximal **1 Video-, 1 Audio- und 1 Untertitel-Stream** — weitere Sprachspuren (`DL`), Kommentarspuren, Forced-/Voll-Untertitel und eingebettete Schriftarten gehen verloren.
+   - Ein blindes `-map 0` würde allerdings eingebettete Cover-Bilder (`attached_pic`, `mjpeg`/`png` als Video-Stream) durch den HEVC-Encoder bzw. den VAAPI-Filter `-vf format=nv12,hwupload` (`gui/core/media.py:163`) schicken; analog zu `get_video_codec()` (`-select_streams V:0` in `gui/core/media.py:263`, während `gui/workers/processor.py:4121` im Batch-Pfad noch `v:0` nutzt) muss das Video-Mapping gezielt auf echte Videostreams (`0:V:0`) beschränkt werden.
+2. **Einzel-Stichprobe aus der Filmmitte, unbemerkter Timeout-Fallback & Audio-Verzerrung (`gui/core/media.py:20–58, 178–240`, `gui/api/search_api.py:331–379`):**
+   - `konvertierung_schaetzen()` (`gui/core/media.py:178–240`) testet nur einen einzigen `15.0`-Sekunden-Clip exakt aus der Mitte (`start_sec = max(0.0, duration / 2.0 - 7.5)`, Z. `194, 201`) und skaliert `(size_out / test_dur) * duration` linear auf die Gesamtlänge (Z. `223`). Liegt genau dort eine stark bewegte Action- oder Filmkorn-Szene (oder ein ruhiger Dialog), weicht die Hochrechnung deutlich vom Gesamtschnitt ab; zudem fließt bei `DL`-Dateien ohne Mehrspur-Mapping im 15s-Test nur eine statt aller kopierten Audiospuren ein.
+   - Überschreitet der 15s-Testlauf auf langsameren NAS-CPUs (`libx265`) das harte `timeout=20` (Z. `205`), fällt die Funktion still auf `get_historical_ratio(quality, codec)` (Z. `20–58, 240`) zurück, ohne dies in der API-Antwort von `POST /api/estimate-conversion` (`gui/api/search_api.py:331–379`) kenntlich zu machen.
+3. **Fehlender „Lohnt sich kaum“-Hinweis, Vorzeichen-Formatfehler bei Vergrößerung & fehlende Serien-Prognose (`gui/static/js/film_wizard.js:1951–2041`, `gui/static/app.js:3171–3179`, `gui/static/js/series_wizard.js:265–268`):**
+   - Wird eine Datei durch Re-Encoding voraussichtlich größer (`sizeOut > sizeIn`, in `konvertierung_schaetzen` bis Ratio `1.5` zugelassen, Z. `227`), wird `pct` negativ und `(-${pct}%)` in `gui/static/js/film_wizard.js:1973, 1977` (ebenso `gui/static/app.js:3173, 3178`) rendert doppeltes Minus (`--5%`) in grüner Erfolgsfarbe statt einer Warnung (`+5% — Konvertierung vergrößert die Datei`).
+   - Auch bei minimaler Ersparnis (z. B. `< 10 %` wie `-4 %`) bleibt die Anzeige grün, ohne dem Nutzer klar zu signalisieren, dass sich Rechenzeit und Generationsverlust kaum lohnen. Im neuen 5-Schritte-Serien-Assistenten (`gui/static/js/series_wizard.js:265–268`) fehlt in Schritt 5 zudem noch die Größenprognose neben `#mw-sw-quality-slider`.
+
+**Ziel & geplante Umsetzung:**
+1. **Verlustfreier Mehrspur-Erhalt in `.mkv` (`gui/core/media.py`, `gui/workers/processor.py`):**
+   - `build_hevc_ffmpeg_cmd()` auf explizites, `attached_pic`-sicheres Mapping für Matroska-Ziele umstellen: Hauptvideo `-map 0:V:0` kodieren, sämtliche vorhandenen Tonspuren (`-map 0:a? -c:a copy`), Untertitelspuren (`-map 0:s? -c:s copy`), Schrift-Anhänge (`-map 0:t?`) sowie Kapitel/Sprach-/Forced-Dispositions erhalten (und den Codec-Check in `gui/workers/processor.py:4121` ebenfalls auf `V:0` bzw. `media.get_video_codec()` vereinheitlichen).
+2. **Mehrteilige Stichprobe & getrennte Audio-/Video-Hochrechnung (`gui/core/media.py`, `gui/api/search_api.py`):**
+   - Statt eines einzelnen Mittel-Clips `2–3` kurze Stichproben über die Laufzeit verteilt messen (z. B. bei `20 % / 50 % / 80 %` je `5 s`, gleiches `~15 s`-Gesamtbudget; bei kurzen Clips `< 60 s` Einzelprobe) oder die per `ffprobe` bekannte Audio-/Untertitel-Größe (`copy`) getrennt von der gemessenen Video-Bitrate hochrechnen — inklusive Flag in der API-Antwort, falls statt Live-Messung nur ein Historien-Fallback genutzt werden konnte.
+3. **Ehrliche Vorzeichen-/Warn-Darstellung & Parität im Serien-Assistenten (`gui/static/js/film_wizard.js`, `gui/static/js/series_wizard.js`, `gui/static/style.css`):**
+   - Vorzeichen bei `sizeOut >= sizeIn` korrekt als `+X %` formatieren und bei geringer oder negativer Ersparnis (z. B. `< 10 %` Ersparnis oder Vergrößerung) einen ruhigen, alltagssprachlichen Hinweis anzeigen (z. B. *„Kaum Platzersparnis — Original behalten spart Zeit und vermeidet Qualitätsverlust“*, ohne die bewusste Auswahl zu blockieren).
+   - Analoge Größenprognose (auf Basis der ersten repräsentativen Folge, wie bereits in `/api/estimate-conversion` über `first_successful_ratio` vorgesehen) auch in Schritt 5 des Serien-Assistenten (`gui/static/js/series_wizard.js`) ergänzen.
+
+### Aufwand (grob)
+Klein bis mittel (Stream-Mapping + mehrteilige Schätzlogik in `gui/core/media.py` & `gui/workers/processor.py`, Vorzeichen-/Warnhinweis in `film_wizard.js` + Prognose-Anzeige in `series_wizard.js` inkl. Backend- und Frontend-Regressionstests).
