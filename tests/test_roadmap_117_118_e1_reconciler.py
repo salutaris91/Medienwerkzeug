@@ -64,13 +64,16 @@ class _FakeEmbyServer:
         if endpoint == "/emby/Library/Media/Updated":
             return None
         if method == "POST" and endpoint == "/emby/Collections":
+            ids = [x for x in str(p.get("Ids") or "").split(",") if x]
+            if not ids:
+                raise ec.EmbyHttpError(500, "Object reference not set to an instance of an object.")
             self._next_id += 1
             bid = f"bs-{self._next_id}"
             self.boxsets[bid] = {
                 "Id": bid, "Name": p.get("Name") or "", "Overview": "", "Type": "BoxSet",
                 "ProviderIds": {}, "LockedFields": [], "LockData": False, "ImageTags": {}, "BackdropImageTags": [],
             }
-            self.members[bid] = [x for x in str(p.get("Ids") or "").split(",") if x]
+            self.members[bid] = ids
             return {"Id": bid}
         if endpoint.startswith("/emby/Users/admin-1/Items/"):
             bid = endpoint.rsplit("/", 1)[-1]
@@ -522,9 +525,11 @@ class TestRoadmap117118E1Reconciler(unittest.TestCase):
             self.assertEqual(runs["n"], 2)
 
         # Deadlock safety: reconcile_collection never acquires _reconcile_all_lock; reconcile_all(blocking=False) skips when busy
-        srv = _FakeEmbyServer()
+        nfo_lf = self._wf(os.path.join(self.nas_root, "Filme", "LF", "LF.nfo"), "<movie><title>LF</title></movie>")
+        srv = _FakeEmbyServer(library_items=[{"Id": "em-lf", "Type": "Movie", "Path": os.path.join(self.nas_root, "Filme", "LF", "LF.mkv"), "Name": "LF"}])
         conn = self._conn(srv)
         col = cs.create_collection({"name": "LockFree"})[0]
+        cs.sync_media_collections(nfo_lf, [{"id": col["id"]}], media_type="movie", title="LF")
         with ek._reconcile_all_lock:
             self.assertTrue(conn.reconcile_all(blocking=False).get("busy"))
             self.assertEqual(conn.reconcile_collection(col["id"])["state"], "synced")
@@ -689,6 +694,70 @@ class TestRoadmap117118E1Reconciler(unittest.TestCase):
             release.set()
             th.join(timeout=3.0)
         self.assertTrue(list_ok[0])
+
+    def test_empty_unlinked_collection_defers_emby_post_until_first_item(self):
+        """Emby 4.9.5.0 rejects POST /emby/Collections without Ids (HTTP 500): keep local/pending cleanly until >=1 item resolves."""
+        srv = _FakeEmbyServer()
+        conn = self._conn(srv)
+
+        # 1. Empty profile (0 items) stays sync_state == 'local' (no pending spam, no POST /emby/Collections)
+        c_empty = cs.create_collection({"name": "Zeitreise", "description": "Epochen"})[0]
+        res_empty = conn.reconcile_collection(c_empty["id"])
+        self.assertEqual((res_empty["ok"], res_empty["state"], res_empty.get("deferred_empty")), (True, "local", True))
+        self.assertNotIn(("POST", "/emby/Collections"), [(c[0], c[1]) for c in srv.calls])
+        c_after = cs.get_collection(c_empty["id"])
+        self.assertEqual((c_after["sync_state"], c_after["emby_id"], c_after["pending_conflict"]), ("local", None, None))
+        self.assertIn("sobald der erste Titel zugewiesen ist", c_after["connector_hint"])
+
+        # reconcile_all counts 0 pending and 0 failed[] for empty profiles on stock
+        rep_all = conn.reconcile_all()
+        self.assertEqual((rep_all["pending"], rep_all["failed"]), (0, []))
+
+        # 2. Outbox-only item (before NAS transfer) also stays sync_state == 'local' with NAS-transfer hint
+        out_nfo = self._wf(os.path.join(self.outbox_dir, "Filme", "Out1", "Out1.nfo"), "<movie><title>Out1</title></movie>")
+        cs.update_collection_sync_metadata(c_empty["id"], items=[{"nfo_path": out_nfo, "media_type": "movie", "title": "Out1"}])
+        res_out = conn.reconcile_collection(c_empty["id"])
+        self.assertEqual((res_out["ok"], res_out["state"]), (True, "local"))
+        self.assertEqual(cs.get_collection(c_empty["id"])["connector_hint"], "Wartet auf NAS-Transfer für zugewiesene Titel.")
+
+        # 3. Unlinked collision sets pending_conflict; when colliding Emby BoxSet vanishes, next reconcile clears pending_conflict
+        c_coll = cs.create_collection({"name": "KollisionLeer"})[0]
+        srv.boxsets["bs-existing"] = {
+            "Id": "bs-existing", "Name": "KollisionLeer", "Overview": "", "Type": "BoxSet",
+            "ProviderIds": {}, "ImageTags": {}, "BackdropImageTags": [],
+        }
+        res_coll = conn.reconcile_collection(c_coll["id"])
+        self.assertEqual((res_coll["state"], res_coll["conflict_kind"]), ("conflict", "unlinked_collision"))
+        del srv.boxsets["bs-existing"]
+        res_cleared = conn.reconcile_collection(c_coll["id"])
+        c_coll_after = cs.get_collection(c_coll["id"])
+        self.assertEqual((res_cleared["state"], c_coll_after["sync_state"], c_coll_after["pending_conflict"]), ("local", "local", None))
+
+        # 4. emby_deleted + keep_local with 0 items clears emby_id & pending_conflict and falls back to 'local' without HTTP 500
+        c_del0 = cs.create_collection({"name": "GeloeschtLeer"})[0]
+        cs.update_collection_sync_metadata(c_del0["id"], emby_id="bs-gone", sync_state="synced")
+        self.assertEqual(conn.reconcile_collection(c_del0["id"])["conflict_kind"], "emby_deleted")
+        r_keep0 = conn.resolve_conflict(c_del0["id"], "keep_local")
+        self.assertEqual(
+            (r_keep0["collection"]["sync_state"], r_keep0["collection"]["emby_id"], r_keep0["collection"]["pending_conflict"]),
+            ("local", None, None),
+        )
+
+        # 5. Real NAS item assigned before Emby finishes indexing -> sync_state == 'pending' for background retry
+        nfo_tt = self._wf(os.path.join(self.nas_root, "Filme", "MIB3", "MIB3.nfo"), "<movie><title>MIB3</title></movie>")
+        cs.sync_media_collections(nfo_tt, [{"id": c_empty["id"]}], media_type="movie", title="MIB3")
+        res_unres = conn.reconcile_collection(c_empty["id"])
+        self.assertEqual((res_unres["ok"], res_unres["state"], res_unres.get("deferred_empty")), (False, "pending", True))
+        self.assertIn("1 Titel offen", cs.get_collection(c_empty["id"])["connector_hint"])
+
+        # 6. Once Emby indexes the first item, reconcile creates the BoxSet with Ids, LockData, and seals baseline
+        srv.library_items.append({"Id": "em-mib3", "Type": "Movie", "Path": os.path.join(self.nas_root, "Filme", "MIB3", "MIB3.mkv"), "Name": "MIB3"})
+        res_ok = conn.reconcile_collection(c_empty["id"])
+        self.assertEqual(res_ok["state"], "synced")
+        c_final = cs.get_collection(c_empty["id"])
+        self.assertTrue(bool(c_final["emby_id"]))
+        self.assertEqual(c_final["last_synced"]["item_paths"], [nfo_tt])
+        self.assertTrue(c_final["last_synced"]["mw_locked"])
 
 
 if __name__ == "__main__":

@@ -244,6 +244,8 @@ class TestEmbyClientSecurity(_BaseEmbyTestCase):
             with self.assertRaises(ec.EmbyRedirectError):
                 ec.EmbyClient("http://127.0.0.1:8096", "tok123").request("GET", "/emby/System/Info")
         col, calls, server_bs = self._col("Doku - Afrika", description="Kontinent"), [], []
+        nfo_af = self._wf(self._p("Filme", "Serengeti", "Serengeti.nfo"), "<movie><title>Serengeti</title></movie>")
+        self._upd(col["id"], items=[{"nfo_path": nfo_af, "media_type": "doku", "title": "Serengeti"}])
 
         def fake_json(m, ep_, *, params=None, json_body=None):
             calls.append((m, ep_))
@@ -251,7 +253,13 @@ class TestEmbyClientSecurity(_BaseEmbyTestCase):
                 p = params or {}
                 if p.get("Ids") == "bs-77":
                     return {"Items": list(server_bs)}
-                return {"Items": list(server_bs)} if p.get("IncludeItemTypes") == "BoxSet" else {"Items": []}
+                if p.get("ParentId") == "bs-77":
+                    return {"Items": []}
+                return (
+                    {"Items": list(server_bs)}
+                    if p.get("IncludeItemTypes") == "BoxSet"
+                    else {"Items": [{"Id": "mv-af", "Type": "Movie", "Path": self._p("Filme", "Serengeti", "Serengeti.mkv"), "Name": "Serengeti"}]}
+                )
             if m == "POST" and ep_ == "/emby/Collections":
                 server_bs.append({"Id": "bs-77", "Name": "Doku - Afrika", "Type": "BoxSet"})
                 raise ec.EmbyConnectionError("Read timed out")
