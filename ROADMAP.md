@@ -3000,3 +3000,30 @@ Klein bis mittel (Frontend-/Text- & UX-Polishing in `index.html`, `app.js`, CSS 
 
 ### Aufwand (grob)
 Klein bis mittel (1–2 Gate-A2-Etappen).
+
+---
+
+## 124. Serien-Assistent: Sichtbare Artwork-Vorauswahl & lückenloser Bild-Fallback ohne manuelles Durchklicken
+
+- [ ] **Status:** offen
+
+**Einordnung / Priorität:** Mittel bis hoch — direkter Handtest-/Alltags-Befund von Alex nach dem Live-Gang des Serien-Assistenten (`2026-12-23`): Öffnet man Schritt 4 (*Serien-Artwork*) bei einer neuen Serie oder neuen Staffel (ohne bestehendes NAS-Bild), ist in keinem der Reiter (*Serien-Poster*, *Staffel-Poster*, *Hintergrundbild*, *Logo*) ein Bild sichtbar vorausgewählt, und bei Nicht-TMDb/TVDB-Quellen landen ohne manuelles Durchklicken tatsächlich keine Haupt-Serienbilder im Zielordner.
+
+**Beobachtete Ursachen im Ist-Code (`gui/static/js/series_wizard.js`, `gui/mw_metadata.py`):**
+1. **Keine sichtbare Vorauswahl im Artwork-Raster (`gui/static/js/series_wizard.js:312, 490–492, 720–727, 747–749, 836–878`):**
+   - Im Gegensatz zum Film-/Doku-Assistenten (`gui/static/js/film_wizard.js:3651–3672`), der nach `/api/artwork/candidates` automatisch den ersten Kandidaten (`validItems[0]` bzw. bei Dokus optional die ersten `2` Hintergrundbilder) als sichtbare Vorauswahl (`✓` / blauer Auswahlrahmen) setzt, belässt `series_wizard.js` Rollen ohne NAS-Bestand auf `{ mode: "auto" }` (bzw. `{ mode: "auto", items: [] }` bei `backdrop`).
+   - Dadurch ist im Raster keine Kachel markiert, beim Hintergrundbild steht *„Ausgewählt: 0 / 10“*, und für den Nutzer ist nicht erkennbar, ob überhaupt ein Bild übernommen wird oder welches.
+2. **Echte Bild-Lücke ohne manuelles Durchklicken bei Nicht-TMDb/TVDB-Quellen & Stepper-Direktsprung (`gui/mw_metadata.py:1788–1793, 3432–3563`):**
+   - Während `season_posters` (`apply_season_poster_overrides`, `gui/mw_metadata.py:2074–2145`) und `episode_thumbs` (`_apply_episode_thumb_or_fallback`, `gui/workers/processor.py:68–104`) bei `mode == "auto"` bereits einen Online- + Video-Szenen-Fallback besitzen, überspringt `apply_series_artwork_overrides` (`gui/mw_metadata.py:1792`) `mode == "auto"` für `poster`, `backdrop` und `logo` vollständig.
+   - `_generate_tvshow_nfo_core` (`gui/mw_metadata.py:3432–3563`) lädt Standard-Serienbilder jedoch ausschließlich für `tmdb_tv`, `tmdb_tv_en` und `tvdb` — bei `mediathek`, `fernsehserien`, `tvmaze`, `manual`, `ytdlp`/`youtube`/`ytdlp_movie`, `wikipedia` oder `imdb_tv` (typisch bei Doku-Serien) liefert es `{"poster": False, "fanart": False}` zurück. Klickt der Nutzer dort nicht jeden Reiter einzeln an (oder springt per Stepper direkt von Schritt 3 zu Schritt 5), landen trotz vorhandener Kandidaten aus Senderbildern, `pairedHit` (TMDb/TVDB) oder Video-Szenen weder `poster.jpg` noch `fanart.jpg` im Serienordner.
+
+**Ziel & geplante Umsetzung:**
+1. **Sichtbare Kandidaten-Vorauswahl in Schritt 4 analog zum Film-/Doku-Assistenten (`gui/static/js/series_wizard.js`):**
+   - Sobald `/api/artwork/candidates` geladen wird und für eine Rolle noch kein NAS-Bestandsbild (`keep`) existiert und der Nutzer noch nicht bewusst *„Kein neues Bild laden“* (`none`) oder ein eigenes Bild gewählt hat (`!explicit`), automatisch den ersten verfügbaren Kandidaten (`cands[0]`; bei Doku-Serien-Hintergrundbildern mit `recommended_backdrop_count >= 2` optional die ersten `2` Szenen/Bilder) sichtbar vorauswählen — für *Serien-Poster*, *Hintergrundbild*, *Logo* und für aktiv zugeordnete Staffeln beim *Staffel-Poster* (reine Vergleichs-/Bestandsstaffeln aus dem Staffel-Wechsler bleiben wie bisher unangetastet auf `keep`/`none`).
+   - Beim Wechsel über `↻ Andere Video-Szene` unberührte (`!explicit`) Video-Szenen-Vorauswahlen sauber auf den neuen Kandidaten nachführen; *„Kein neues Bild laden“* bleibt als explizite Abwahl jederzeit verfügbar.
+   - In Schritt 5 (*Übersicht & Start*) analog zu `#mw-sw-ep-thumbs-summary` eine kurze, klarsprachliche Artwork-Zusammenfassung für Serien-/Staffel-Bilder ergänzen, damit vor dem Start sofort sichtbar ist, welche Bilder behalten, neu geladen oder weggelassen werden.
+2. **Backend-Fallback für `mode == "auto"` bei allen Providern & bei übersprungenem Schritt 4 (`gui/mw_metadata.py`, `gui/workers/processor.py`):**
+   - Springt der Nutzer per Stepper von Schritt 3 direkt zu Schritt 5 (ohne dass `/api/artwork/candidates` im Browser geöffnet wurde) oder bleibt eine Rolle auf `mode == "auto"`, im Backend für neue Serien ohne vorhandenes `poster`/`fanart` auch bei Nicht-TMDb/TVDB-Providern (`mediathek`, `fernsehserien`, `tvmaze`, `manual`, `wikipedia`, `imdb_tv`, `ytdlp`) einen automatischen Fallback aus Senderbild / aufgelöstem Quertreffer bzw. `2:3`-/`16:9`-Video-Szene aus der ersten verarbeiteten Folge erzeugen (unter striktem Schutz bestehender NAS-Bilder).
+
+### Aufwand (grob)
+Klein bis mittel (Vorauswahl-Logik + Schritt-5-Statuszeile in `gui/static/js/series_wizard.js` + `mode == "auto"`-Fallback für Nicht-TMDb/TVDB-Serien in `gui/mw_metadata.py`/`gui/workers/processor.py` + Frontend-/Backend-Regressionstests).
