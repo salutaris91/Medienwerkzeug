@@ -1,3 +1,14 @@
+---
+kind: plan
+status: approved
+roadmap_item: "124"
+session: 2026-12-23-roadmap-124-series-artwork
+approved_by: alex
+approved_on: 2026-12-23
+approval_quote: "Ja Go. Reviewer sollte deep seek sein"
+source: code
+---
+
 # Briefing — `ROADMAP #124` (Ansatz A): Serien-Assistent Artwork-Vorauswahl, Auto-Fallback ohne Durchklicken & Multi-Backdrop-NAS-Vorschau
 
 - **Stand / Basis:** `main` (`9a0a737`), Branch `feat/roadmap-124-series-artwork` (Commit 1 = `#215`-Huckepack in `VERLAUF.md`)
