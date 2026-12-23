@@ -260,3 +260,67 @@ test('E4-AK2, E4-AK3 & E4-AK4: Live NAS preview tile, episode nas_preview_url + 
   const css = readRepo('gui/static/style.css');
   assert.match(css, /\.mw-sw-art-sticky-head\s*\{[^}]*position:\s*sticky[^}]*top:\s*0\b[^}]*background:\s*var\(--bg-surface\)/);
 });
+
+test('E4-AK4 follow-up: importing only Season 2 shows Season 1 (auf NAS) & Season 2 (aktuell) pills for cross-season poster comparison and optional harmonization', async () => {
+  const { doc, $ } = createMockDom();
+  const s2Files = ['Dark.S02E01.mkv', 'Dark.S02E02.mkv'];
+  const wiz = createSeriesWizard({
+    document: doc,
+    fetch: (url, opts) => {
+      const u = String(url), b = opts?.body ? JSON.parse(opts.body) : null;
+      if (u.includes('/series/detect')) {
+        return jr({
+          found: true, provider: 'tmdb_tv', show_id: '70523', show_name: 'Dark', folder_found: true,
+          media_server: 'emby', supports_season_posters: true,
+          existing_seasons: ['Staffel 1', 'Extras 5'],
+          existing_artwork: { poster: 'poster.jpg', backdrop: 'fanart.jpg', backdrop_count: 1, logo: null, season_posters: { '1': 'season01.jpg' } },
+        });
+      }
+      if (u.includes('/metadata/fetch')) return jr({ provider_order: ['tmdb_tv'], providers: { tmdb_tv: { provider: 'tmdb_tv', show_id: '70523', status: 'ok', fields: { title: 'Dark', year: '2017', plot: '', fsk: '16', genres: [] } } } });
+      if (u.includes('/fetch-episodes')) return jr({ S02E01: { title: 'Anfänge', season: 2, episode: 1 }, S02E02: { title: 'Clausen', season: 2, episode: 2 } });
+      if (u.includes('/match-episodes')) return jr({ matches: { 'Dark.S02E01.mkv': 'S02E01', 'Dark.S02E02.mkv': 'S02E02' } });
+      if (u.includes('/artwork/candidates')) {
+        return jr({
+          media_server: 'emby', supports_season_posters: true,
+          posters: [], backdrops: [], logos: [],
+          season_posters: [{ url: `${TMDB}original/s${b?.season || 2}_match.jpg`, thumb_url: `${TMDB}w185/s${b?.season || 2}_match.jpg`, source: 'tmdb', season: b?.season || 2, width: 680, height: 1000 }],
+        });
+      }
+      if (u.includes('/preview_process')) return jr({ destination: 'NAS: /Serien/Dark/Staffel 2', renames: [], subs: [], junk: [] });
+      return jr({ profiles: [], duplicate: null });
+    },
+  });
+
+  await wiz.open({ projectName: 'Dark.S02', files: s2Files });
+  wiz.goToStep(4); await tick(25);
+  $('mw-sw-art-tab-season_poster').click(); await tick(25);
+
+  // Starts on currently imported Season 2 ("Staffel 2 (aktuell)") while also offering "Staffel 1 (auf NAS)" (and ignoring "Extras 5")
+  const pills = $('mw-sw-artwork-shell').querySelectorAll('[data-art-season-pick]');
+  assert.deepStrictEqual(pills.map((p) => p.textContent), ['Staffel 1 (auf NAS)', 'Staffel 2 (aktuell)']);
+  assert.strictEqual(pills[1].getAttribute('aria-pressed'), 'true');
+  assert.ok($('mw-sw-artwork-shell').textContent.includes('season02.jpg'));
+
+  // Jump to Season 1 to inspect existing NAS poster ("Aktuell auf NAS (season01.jpg)")
+  pills[0].click(); await tick(25);
+  assert.ok($('mw-sw-artwork-shell').textContent.includes('Vergleich / Bestand'));
+  assert.ok($('mw-sw-artwork-shell').textContent.includes('season01.jpg'));
+  const s1Tiles = $('mw-sw-art-panel').querySelectorAll('.mw-sw-art-tile');
+  assert.strictEqual(s1Tiles.length, 2);
+  assert.ok(s1Tiles[0].textContent.includes('Aktuell auf NAS'));
+
+  // Merely peeking at Season 1 leaves Season 1 untouched ("keep") and Season 2 on "auto"
+  assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides.season_posters, {
+    '1': { mode: 'keep' },
+    '2': { mode: 'auto' },
+  });
+
+  // Optionally selecting a matching poster on Season 1 updates Season 1 as well
+  $('mw-sw-art-panel').querySelector('[data-art-role="season_poster"][data-art-idx="0"]').click();
+  assert.ok($('mw-sw-artwork-shell').textContent.includes('wird mit angepasst'));
+  assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides.season_posters, {
+    '1': { mode: 'url', url: `${TMDB}original/s1_match.jpg` },
+    '2': { mode: 'auto' },
+  });
+  wiz.destroy();
+});

@@ -488,7 +488,7 @@ export function createSeriesWizard(initOptions = {}) {
     const invalidatePreviewPrefetch = () => { state.previewPrefetchKey = ""; state.previewPrefetchData = null; state.previewPrefetchPromise = null; };
     const getVisibleArtTabs = () => ALL_ART_TABS.filter(([id]) => id !== "season_poster" || state.supportsSeasonPosters !== false);
     const defaultRoleSel = (r) => { const m = state.existingArtwork?.[r] ? "keep" : "auto"; return r === "backdrop" ? { mode: m, items: [] } : { mode: m }; };
-    const defaultSeasonPosterSel = (s) => ({ mode: state.existingArtwork?.season_posters?.[String(s)] ? "keep" : "auto" });
+    const defaultSeasonPosterSel = (s) => ({ mode: state.existingArtwork?.season_posters?.[String(s)] ? "keep" : (getActiveMappedSeasons().includes(Number(s)) ? "auto" : "none") });
     const setBackdropItems = (items) => { state.artSelections.backdrop = items.length ? { mode: items.length >= 2 ? "multi" : items[0].mode, items } : defaultRoleSel("backdrop"); };
     const syncExistingArtworkDefaults = () => {
         for (const r of ART_ROLES) if (state.existingArtwork?.[r] && (!state.artSelections[r] || state.artSelections[r].mode === "auto")) state.artSelections[r] = defaultRoleSel(r);
@@ -503,6 +503,27 @@ export function createSeriesWizard(initOptions = {}) {
         }
     };
 
+    function parseExistingSeasonLabel(raw) {
+        const t = String(raw ?? "").trim();
+        if (!t) return null;
+        if (/^specials$/i.test(t)) return 0;
+        if (/^\d+$/.test(t)) return parseInt(t, 10);
+        const m = t.match(/^(?:staffel|season)\s*(\d+)$/i);
+        return m ? parseInt(m[1], 10) : null;
+    }
+
+    function getExistingNasSeasonSet() {
+        const set = new Set();
+        for (const lbl of (state.existingSeasons || [])) {
+            const n = parseExistingSeasonLabel(lbl);
+            if (Number.isFinite(n) && n >= 0) set.add(n);
+        }
+        for (const k of Object.keys(state.existingArtwork?.season_posters || {})) {
+            if (/^\d+$/.test(k) && state.existingArtwork.season_posters[k]) set.add(parseInt(k, 10));
+        }
+        return set;
+    }
+
     function getActiveMappedSeasons() {
         const set = new Set();
         for (const e of getMappedEpisodeEntries()) {
@@ -513,9 +534,25 @@ export function createSeriesWizard(initOptions = {}) {
         return Array.from(set).sort((a, b) => a - b);
     }
 
+    function getSelectableArtSeasons() {
+        const mapped = getActiveMappedSeasons();
+        const set = new Set([...mapped, ...getExistingNasSeasonSet()]);
+        for (const k of Object.keys(state.artSelections?.season_posters || {})) {
+            if (/^\d+$/.test(k)) set.add(parseInt(k, 10));
+        }
+        for (const s of mapped) {
+            if (s >= 2 && s <= 25) {
+                for (let prev = 1; prev < s; prev++) set.add(prev);
+            }
+        }
+        return Array.from(set).sort((a, b) => a - b);
+    }
+
     function ensureActiveArtSeason() {
-        const seasons = getActiveMappedSeasons();
-        if (!seasons.includes(state.activeArtSeason)) state.activeArtSeason = seasons[0];
+        const selectable = getSelectableArtSeasons(), mapped = getActiveMappedSeasons();
+        if (!state.userPickedArtSeason || !selectable.includes(state.activeArtSeason)) {
+            state.activeArtSeason = mapped[0] ?? selectable[0] ?? 1;
+        }
         return state.activeArtSeason;
     }
 
@@ -540,7 +577,7 @@ export function createSeriesWizard(initOptions = {}) {
     }
 
     function resetArtworkState() {
-        Object.assign(state, { activeArtTab: "poster", artCandidates: null, artLoaded: false, artLoading: false, artError: "", artUploadError: "", artSceneOffset: 0, seasonPosterCandidates: {}, seasonPosterLoading: false, activeArtSeason: Math.max(0, parseInt(state.season, 10) || 1), epThumbsLoaded: false, epThumbsLoading: false, epThumbsBusyAll: false });
+        Object.assign(state, { activeArtTab: "poster", artCandidates: null, artLoaded: false, artLoading: false, artError: "", artUploadError: "", artSceneOffset: 0, seasonPosterCandidates: {}, seasonPosterLoading: false, activeArtSeason: Math.max(0, parseInt(state.season, 10) || 1), userPickedArtSeason: false, epThumbsLoaded: false, epThumbsLoading: false, epThumbsBusyAll: false });
         for (const r of ART_ROLES) state.artSelections[r] = defaultRoleSel(r);
         state.artSelections.season_posters = {};
         syncExistingArtworkDefaults();
@@ -548,6 +585,7 @@ export function createSeriesWizard(initOptions = {}) {
     }
 
     function invalidateEpisodeThumb(file = null) {
+        if (!file) state.userPickedArtSeason = false;
         if (file) {
             const ep = state.epThumbs.get(file);
             if (ep && ep.source !== "upload") state.epThumbs.delete(file);
@@ -595,18 +633,21 @@ export function createSeriesWizard(initOptions = {}) {
             else out[r] = { mode: state.existingArtwork?.[r] ? "keep" : "auto" };
         }
         if (state.supportsSeasonPosters !== false) {
-            const spSel = state.artSelections.season_posters || {};
+            const spSel = state.artSelections.season_posters || {}, mappedSet = new Set(getActiveMappedSeasons());
             const allSeasons = Array.from(new Set([
-                ...getActiveMappedSeasons(),
+                ...mappedSet,
                 ...Object.keys(spSel).map((k) => parseInt(k, 10)).filter((n) => Number.isFinite(n) && n >= 0),
             ])).sort((a, b) => a - b);
             const spOut = {};
             for (const sNum of allSeasons) {
                 const sKey = String(sNum);
                 const s = spSel[sKey] || defaultSeasonPosterSel(sNum);
+                const isExplicit = (s.mode === "upload" && s.data_url) || (s.mode === "staged" && s.id) || (s.mode === "url" && s.url);
+                const hasEx = Boolean(state.existingArtwork?.season_posters?.[sKey]);
+                if (!mappedSet.has(sNum) && !hasEx && !isExplicit) continue;
                 if (s.mode === "keep" || s.mode === "none") spOut[sKey] = { mode: s.mode };
-                else if ((s.mode === "upload" && s.data_url) || (s.mode === "staged" && s.id) || (s.mode === "url" && s.url)) spOut[sKey] = serializeArtItem(s);
-                else spOut[sKey] = { mode: state.existingArtwork?.season_posters?.[sKey] ? "keep" : "auto" };
+                else if (isExplicit) spOut[sKey] = serializeArtItem(s);
+                else spOut[sKey] = { mode: hasEx ? "keep" : "auto" };
             }
             out.season_posters = spOut;
         }
@@ -788,7 +829,10 @@ export function createSeriesWizard(initOptions = {}) {
         const isSeason = role === "season_poster";
         const activeSeason = isSeason ? ensureActiveArtSeason() : null;
         const sKey = isSeason ? String(activeSeason) : "";
-        const seasons = isSeason ? getActiveMappedSeasons() : [];
+        const seasons = isSeason ? getSelectableArtSeasons() : [];
+        const mappedSet = isSeason ? new Set(getActiveMappedSeasons()) : null;
+        const nasSeasonSet = isSeason ? getExistingNasSeasonSet() : null;
+        const hasCompareSeasons = Boolean(isSeason && seasons.some((s) => !mappedSet.has(s)));
         const sel = isSeason ? ((state.artSelections.season_posters || {})[sKey] || defaultSeasonPosterSel(activeSeason)) : (state.artSelections[role] || defaultRoleSel(role));
         const ex = isSeason ? (state.existingArtwork?.season_posters?.[sKey] || null) : (state.existingArtwork?.[role] || null);
         const cands = isSeason ? (state.seasonPosterCandidates[sKey] || []) : (state.artCandidates?.[`${role}s`] || []);
@@ -801,13 +845,25 @@ export function createSeriesWizard(initOptions = {}) {
         const exExtra = role === "backdrop" && state.existingArtwork?.backdrop_count > 1 ? ` (+${state.existingArtwork.backdrop_count - 1})` : "";
         const keepBtn = ex ? actBtn("keep", `✓ Vorhandenes Bild auf NAS behalten (${escapeHTML(ex)}${exExtra})`, sel.mode === "keep") : "";
         const sceneBtn = (state.artCandidates?.has_video_scenes || cands.some((c) => c?.staged_id)) ? actBtn("next-scene", `↻ Andere Video-Szene (${state.artSceneOffset + 1}/5)`, false) : "";
+        const fmtPill = (s) => {
+            const base = s === 0 ? "Specials" : `Staffel ${s}`;
+            if (!hasCompareSeasons) return base;
+            return mappedSet.has(s) ? `${base} (aktuell)` : (nasSeasonSet.has(s) ? `${base} (auf NAS)` : base);
+        };
         const seasonPills = isSeason && seasons.length > 1
-            ? `<div class="mw-sw-art-season-pills" role="group" aria-label="Staffel wählen">${seasons.map((s) => `<button type="button" class="mw-sw-art-season-btn${s === activeSeason ? " is-active" : ""}" data-art-season-pick="${s}" aria-pressed="${s === activeSeason ? "true" : "false"}">${s === 0 ? "Specials" : `Staffel ${s}`}</button>`).join("")}</div>`
+            ? `<div class="mw-sw-art-season-pills" role="group" aria-label="Staffel wählen">${seasons.map((s) => `<button type="button" class="mw-sw-art-season-btn${s === activeSeason ? " is-active" : ""}" data-art-season-pick="${s}" aria-pressed="${s === activeSeason ? "true" : "false"}">${escapeHTML(fmtPill(s))}</button>`).join("")}</div>`
             : "";
+        const seasonBaseLbl = activeSeason === 0 ? "Specials" : `Staffel ${activeSeason}`;
+        const seasonTargetLbl = `Zieldatei (${escapeHTML(SERVER_LABELS[state.mediaServer] || state.mediaServer)}): ${escapeHTML(getPreferredSeasonPosterFilename(activeSeason))}`;
+        const seasonHintText = isSeason && !mappedSet.has(activeSeason)
+            ? (["url", "staged", "upload"].includes(sel.mode)
+                ? `${seasonBaseLbl} (wird mit angepasst) · ${seasonTargetLbl}`
+                : `${seasonBaseLbl} (Vergleich / Bestand) · ${seasonTargetLbl} — bleibt unverändert, solange du kein Bild wählst`)
+            : `${seasonBaseLbl} · ${seasonTargetLbl}`;
         const roleHint = role === "poster"
             ? `<div class="mw-sw-art-role-hint">Hauptposter für die gesamte Serie (nicht das Staffelposter).</div>`
             : isSeason
-                ? `<div class="mw-sw-art-role-hint">${activeSeason === 0 ? "Specials" : `Staffel ${activeSeason}`} · Zieldatei (${escapeHTML(SERVER_LABELS[state.mediaServer] || state.mediaServer)}): ${escapeHTML(getPreferredSeasonPosterFilename(activeSeason))}</div>`
+                ? `<div class="mw-sw-art-role-hint">${seasonHintText}</div>`
                 : "";
         const toolbar = `${roleHint}<div class="mw-sw-art-toolbar">${seasonPills}${keepBtn}${actBtn("none", "Kein neues Bild laden", sel.mode === "none")}<label class="btn btn-secondary btn-sm mw-sw-art-upload-label">Eigenes Bild hochladen<input type="file" class="mw-sw-art-upload-input" data-art-role="${role}" accept="${IMG_ACCEPT}"></label>${sceneBtn}${role === "backdrop" ? `<span class="mw-sw-chip mw-sw-chip-neutral" id="mw-sw-art-backdrop-count">Ausgewählt: ${multi.length} / ${MAX_MULTI_BACKDROPS}</span>` : ""}</div>`;
 
@@ -1517,7 +1573,7 @@ export function createSeriesWizard(initOptions = {}) {
     on("mw-sw-search-results", "click", (e) => { const b = e.target?.closest?.(".mw-sw-select-hit-btn"); const it = b ? state.searchResults[Number(b.getAttribute("data-idx"))] : null; if (it) { state.fasttrackActive = false; selectShowHit(it, { jumpToStep: 2, markDirty: true }); } });
     on("mw-sw-nas-folder", "input", () => { state.isDirty = true; invalidateEpisodeThumb(); });
     on("mw-sw-fasttrack-change-btn", "click", () => goToStep(1));
-    on("mw-sw-season-input", "change", () => { state.season = parseInt($("mw-sw-season-input").value, 10) || 1; state.isDirty = true; });
+    on("mw-sw-season-input", "change", () => { state.season = parseInt($("mw-sw-season-input").value, 10) || 1; state.userPickedArtSeason = false; state.isDirty = true; });
     on("mw-sw-all-seasons", "change", () => { state.allSeasons = Boolean($("mw-sw-all-seasons").checked); state.isDirty = true; loadEpisodesAndMatch({ autoMatch: true }); });
     on("mw-sw-load-episodes-btn", "click", () => { state.season = parseInt($("mw-sw-season-input")?.value || "1", 10) || 1; loadEpisodesAndMatch({ autoMatch: true }); });
     on("mw-sw-automatch-btn", "click", () => runAutoMatch());
@@ -1558,6 +1614,7 @@ export function createSeriesWizard(initOptions = {}) {
         const spPick = hit("[data-art-season-pick]");
         if (spPick) {
             const sNum = Math.max(0, parseInt(spPick.getAttribute("data-art-season-pick") || "1", 10) || 0);
+            state.userPickedArtSeason = true;
             state.activeArtSeason = sNum; state.artUploadError = ""; renderArtworkShell();
             loadSeasonPosterCandidates(sNum);
             return;
