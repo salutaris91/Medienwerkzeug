@@ -3041,7 +3041,7 @@ Klein bis mittel (Vorauswahl-Logik, Multi-Backdrop-NAS-Kacheln + Schritt-5-Statu
 
 ## 125. H.265-Konvertierung & Größenprognose: Mehrspur-Erhalt (alle Audio-/Untertitelspuren), mehrteilige Stichprobe & „Lohnt sich kaum“-Hinweis
 
-- [ ] **Status:** offen
+- [x] **Status:** erledigt (2026-12-24 — Ansatz A inkl. frühem Schritt-1-Prefetch umgesetzt: `probe_conversion_streams()`, `attached_pic`-sicheres `.mkv`-Mehrspur-Mapping `-map 0:V:0`/`0:a?`/`0:s?`/`0:t?` samt `mov_text`→`srt`, `-map_metadata 0`/`-map_chapters 0` & `V:0`-Angleichung in `gui/workers/processor.py`; 3-Punkt-Stichprobe `20 % / 50 % / 80 %` mit `35 s`-Budget, VAAPI→`libx265`- & transparentem Verlaufs-Fallback via `estimate_conversion_details()`/`ConversionEstimateRatio` in `gui/core/media.py`; `realpath`/`commonpath`/Symlink-Confinement, Rate Limiting (`20/60 s`) & Parallelitäts-Semaphore (`2`) in `POST /api/estimate-conversion` samt `API.md`; `formatConversionEstimate()` in `gui/static/js/format.js`, früher Schritt-1-Prefetch bei `codecChecked && hasInefficientCodec` & Größenprognose in Schritt 4 (`film_wizard.js`) sowie Schritt 5 (`series_wizard.js`), 5-Theme-WCAG-AA-Kontraste + `forced-colors` in `style.css` und synchrones `?v=161`)
 
 **Einordnung / Priorität:** Mittel bis hoch — Praxisbefund von Alex beim Verarbeiten eines zweisprachigen Blu-ray-Rips (`German.DTS.DL.1080p.BluRay.x264`, `9,16 GB`, Qualitätsstufe `70`, Prognose `9,16 GB → ~8,81 GB (-4 %)` am `2026-12-23`):
 1. Bei mehrsprachigen Filmen und Serienfolgen (`DL` / *Dual Language* oder mehrere Untertitelspuren) lässt die aktuelle H.265-Konvertierung die zweite Tonspur sowie zusätzliche Untertitelspuren stillschweigend weg, weil `ffmpeg` ohne explizites Spur-Mapping aufgerufen wird.
