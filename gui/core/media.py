@@ -5,6 +5,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from . import utils
 
@@ -43,7 +44,7 @@ def get_historical_ratio(quality, codec="hevc_libx265"):
     # Default fallbacks based on quality
     try:
         q_val = int(quality)
-    except ValueError:
+    except (ValueError, TypeError):
         q_val = 60
         
     # Standard logic: higher quality factor -> less compression -> higher ratio
@@ -119,7 +120,56 @@ def get_quality_mapping_info(quality):
     """Gibt Details über den für einen Qualitätswert genutzten Encoder-Parameter zurück."""
     return resolve_encoder_and_quality(quality)
 
-def build_hevc_ffmpeg_cmd(input_path, output_path, quality, start_sec=None, duration=None, force_software=False):
+def probe_conversion_streams(filepath):
+    """
+    Ermittelt Audio-Anzahl, Untertitel-Codecs (in Untertitel-Stream-Reihenfolge)
+    und attached_pic-Status einer real existierenden Datei per einzelnem ffprobe-Aufruf.
+    Gibt None zurück, falls die Datei nicht existiert oder ffprobe fehlschlägt.
+    """
+    if not filepath or not isinstance(filepath, str) or not os.path.isfile(filepath):
+        return None
+    try:
+        cmd = [
+            "ffprobe", "-v", "quiet",
+            "-print_format", "json",
+            "-show_streams",
+            filepath,
+        ]
+        out = subprocess.check_output(cmd, text=True, timeout=10)
+        data = json.loads(out) or {}
+        audio_count = 0
+        subtitle_codecs = []
+        has_attached_pic = False
+        for stream in data.get("streams", []):
+            codec_type = (stream.get("codec_type") or "").strip().lower()
+            if codec_type == "audio":
+                audio_count += 1
+            elif codec_type == "subtitle":
+                subtitle_codecs.append((stream.get("codec_name") or "").strip().lower())
+            elif codec_type == "video":
+                if (stream.get("disposition") or {}).get("attached_pic") == 1:
+                    has_attached_pic = True
+        return {
+            "audio_count": audio_count,
+            "subtitle_codecs": subtitle_codecs,
+            "subtitle_count": len(subtitle_codecs),
+            "has_attached_pic": has_attached_pic,
+        }
+    except Exception as e:
+        print(f"Error probing conversion streams for {filepath}: {e}")
+        return None
+
+
+def build_hevc_ffmpeg_cmd(
+    input_path,
+    output_path,
+    quality,
+    start_sec=None,
+    duration=None,
+    force_software=False,
+    stream_info=None,
+    include_attachments=None,
+):
     """
     Erstellt das passende FFmpeg-Kommando zur H.265 (HEVC)-Konvertierung basierend auf der Plattform.
 
@@ -127,6 +177,11 @@ def build_hevc_ffmpeg_cmd(input_path, output_path, quality, start_sec=None, dura
     - Andere Plattformen (Docker, Linux):
       - Falls Hardware (/dev/dri/renderD*) vorhanden und force_software=False: VAAPI Hardware-Encoding
       - Sonst: libx265 (Software-Encoding) mit Qualitäts-Mapping
+    - Verlustfreier Mehrspur-Erhalt in .mkv: exakt 1 echter Videostream (-map 0:V:0 ohne attached_pic),
+      alle Audio- (-map 0:a?), Untertitel- (-map 0:s?), Schrift- (-map 0:t?, bei Vollkonvertierung),
+      Metadaten- und Kapitelspuren, mit gezielter mov_text -> srt Konvertierung für Matroska-Kompatibilität.
+    - Bei Stichproben-Clips (start_sec oder duration gesetzt) werden Attachments (-map 0:t?) per Default
+      ausgelassen, damit fixe Font-Dateien die zeitbasierte Größen-Hochrechnung nicht verzerren.
     """
     res = resolve_encoder_and_quality(quality, force_software=force_software)
     encoder = res["encoder"]
@@ -134,24 +189,42 @@ def build_hevc_ffmpeg_cmd(input_path, output_path, quality, start_sec=None, dura
     vaapi_device = res["vaapi_device"]
     use_mac_hw = (encoder == "hevc_videotoolbox")
 
+    if include_attachments is None:
+        include_attachments = (start_sec is None and duration is None)
+
+    if stream_info is None and input_path and os.path.isfile(input_path):
+        stream_info = probe_conversion_streams(input_path)
+
     cmd = []
     if use_mac_hw:
         cmd.extend(["caffeinate", "-i", "-s"])
-        
+
     cmd.append("ffmpeg")
     cmd.append("-nostdin")
-    
+
     if vaapi_device:
         cmd.extend(["-vaapi_device", vaapi_device])
-        
+
     if start_sec is not None:
         cmd.extend(["-ss", str(round(start_sec, 2))])
-        
+
     cmd.extend(["-i", input_path])
-    
+
     if duration is not None:
         cmd.extend(["-t", str(duration)])
-        
+
+    cmd.extend([
+        "-map", "0:V:0",
+        "-map", "0:a?",
+        "-map", "0:s?",
+    ])
+    if include_attachments:
+        cmd.extend(["-map", "0:t?"])
+    cmd.extend([
+        "-map_metadata", "0",
+        "-map_chapters", "0",
+    ])
+
     if encoder == "hevc_videotoolbox":
         cmd.extend([
             "-c:v", "hevc_videotoolbox",
@@ -170,74 +243,164 @@ def build_hevc_ffmpeg_cmd(input_path, output_path, quality, start_sec=None, dura
             "-tag:v", "hvc1",
             "-crf", str(param_value)
         ])
-        
-    cmd.extend(["-c:a", "copy"])
+
+    cmd.extend(["-c:a", "copy", "-c:s", "copy"])
+    subtitle_codecs = (stream_info or {}).get("subtitle_codecs") or []
+    for sub_idx, sub_codec in enumerate(subtitle_codecs):
+        if str(sub_codec).strip().lower() == "mov_text":
+            cmd.extend([f"-c:s:{sub_idx}", "srt"])
+
     cmd.append(output_path)
     return cmd
 
-def konvertierung_schaetzen(filepath, quality, codec=None):
-    # Determine the codec that will likely be used
+
+def estimate_conversion_details(filepath, quality, codec=None):
+    """
+    Schätzt das H.265-Konvertierungsverhältnis über eine 3-Punkt-Stichprobe
+    (20 % / 50 % / 80 % je 5 s bei Videos >= 60 s; Einzelprobe bei < 60 s)
+    mit VAAPI->libx265-Fallback und transparentem Verlaufs-Fallback.
+    """
     if not codec:
-        test_cmd = build_hevc_ffmpeg_cmd(filepath, "dummy.mkv", quality)
-        codec = "hevc_vaapi" if "-vaapi_device" in test_cmd else ("hevc_videotoolbox" if "-c:v" in test_cmd and "hevc_videotoolbox" in test_cmd else "hevc_libx265")
+        enc_info = resolve_encoder_and_quality(quality)
+        enc_name = enc_info["encoder"]
+        codec = (
+            "hevc_vaapi" if enc_name == "hevc_vaapi"
+            else ("hevc_videotoolbox" if enc_name == "hevc_videotoolbox" else "hevc_libx265")
+        )
 
-    if not os.path.exists(filepath):
-        return get_historical_ratio(quality, codec)
-        
+    def _history_fallback(s_info, used_codec):
+        raw_ratio = get_historical_ratio(quality, used_codec)
+        try:
+            ratio_val = float(raw_ratio)
+            if not (0.0 < ratio_val < float("inf")):
+                raise ValueError("non-finite or non-positive ratio")
+        except (TypeError, ValueError):
+            ratio_val = 0.50
+        return {
+            "ratio": round(ratio_val, 4),
+            "method": "history_fallback",
+            "is_fallback": True,
+            "samples_count": 0,
+            "audio_tracks": s_info["audio_count"] if s_info else None,
+            "subtitle_tracks": s_info["subtitle_count"] if s_info else None,
+        }
+
+    if not filepath or not os.path.isfile(filepath):
+        return _history_fallback(None, codec)
+
+    stream_info = probe_conversion_streams(filepath)
     duration = get_video_duration(filepath)
-    size_in = os.path.getsize(filepath)
-    
-    if not duration or size_in == 0:
-        return get_historical_ratio(quality, codec)
-        
-    # Run a 15-second test encode from the middle of the video
-    start_sec = max(0.0, duration / 2.0 - 7.5)
-    
-    # Save the temporary file inside the data directory to keep it self-contained
-    temp_dir = os.path.join(utils.DATA_DIR, "temp")
-    os.makedirs(temp_dir, exist_ok=True)
-    temp_out_path = os.path.join(temp_dir, f"test_encode_{uuid.uuid4().hex}.mkv")
-    
-    test_dur = 15.0
-    
-    def run_test(force_soft):
-        cmd = build_hevc_ffmpeg_cmd(filepath, temp_out_path, quality, start_sec=start_sec, duration=test_dur, force_software=force_soft)
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
-        return res, cmd
-
     try:
-        res, used_cmd = run_test(force_soft=False)
-        
-        # Fallback if VAAPI failed
-        if res.returncode != 0 and "-vaapi_device" in used_cmd:
-            if os.path.exists(temp_out_path):
-                try: os.remove(temp_out_path)
-                except Exception: pass
-            res, used_cmd = run_test(force_soft=True)
-            codec = "hevc_libx265"
-            
-        if res.returncode == 0 and os.path.exists(temp_out_path):
-            size_out = os.path.getsize(temp_out_path)
-            if size_out > 0:
-                # Estimate ratio: output size for full duration divided by input size
-                estimated_size = (size_out / test_dur) * duration
-                estimated_ratio = estimated_size / size_in
-                
-                # Keep within sane boundaries
-                estimated_ratio = max(0.05, min(1.5, estimated_ratio))
-                return round(estimated_ratio, 4)
-    except Exception as e:
-        print(f"Error during test encode estimation: {e}")
-    finally:
-        # Clean up
-        if os.path.exists(temp_out_path):
+        size_in = os.path.getsize(filepath)
+    except OSError:
+        size_in = 0
+
+    if not duration or duration <= 0 or size_in <= 0:
+        return _history_fallback(stream_info, codec)
+
+    if duration >= 60.0:
+        sample_dur = 5.0
+        sample_plan = [
+            (max(0.0, min(duration - sample_dur, duration * frac - sample_dur / 2.0)), sample_dur)
+            for frac in (0.20, 0.50, 0.80)
+        ]
+    else:
+        sample_dur = min(15.0, max(1.0, float(duration)))
+        start_sec = max(0.0, (float(duration) - sample_dur) / 2.0)
+        sample_plan = [(start_sec, sample_dur)]
+
+    total_budget_sec = 35.0
+    deadline = time.monotonic() + total_budget_sec
+    force_soft = False
+    used_codec = codec
+    total_out_bytes = 0
+    total_sampled_dur = 0.0
+    succeeded = 0
+
+    with tempfile.TemporaryDirectory(prefix="mw_est_") as temp_dir:
+        for idx, (start_sec, cur_dur) in enumerate(sample_plan):
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                break
+            temp_out_path = os.path.join(temp_dir, f"test_encode_{idx}_{uuid.uuid4().hex}.mkv")
+
+            def run_sample(use_soft, timeout_sec):
+                cmd = build_hevc_ffmpeg_cmd(
+                    filepath,
+                    temp_out_path,
+                    quality,
+                    start_sec=start_sec,
+                    duration=cur_dur,
+                    force_software=use_soft,
+                    stream_info=stream_info,
+                )
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout_sec)
+                return res, cmd
+
             try:
-                os.remove(temp_out_path)
-            except Exception:
-                pass
-                
-    # Fallback to history if test encode failed
-    return get_historical_ratio(quality, codec)
+                per_timeout = min(15.0, remaining)
+                if force_soft:
+                    used_codec = "hevc_libx265"
+                res, used_cmd = run_sample(force_soft, per_timeout)
+
+                # Fallback if VAAPI failed
+                if not force_soft and res.returncode != 0 and "-vaapi_device" in used_cmd:
+                    if os.path.exists(temp_out_path):
+                        try:
+                            os.remove(temp_out_path)
+                        except OSError:
+                            pass
+                    force_soft = True
+                    retry_remaining = deadline - time.monotonic()
+                    if retry_remaining > 1.0:
+                        used_codec = "hevc_libx265"
+                        res, used_cmd = run_sample(True, min(15.0, retry_remaining))
+
+                if res.returncode == 0 and os.path.isfile(temp_out_path):
+                    out_size = os.path.getsize(temp_out_path)
+                    if out_size > 0:
+                        total_out_bytes += out_size
+                        total_sampled_dur += cur_dur
+                        succeeded += 1
+            except FileNotFoundError as e:
+                print(f"Error during test encode estimation: {e}")
+                break
+            except Exception as e:
+                print(f"Error during test encode estimation (sample {idx}): {e}")
+            finally:
+                if os.path.exists(temp_out_path):
+                    try:
+                        os.remove(temp_out_path)
+                    except OSError:
+                        pass
+
+    if succeeded > 0 and total_sampled_dur > 0:
+        estimated_size = (total_out_bytes / total_sampled_dur) * duration
+        estimated_ratio = max(0.05, min(1.5, estimated_size / size_in))
+        return {
+            "ratio": round(estimated_ratio, 4),
+            "method": "sample",
+            "is_fallback": False,
+            "samples_count": succeeded,
+            "audio_tracks": stream_info["audio_count"] if stream_info else None,
+            "subtitle_tracks": stream_info["subtitle_count"] if stream_info else None,
+        }
+
+    return _history_fallback(stream_info, used_codec)
+
+
+class ConversionEstimateRatio(float):
+    """float-kompatibles Konvertierungsverhältnis mit optionalen Detail-Metadaten."""
+
+    def __new__(cls, value, details=None):
+        obj = super().__new__(cls, float(value))
+        obj.details = dict(details) if isinstance(details, dict) else None
+        return obj
+
+
+def konvertierung_schaetzen(filepath, quality, codec=None):
+    details = estimate_conversion_details(filepath, quality, codec=codec)
+    return ConversionEstimateRatio(details["ratio"], details=details)
 
 def add_conversion_to_history(quality, codec, ratio, size_in=None, size_out=None, content_type=None, filename=None, resolution=None):
     import time

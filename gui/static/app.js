@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=160';
-import { cleanSeriesName } from './js/utils.js?v=160';
-import { formatBytes } from './js/format.js?v=160';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=160';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=160';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=160';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=160';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard } from './js/nfo_ui.js?v=160';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=160';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=160';
+import { applyTheme } from './js/theme.js?v=161';
+import { cleanSeriesName } from './js/utils.js?v=161';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=161';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=161';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=161';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=161';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=161';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard } from './js/nfo_ui.js?v=161';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=161';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=161';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=160';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=160';
+} from './js/nfo_editor.js?v=161';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=161';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -2261,6 +2261,7 @@ function initViews() {
                                 projectName: currentProject,
                                 isDir: projCtx.isDir,
                                 videoFilenames: projCtx.videoFilenames,
+                                videoRelpaths: projCtx.videoRelpaths,
                                 hasInefficientCodec: projCtx.hasInefficientCodec,
                                 codecChecked: projCtx.codecChecked,
                                 localMetadata: projCtx.localMetadata,
@@ -3159,23 +3160,32 @@ async function updateSizeEstimation(mediaType) {
         let totalSizeIn = 0;
         let totalSizeOut = 0;
         let successCount = 0;
+        let anyFallback = false;
+        let samplesCount = null;
 
         for (const [file, est] of Object.entries(estimates)) {
-            if (est.size_in !== undefined && est.size_out !== undefined) {
+            if (est && est.size_in !== undefined && est.size_out !== undefined) {
                 totalSizeIn += est.size_in;
                 totalSizeOut += est.size_out;
                 successCount++;
+                if (est.is_fallback === true || est.method === "history_fallback") {
+                    anyFallback = true;
+                }
+                if (samplesCount === null && typeof est.samples_count === "number") {
+                    samplesCount = est.samples_count;
+                }
             }
         }
 
         if (successCount > 0 && totalSizeIn > 0) {
-            const savings = totalSizeIn - totalSizeOut;
-            const pct = Math.round((savings / totalSizeIn) * 100);
-
-            const inStr = formatBytes(totalSizeIn);
-            const outStr = formatBytes(totalSizeOut);
-
-            textEl.textContent = `Voraussichtliche Ersparnis: ${inStr} → ~${outStr} (-${pct}%)`;
+            const formatted = formatConversionEstimate({
+                sizeIn: totalSizeIn,
+                sizeOut: totalSizeOut,
+                isFallback: anyFallback,
+                samplesCount,
+                prefix: "Voraussichtliche Ersparnis",
+            });
+            textEl.textContent = formatted.detailText;
         } else {
             textEl.textContent = "Dateigrößen-Prognose nicht verfügbar";
         }
@@ -3489,6 +3499,20 @@ async function scanProject(project) {
         } else if (hasExplicitScanCodec && data.has_inefficient_video === true) {
             applySmartConversionDefault(true, { codecKnown: true });
         }
+        const currentScannedVideoRelpaths = currentScannedIsSingleFile
+            ? [project]
+            : (data.files || [])
+                .filter((f) => {
+                    const rel = String(f || "").replace(/\\/g, "/");
+                    if (!rel || rel.endsWith("/")) return false;
+                    const segments = rel.split("/").filter(Boolean);
+                    if (segments.some((seg) => /^sample$/i.test(seg))) return false;
+                    const base = segments[segments.length - 1] || "";
+                    if (!INBOX_VIDEO_EXT_RE.test(base) || /sample/i.test(base)) return false;
+                    return true;
+                })
+                .map((f) => String(f).replace(/\\/g, "/").trim())
+                .filter(Boolean);
         const wizOverlay = document.getElementById("modal-film-wizard");
         if (wizOverlay && !wizOverlay.classList.contains("hidden") && typeof initFilmWizard === "function") {
             const wiz = initFilmWizard();
@@ -3497,6 +3521,7 @@ async function scanProject(project) {
                     projectName: project,
                     isDir: !currentScannedIsSingleFile,
                     videoFilenames: currentScannedVideoFilenames,
+                    videoRelpaths: currentScannedVideoRelpaths,
                     hasInefficientVideo: currentScannedHasInefficientVideo,
                     codecChecked: scanCodecKnown,
                     localMetadata: currentScannedLocalMetadata,
@@ -3791,7 +3816,7 @@ function openMovieOrDokuFromSeriesSearch(targetMediaType, showObj, wizardQuery, 
         const projCtx = resolveWizardProjectContext(currentProject);
         openFilmWizard({
             mediaType: wizardMediaType, query: wizardQuery, projectName: currentProject,
-            isDir: projCtx.isDir, videoFilenames: projCtx.videoFilenames,
+            isDir: projCtx.isDir, videoFilenames: projCtx.videoFilenames, videoRelpaths: projCtx.videoRelpaths,
             hasInefficientCodec: projCtx.hasInefficientCodec, codecChecked: projCtx.codecChecked,
             localMetadata: projCtx.localMetadata, fileDurationSeconds: projCtx.fileDurationSeconds,
             detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
@@ -13612,6 +13637,7 @@ function updateBulkActionsBarUI() {
                     query: buildMovieQueryFromInboxItem(item),
                     isDir: Boolean(item.is_dir),
                     videoFilenames: getInboxItemVideoFilenames(item),
+                    videoRelpaths: item.is_dir ? getInboxItemVideoRelpaths(item) : (item.project ? [String(item.project)] : []),
                     hasInefficientCodec: typeof item.has_inefficient_codec === "boolean" ? item.has_inefficient_codec : undefined,
                     codecChecked: typeof item.codec_checked === "boolean"
                         ? item.codec_checked
