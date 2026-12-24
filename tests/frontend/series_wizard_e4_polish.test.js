@@ -309,10 +309,10 @@ test('E4-AK4 follow-up: importing only Season 2 shows Season 1 (auf NAS) & Seaso
   assert.strictEqual(s1Tiles.length, 2);
   assert.ok(s1Tiles[0].textContent.includes('Aktuell auf NAS'));
 
-  // Merely peeking at Season 1 leaves Season 1 untouched ("keep") and Season 2 on "auto"
+  // Merely peeking at Season 1 leaves Season 1 untouched ("keep") while active Season 2 is auto-preselected
   assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides.season_posters, {
     '1': { mode: 'keep' },
-    '2': { mode: 'auto' },
+    '2': { mode: 'url', url: `${TMDB}original/s2_match.jpg` },
   });
 
   // Optionally selecting a matching poster on Season 1 updates Season 1 as well
@@ -320,7 +320,7 @@ test('E4-AK4 follow-up: importing only Season 2 shows Season 1 (auf NAS) & Seaso
   assert.ok($('mw-sw-artwork-shell').textContent.includes('wird mit angepasst'));
   assert.deepStrictEqual(wiz.buildSeriesPayload().artwork_overrides.season_posters, {
     '1': { mode: 'url', url: `${TMDB}original/s1_match.jpg` },
-    '2': { mode: 'auto' },
+    '2': { mode: 'url', url: `${TMDB}original/s2_match.jpg` },
   });
   wiz.destroy();
 });

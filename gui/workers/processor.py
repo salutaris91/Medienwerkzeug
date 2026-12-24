@@ -2997,12 +2997,45 @@ def _process_worker_body(params):
                 if settings.get("open_outbox_finder"):
                     open_folder_in_finder(dest_show_dir_outbox)
 
-            # Apply media-server-aware season posters in Outbox (before NAS transfer)
+            # Apply media-server-aware auto artwork fallback & season posters in Outbox (before NAS transfer)
             try:
                 sp_settings = load_settings()
-                nas_show_dir_check = os.path.join(nas_serien, clean_show_name)
-                if not os.path.isdir(nas_show_dir_check):
-                    nas_show_dir_check = None
+            except Exception:
+                sp_settings = settings
+            nas_show_dir_check = os.path.join(nas_serien, clean_show_name)
+            if not os.path.isdir(nas_show_dir_check):
+                nas_show_dir_check = None
+
+            try:
+                first_fallback_video = (
+                    fallback_videos_by_season[min(fallback_videos_by_season)]
+                    if fallback_videos_by_season
+                    else None
+                )
+                sidecar_search_dirs = [dest_show_dir_outbox]
+                if (
+                    not is_inbox_root_dir
+                    and current_dir
+                    and os.path.normpath(current_dir) != os.path.normpath(dest_show_dir_outbox)
+                ):
+                    sidecar_search_dirs.append(current_dir)
+                fb_res = mw_metadata.apply_series_auto_artwork_fallback(
+                    dest_show_dir_outbox,
+                    artwork_overrides=artwork_overrides,
+                    provider=provider,
+                    fallback_video_path=first_fallback_video,
+                    sidecar_search_dirs=sidecar_search_dirs,
+                    existing_check_dir=nas_show_dir_check,
+                    settings=sp_settings,
+                )
+                if fb_res:
+                    log_message(f"Serien-Artwork Auto-Fallback Status: {fb_res}")
+            except JobCancelledError:
+                raise
+            except Exception as e:
+                log_message(f"⚠️ Fehler beim Serien-Artwork Auto-Fallback: {e}")
+
+            try:
                 sp_res = mw_metadata.apply_season_poster_overrides(
                     dest_show_dir_outbox,
                     artwork_overrides,

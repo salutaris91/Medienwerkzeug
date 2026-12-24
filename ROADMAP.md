@@ -3005,7 +3005,7 @@ Klein bis mittel (1–2 Gate-A2-Etappen).
 
 ## 124. Serien-Assistent: Sichtbare Artwork-Vorauswahl, Bild-Fallback ohne Durchklicken & Vorschau aller vorhandenen NAS-Hintergrundbilder
 
-- [ ] **Status:** offen
+- [x] **Status:** erledigt (2026-12-23 — Ansatz A umgesetzt: sichtbare Kandidaten-Vorauswahl inkl. Doku-Multi-Backdrop & `next-scene`-Sync + `#mw-sw-artwork-summary` in `gui/static/js/series_wizard.js`, `apply_series_auto_artwork_fallback()` in `gui/mw_metadata.py`/`gui/workers/processor.py` für Nicht-TMDb/TVDB-Serien & übersprungenen Schritt 4 unter Bestandsschutz sowie `existing_artwork.backdrops` & `/api/series/existing-artwork?role=backdrop&index=<0..N-1>` unter Symlink-/Confinement-Schranken in `gui/api/search_api.py`, `API.md` & `?v=160`)
 
 **Einordnung / Priorität:** Mittel bis hoch — zwei direkte Handtest-/Alltags-Befunde von Alex nach dem Live-Gang des Serien-Assistenten (`2026-12-23`):
 1. Öffnet man Schritt 4 (*Serien-Artwork*) bei einer neuen Serie oder neuen Staffel (ohne bestehendes NAS-Bild), ist in keinem der Reiter (*Serien-Poster*, *Staffel-Poster*, *Hintergrundbild*, *Logo*) ein Bild sichtbar vorausgewählt, und bei Nicht-TMDb/TVDB-Quellen landen ohne manuelles Durchklicken tatsächlich keine Haupt-Serienbilder im Zielordner.

@@ -1807,6 +1807,263 @@ def apply_series_artwork_overrides(folder_path, artwork_overrides, settings=None
             log_message(f"⚠️ [Art] {r}: {exc}"); res[r] = {"ok": False, "mode": "error", "path": None, "error": str(exc)}
     return res
 
+
+def _has_existing_series_artwork_role(check_dir, role, val):
+    if not check_dir or os.path.islink(check_dir) or not os.path.isdir(check_dir):
+        return False
+    if role == "poster":
+        return bool(val.find_existing_artwork_relpath(check_dir, val.get_series_poster_names()))
+    if role == "backdrop":
+        if val.find_existing_artwork_relpath(check_dir, val.get_series_backdrop_names()):
+            return True
+        try:
+            for entry in sorted(os.listdir(check_dir)):
+                ep = os.path.join(check_dir, entry)
+                if not os.path.islink(ep) and os.path.isfile(ep) and _NUMBERED_BACKDROP_RE.match(entry):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _is_excluded_series_sidecar_name(filename):
+    stem, ext = os.path.splitext(str(filename or "").lower())
+    if not stem or ext not in _IMG_EXTS or filename.startswith("."):
+        return True
+    if stem in ("logo", "clearlogo", "banner"):
+        return True
+    if stem.startswith("season"):
+        return True
+    if stem.endswith(("-thumb", "-logo", "-clearlogo", "-banner")):
+        return True
+    return False
+
+
+def apply_series_auto_artwork_fallback(
+    show_folder_path,
+    artwork_overrides=None,
+    provider="",
+    fallback_video_path=None,
+    sidecar_search_dirs=None,
+    existing_check_dir=None,
+    settings=None,
+):
+    """Fill missing series poster/backdrop in 'auto' mode from local sidecars, attached_pic, or video scene."""
+    if not show_folder_path:
+        return {}
+
+    eff_settings = settings if isinstance(settings, dict) else load_settings()
+    val = artwork_validators.get_validator(eff_settings.get("media_server", "emby") or "emby")
+    ovr = artwork_overrides if isinstance(artwork_overrides, dict) else {}
+    role_specs = {
+        "poster": ovr.get("poster"),
+        "backdrop": ovr.get("backdrop") if "backdrop" in ovr else ovr.get("fanart"),
+    }
+
+    results = {}
+    missing_roles = []
+    for role in ("poster", "backdrop"):
+        raw_spec = role_specs.get(role)
+        if raw_spec is None:
+            mode = "auto"
+        else:
+            try:
+                mode, _ = _parse_series_artwork_override_spec(raw_spec, role=role)
+            except ValueError as exc:
+                log_message(f"⚠️ [Serien-Artwork-Fallback] Ungültiger Override für {role}: {exc}")
+                results[role] = {"ok": False, "mode": "error", "path": None, "error": str(exc)}
+                continue
+        if mode != "auto":
+            results[role] = {"ok": True, "mode": mode, "path": None, "error": None}
+            continue
+        if _has_existing_series_artwork_role(show_folder_path, role, val) or (
+            existing_check_dir and _has_existing_series_artwork_role(existing_check_dir, role, val)
+        ):
+            results[role] = {"ok": True, "mode": "keep", "path": None, "error": None}
+            continue
+        missing_roles.append(role)
+
+    if not missing_roles:
+        return results
+
+    need_poster = "poster" in missing_roles
+    need_backdrop = "backdrop" in missing_roles
+
+    import tempfile as _tempfile
+    from gui.core import media as _media
+
+    def _write_validated_role(src_path, role, target_base):
+        with open(src_path, "rb") as fh:
+            raw_img = fh.read(MAX_REMOTE_IMAGE_BYTES + 1)
+        ext = _validate_series_image_bytes(raw_img, role=role)[0]
+        os.makedirs(show_folder_path, exist_ok=True)
+        dst = os.path.join(show_folder_path, f"{target_base}{ext}")
+        tmp = f"{dst}.part"
+        try:
+            with open(tmp, "wb") as out_fh:
+                out_fh.write(raw_img)
+            os.replace(tmp, dst)
+        except Exception:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            raise
+        return dst
+
+    with _tempfile.TemporaryDirectory(prefix="mw_series_art_fb_") as work_dir:
+        local_poster_path = None
+        local_backdrop_path = None
+        video_scene_path = None
+
+        def _classify_and_store_local(jpg_path):
+            nonlocal local_poster_path, local_backdrop_path
+            dims = _read_image_file_dimensions(jpg_path)
+            if dims is None or not _meets_min_artwork_dimensions(dims[0], dims[1]):
+                return
+            kind = _classify_artwork_dimensions(dims[0], dims[1])
+            if kind == "poster_2x3" and not local_poster_path:
+                local_poster_path = jpg_path
+            elif kind == "backdrop_16x9" and not local_backdrop_path:
+                local_backdrop_path = jpg_path
+
+        # 1. Local sidecar image files from sidecar_search_dirs
+        seen_dirs = set()
+        preferred_stems = ("cover", "poster", "folder", "fanart", "backdrop")
+        sc_counter = 0
+        for raw_dir in (sidecar_search_dirs or []):
+            if not raw_dir or os.path.islink(raw_dir) or not os.path.isdir(raw_dir):
+                continue
+            real_dir = os.path.realpath(raw_dir)
+            if real_dir in seen_dirs:
+                continue
+            seen_dirs.add(real_dir)
+            try:
+                entries = os.listdir(real_dir)
+            except OSError:
+                continue
+            prioritized = []
+            for entry in entries:
+                if _is_excluded_series_sidecar_name(entry):
+                    continue
+                ep = os.path.join(real_dir, entry)
+                if os.path.islink(ep) or not os.path.isfile(ep):
+                    continue
+                stem_l = os.path.splitext(entry.lower())[0]
+                prio = preferred_stems.index(stem_l) if stem_l in preferred_stems else len(preferred_stems)
+                prioritized.append((prio, entry.lower(), ep))
+            prioritized.sort(key=lambda item: (item[0], item[1]))
+
+            for _, _, sc_path in prioritized:
+                if (not need_poster or local_poster_path) and (not need_backdrop or local_backdrop_path):
+                    break
+                try:
+                    st_size = os.path.getsize(sc_path)
+                    if st_size <= 0 or st_size > _media.MAX_LOCAL_SIDECAR_BYTES:
+                        continue
+                    with open(sc_path, "rb") as fh:
+                        raw_sc = fh.read(_media.MAX_LOCAL_SIDECAR_BYTES + 1)
+                    _validate_image_bytes_for_reencode(raw_sc, max_bytes=_media.MAX_LOCAL_SIDECAR_BYTES)
+                    sc_counter += 1
+                    out_jpg = os.path.join(work_dir, f"sidecar_{sc_counter}.jpg")
+                    if _media.reencode_artwork_to_jpeg(sc_path, out_jpg):
+                        _classify_and_store_local(out_jpg)
+                except Exception as exc:
+                    log_message(f"ℹ️ [Serien-Artwork-Fallback] Sidecar übersprungen ({os.path.basename(sc_path)}): {exc}")
+
+        # 2 & 3. Embedded attached_pic & video scene frame from fallback_video_path
+        has_valid_video = bool(
+            fallback_video_path
+            and not os.path.islink(fallback_video_path)
+            and os.path.isfile(fallback_video_path)
+        )
+        still_need_video_probe = (
+            (need_poster and not local_poster_path)
+            or (need_backdrop and not local_backdrop_path)
+        )
+        if has_valid_video and still_need_video_probe:
+            abs_video = os.path.abspath(fallback_video_path)
+            try:
+                probe = _media.probe_video_streams_for_artwork(abs_video)
+            except Exception as exc:
+                log_message(f"⚠️ [Serien-Artwork-Fallback] Video-Probe fehlgeschlagen: {exc}")
+                probe = None
+
+            if isinstance(probe, dict):
+                if probe.get("attached_pic_index") is not None:
+                    apic_out = os.path.join(work_dir, "attached_pic.jpg")
+                    try:
+                        if _media.extract_attached_pic_to_jpeg(abs_video, probe["attached_pic_index"], apic_out):
+                            _classify_and_store_local(apic_out)
+                    except Exception as exc:
+                        log_message(f"ℹ️ [Serien-Artwork-Fallback] attached_pic übersprungen: {exc}")
+
+                need_scene = (need_backdrop and not local_backdrop_path) or (
+                    need_poster and not local_poster_path and not local_backdrop_path
+                )
+                if need_scene and probe.get("video_stream_index") is not None:
+                    try:
+                        frames = _media.extract_video_scene_frames(
+                            abs_video,
+                            probe["video_stream_index"],
+                            probe.get("duration"),
+                            work_dir,
+                            scene_offset=0,
+                            is_bt2020=bool(probe.get("is_bt2020")),
+                            video_width=probe.get("width", 0),
+                            video_height=probe.get("height", 0),
+                        )
+                        if frames and os.path.isfile(frames[0].get("path", "")):
+                            video_scene_path = frames[0]["path"]
+                    except Exception as exc:
+                        log_message(f"⚠️ [Serien-Artwork-Fallback] Video-Szene fehlgeschlagen: {exc}")
+
+        if need_backdrop:
+            try:
+                bd_src = local_backdrop_path or video_scene_path
+                bd_mode = "auto_local" if local_backdrop_path else "auto_video"
+                if bd_src:
+                    bd_base = os.path.splitext(val.get_preferred_series_backdrop_name())[0] or "fanart"
+                    dst = _write_validated_role(bd_src, "backdrop", bd_base)
+                    results["backdrop"] = {"ok": True, "mode": bd_mode, "path": dst, "error": None}
+                else:
+                    results["backdrop"] = {"ok": False, "mode": "auto", "path": None, "error": None}
+            except Exception as exc:
+                log_message(f"⚠️ [Serien-Artwork-Fallback] backdrop konnte nicht gespeichert werden: {exc}")
+                results["backdrop"] = {"ok": False, "mode": "error", "path": None, "error": str(exc)}
+
+        if need_poster:
+            try:
+                poster_base = os.path.splitext(val.get_preferred_series_poster_name())[0] or "poster"
+                if local_poster_path:
+                    dst = _write_validated_role(local_poster_path, "poster", poster_base)
+                    results["poster"] = {"ok": True, "mode": "auto_local", "path": dst, "error": None}
+                else:
+                    src_16x9 = local_backdrop_path or video_scene_path
+                    src_mode = "auto_local" if local_backdrop_path else "auto_video"
+                    if src_16x9:
+                        card_p = os.path.join(work_dir, "series_poster_card.jpg")
+                        crop_p = os.path.join(work_dir, "series_poster_crop.jpg")
+                        card_ok, crop_ok = _media.generate_dual_2x3_posters(src_16x9, card_p, crop_p)
+                        chosen = (
+                            card_p
+                            if (card_ok and os.path.isfile(card_p))
+                            else (crop_p if (crop_ok and os.path.isfile(crop_p)) else None)
+                        )
+                        if chosen:
+                            dst = _write_validated_role(chosen, "poster", poster_base)
+                            results["poster"] = {"ok": True, "mode": src_mode, "path": dst, "error": None}
+                        else:
+                            results["poster"] = {"ok": False, "mode": "auto", "path": None, "error": None}
+                    else:
+                        results["poster"] = {"ok": False, "mode": "auto", "path": None, "error": None}
+            except Exception as exc:
+                log_message(f"⚠️ [Serien-Artwork-Fallback] poster konnte nicht gespeichert werden: {exc}")
+                results["poster"] = {"ok": False, "mode": "error", "path": None, "error": str(exc)}
+
+    return results
+
 def fetch_tmdb_season_poster_candidates(tmdb_id, season_num, limit=24):
     """Fetch season-specific 2:3 poster candidates from TMDb (/3/tv/{id}/season/{s}/images)."""
     if not TMDB_API_KEY or not str(TMDB_API_KEY).strip():

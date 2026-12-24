@@ -1,4 +1,4 @@
-import os, sys, json, time, shutil, subprocess, urllib, threading
+import os, sys, json, time, shutil, subprocess, urllib, threading, re
 from flask import Blueprint, request, jsonify, Response, send_from_directory
 from gui.core.utils import load_settings, save_settings, clean_show_name, load_show_profile, save_show_profile, load_konv_history
 from gui.core.helpers import *
@@ -906,19 +906,25 @@ def handle_api_series_detect():
 
         matched_dest_id = next((str(c.get("id") or "") for c in sync_cats if matched_dest and c.get("nas_sub") and os.path.normpath(f"{nas_root}{c['nas_sub']}") == os.path.normpath(matched_dest)), None)
         existing_nfo = {"title": nfo_meta.get("title") or "", "year": nfo_meta.get("year") or "", "plot": nfo_meta.get("plot") or "", "fsk": nfo_meta.get("fsk") or "", "genres": list(nfo_meta.get("genres") or [])} if nfo_found else None
-        art_p, art_b, art_l, bd_seen = None, None, None, set()
+        art_p, art_l, art_backdrops = None, None, []
         for sd in (series_dirs if matched_dest else []):
-            if not os.path.isdir(sd): continue
-            try: entries = sorted(os.listdir(sd))
-            except OSError: continue
+            if not os.path.isdir(sd) or os.path.islink(sd):
+                continue
+            try:
+                entries = sorted(os.listdir(sd))
+            except OSError:
+                continue
             for en in entries:
-                if not os.path.isfile(os.path.join(sd, en)): continue
-                if art_p is None and any(val.matches_artwork_name(en, x) for x in val.get_series_poster_names()): art_p = en
-                if any(val.matches_artwork_name(en, x) for x in val.get_series_backdrop_names()) or mw_metadata._NUMBERED_BACKDROP_RE.match(en):
-                    bd_seen.add(en.lower())
-                    if art_b is None and not mw_metadata._NUMBERED_BACKDROP_RE.match(en): art_b = en
-                if art_l is None and any(val.matches_artwork_name(en, x) for x in val.get_series_logo_names()): art_l = en
-            if art_p or bd_seen or art_l: break
+                ep = os.path.join(sd, en)
+                if os.path.islink(ep) or not os.path.isfile(ep):
+                    continue
+                if art_p is None and any(val.matches_artwork_name(en, x) for x in val.get_series_poster_names()):
+                    art_p = en
+                if art_l is None and any(val.matches_artwork_name(en, x) for x in val.get_series_logo_names()):
+                    art_l = en
+            art_backdrops = _collect_existing_series_backdrops(sd, val)
+            if art_p or art_backdrops or art_l:
+                break
         art_sp = {}
         if val.supports_season_posters and matched_dest:
             import re as _re_sp
@@ -948,8 +954,9 @@ def handle_api_series_detect():
             "existing_nfo": existing_nfo,
             "existing_artwork": {
                 "poster": art_p,
-                "backdrop": art_b or (sorted(bd_seen)[0] if bd_seen else None),
-                "backdrop_count": len(bd_seen),
+                "backdrop": art_backdrops[0] if art_backdrops else None,
+                "backdrops": art_backdrops,
+                "backdrop_count": len(art_backdrops),
                 "logo": art_l,
                 "season_posters": art_sp,
             },
@@ -1259,6 +1266,88 @@ def _resolve_confined_existing_artwork_bytes(allowed_root, rel_segments):
     return (data, mime), "ok"
 
 
+def _collect_existing_series_backdrops(directory, val, *, include_symlinks=False):
+    """Collect existing series backdrops in deterministic natural order.
+
+    Unnumbered main backdrops come first (following val.get_series_backdrop_names() priority),
+    followed by numbered backdrops sorted numerically ascending (1, 2, ..., 10).
+    Case-insensitively deduplicated while preserving original filename casing.
+    When include_symlinks=False (default), symlinks are excluded.
+    When include_symlinks=True, returns (filename, is_symlink) tuples so callers
+    can detect symlinks at a requested backdrop slot.
+    """
+    if not directory or os.path.islink(directory) or not os.path.isdir(directory):
+        return []
+    try:
+        entries = sorted(os.listdir(directory), key=lambda name: name.lower())
+    except OSError:
+        return []
+
+    expected_names = list(val.get_series_backdrop_names() or [])
+    exp_lower_prio = {name.lower(): idx for idx, name in enumerate(expected_names)}
+    stem_prio = {}
+    for name in expected_names:
+        stem = os.path.splitext(name.lower())[0]
+        if stem not in stem_prio:
+            stem_prio[stem] = len(stem_prio)
+    for fallback_stem in ("fanart", "backdrop"):
+        if fallback_stem not in stem_prio:
+            stem_prio[fallback_stem] = len(stem_prio)
+
+    collected = []
+    seen_lower = set()
+    for entry in entries:
+        entry_lower = entry.lower()
+        if entry_lower in seen_lower:
+            continue
+        entry_path = os.path.join(directory, entry)
+        is_sym = os.path.islink(entry_path)
+        if is_sym and not include_symlinks:
+            continue
+        if not is_sym and not os.path.isfile(entry_path):
+            continue
+        num_match = mw_metadata._NUMBERED_BACKDROP_RE.match(entry)
+        matched_exp = any(val.matches_artwork_name(entry, exp) for exp in expected_names)
+        if not matched_exp and not num_match:
+            continue
+
+        seen_lower.add(entry_lower)
+        base_stem, _ = os.path.splitext(entry_lower)
+        if base_stem in stem_prio:
+            sort_key = (
+                0,
+                exp_lower_prio.get(entry_lower, len(expected_names) + stem_prio[base_stem]),
+                stem_prio[base_stem],
+                entry_lower,
+            )
+        elif num_match:
+            sort_key = (
+                1,
+                int(num_match.group(2)),
+                stem_prio.get(num_match.group(1).lower(), len(stem_prio)),
+                entry_lower,
+            )
+        else:
+            num_val = None
+            matched_st = base_stem
+            for st in stem_prio:
+                m_st = re.match(rf"^{re.escape(st)}(?:[-_](\d+)|(\d+))$", base_stem)
+                if m_st:
+                    matched_st = st
+                    num_val = int(m_st.group(1) or m_st.group(2))
+                    break
+            if num_val is not None:
+                sort_key = (1, num_val, stem_prio.get(matched_st, len(stem_prio)), entry_lower)
+            else:
+                sort_key = (2, 0, len(stem_prio), entry_lower)
+        collected.append((sort_key, entry, is_sym))
+
+    collected.sort(key=lambda item: item[0])
+    if include_symlinks:
+        return [(entry, is_sym) for _, entry, is_sym in collected]
+    return [entry for _, entry, _ in collected]
+
+
 @search_api.route('/series/existing-artwork', methods=['GET'])
 def handle_api_series_existing_artwork():
     from gui.core.artwork_validators import get_validator
@@ -1305,6 +1394,18 @@ def handle_api_series_existing_artwork():
                 return jsonify({"error": "Ungültige Episodennummer."}), 400
             if episode_num < 0:
                 return jsonify({"error": "Ungültige Episodennummer."}), 400
+
+    backdrop_index = 0
+    raw_index = q.get("index")
+    if raw_index is not None and str(raw_index).strip() != "":
+        try:
+            backdrop_index = int(str(raw_index).strip())
+        except (ValueError, TypeError):
+            return jsonify({"error": "Ungültiger index-Parameter."}), 400
+        if backdrop_index < 0:
+            return jsonify({"error": "Ungültiger index-Parameter."}), 400
+        if role != "backdrop" and backdrop_index != 0:
+            return jsonify({"error": "Parameter 'index' wird nur für role=backdrop unterstützt."}), 400
 
     settings = load_settings()
     val = get_validator(settings.get("media_server", "emby") or "emby")
@@ -1372,16 +1473,13 @@ def handle_api_series_existing_artwork():
         if role == "poster":
             rel_target = val.find_existing_artwork_relpath(real_show, val.get_series_poster_names())
         elif role == "backdrop":
-            rel_target = val.find_existing_artwork_relpath(real_show, val.get_series_backdrop_names())
-            if not rel_target:
-                try:
-                    for en in sorted(os.listdir(real_show)):
-                        ep = os.path.join(real_show, en)
-                        if not os.path.islink(ep) and os.path.isfile(ep) and mw_metadata._NUMBERED_BACKDROP_RE.match(en):
-                            rel_target = en
-                            break
-                except OSError:
-                    rel_target = None
+            bd_slots = _collect_existing_series_backdrops(real_show, val, include_symlinks=True)
+            if backdrop_index < len(bd_slots):
+                cand_name, is_sym = bd_slots[backdrop_index]
+                if is_sym:
+                    symlink_blocked = True
+                    continue
+                rel_target = cand_name
         elif role == "logo":
             rel_target = val.find_existing_artwork_relpath(real_show, val.get_series_logo_names())
         elif role == "season_poster":
