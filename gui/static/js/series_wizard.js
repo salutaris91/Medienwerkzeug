@@ -1,10 +1,11 @@
 import {
     renderNfoEditor, formatProviderLabel, renderCollectionsPicker,
     normalizeCollectionsSelection, collectionsListsEqual, parseGenresInput,
-} from './nfo_editor.js?v=160';
-import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=160';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=160';
-import { cleanSeriesName } from './utils.js?v=160';
+} from './nfo_editor.js?v=161';
+import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=161';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=161';
+import { cleanSeriesName } from './utils.js?v=161';
+import { formatConversionEstimate } from './format.js?v=161';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -266,6 +267,7 @@ function renderWizardShellHtml() {
         ${optCb("convert", "Zu H.265 konvertieren", true)}
         <div id="mw-sw-codec-hint" class="mw-sw-codec-hint hidden" role="status"></div>
         <div id="mw-sw-quality-wrap" class="mw-wizard-option-sub"><label for="mw-sw-quality-slider" class="mw-wizard-label">Qualität: <span id="mw-sw-quality-val">60</span></label><input type="range" id="mw-sw-quality-slider" min="10" max="100" value="60" step="1"></div>
+        <div id="mw-sw-size-estimate" class="mw-wizard-size-estimate hidden" role="status" aria-live="polite"></div>
         ${optCb("delete", "Original löschen", false)}${optCb("copy-nas", "Auf NAS kopieren", true)}
         <div id="mw-sw-nas-dest-wrap" class="mw-wizard-option-sub"><label for="mw-sw-nas-destination" class="mw-wizard-label">NAS Ziel-Kategorie</label><select id="mw-sw-nas-destination" class="mw-wizard-select">${destOpts}</select></div>
         ${optCb("copy-pcloud", "Auf pCloud kopieren", false)}
@@ -297,6 +299,15 @@ export function createSeriesWizard(initOptions = {}) {
     const on = (id, ev, fn) => $(id)?.addEventListener(ev, fn);
     const controllers = new Map();
     let searchTimer = null, pendingDiscard = null, isSubmitting = false;
+    let sizeEstimateSeq = 0;
+    const sizeEstimateCache = new Map();
+    const sizeEstimateInFlight = new Map();
+    const SIZE_ESTIMATE_TONE_CLASSES = [
+        "mw-wizard-size-estimate--good",
+        "mw-wizard-size-estimate--warn",
+        "mw-wizard-size-estimate--danger",
+        "mw-wizard-size-estimate--muted",
+    ];
 
     const state = {
         isOpen: false, sessionSeq: 0, step: 1, isDirty: false,
@@ -456,6 +467,250 @@ export function createSeriesWizard(initOptions = {}) {
             ? "Smart-Codec: H.264/ältere Codierung erkannt — H.265-Konvertierung empfohlen."
             : "Smart-Codec: Video ist bereits effizient (H.265/AV1) — H.265-Konvertierung standardmäßig deaktiviert.";
         h.classList.remove("hidden");
+    }
+
+    const normEstPath = (p) => String(p || "").replace(/\\/g, "/").trim();
+
+    function applySeriesSizeEstimateTone(el, tone = "") {
+        if (!el) return;
+        if (el.classList) {
+            for (const cls of SIZE_ESTIMATE_TONE_CLASSES) el.classList.remove(cls);
+            if (tone && ["good", "warn", "danger", "muted"].includes(tone)) {
+                el.classList.add(`mw-wizard-size-estimate--${tone}`);
+            }
+        }
+        if (typeof el.setAttribute === "function") {
+            el.setAttribute("role", "status");
+            el.setAttribute("aria-live", "polite");
+        }
+    }
+
+    function abortSeriesSizeEstimates() {
+        for (const [key, entry] of Array.from(sizeEstimateInFlight.entries())) {
+            if (entry && entry.controller) {
+                try { entry.controller.abort(); } catch (_) {}
+            }
+            sizeEstimateInFlight.delete(key);
+        }
+    }
+
+    function resetSeriesSizeEstimate({ abortInFlight = false } = {}) {
+        sizeEstimateSeq += 1;
+        if (abortInFlight) abortSeriesSizeEstimates();
+        const el = $("mw-sw-size-estimate");
+        if (el) {
+            el.classList.add("hidden");
+            el.textContent = "";
+            applySeriesSizeEstimateTone(el, "");
+        }
+    }
+
+    function getSeriesEstimateProjectName() {
+        return state.groupFiles ? "" : state.projectName;
+    }
+
+    function getSeriesPrefetchVideoFiles() {
+        const src = state.groupFiles?.length ? state.groupFiles : state.files;
+        const arr = Array.isArray(src) ? src : [];
+        const nonSamples = arr.filter((f) => {
+            const rel = normEstPath(f);
+            if (!rel || !isVideoFile(rel)) return false;
+            const segs = rel.split("/").filter(Boolean);
+            const leaf = segs[segs.length - 1] || "";
+            if (segs.some((s) => /^sample$/i.test(s)) || /(?:^|[\s._\-])sample(?:$|[\s._\-])/i.test(leaf)) return false;
+            return true;
+        });
+        return nonSamples.length ? nonSamples : getEffectiveRowFiles(arr).filter(isVideoFile);
+    }
+
+    function getSeriesStep5VideoFiles() {
+        const mapped = Object.keys(buildSeriesPayload().mappings || {}).filter(isVideoFile);
+        if (mapped.length > 0) return mapped;
+        return getSeriesPrefetchVideoFiles();
+    }
+
+    function lookupSeriesEstimateEntry(estMap, file) {
+        if (!estMap) return undefined;
+        if (estMap.has(file)) return estMap.get(file);
+        const norm = normEstPath(file);
+        if (norm && estMap.has(norm)) return estMap.get(norm);
+        return undefined;
+    }
+
+    function hasAllSeriesEstimateFiles(estMap, filenames) {
+        if (!estMap || !Array.isArray(filenames) || filenames.length === 0) return false;
+        return filenames.every((f) => {
+            const ent = lookupSeriesEstimateEntry(estMap, f);
+            return ent !== undefined && ent.size_in !== undefined && ent.size_out !== undefined;
+        });
+    }
+
+    function aggregateSeriesEstimate(filenames, estMap) {
+        let sizeIn = 0, sizeOut = 0, anyFallback = false, samplesCount = null, firstFileError = "";
+        for (const f of filenames) {
+            const ent = lookupSeriesEstimateEntry(estMap, f);
+            if (ent && ent.size_in !== undefined && ent.size_out !== undefined) {
+                sizeIn += Number(ent.size_in) || 0;
+                sizeOut += Number(ent.size_out) || 0;
+                if (ent.is_fallback === true || ent.method === "history_fallback") anyFallback = true;
+                if (samplesCount === null && typeof ent.samples_count === "number") samplesCount = ent.samples_count;
+            } else if (ent && ent.error && !firstFileError) {
+                firstFileError = String(ent.error);
+            }
+        }
+        if (sizeIn > 0) {
+            return formatConversionEstimate({
+                sizeIn, sizeOut, isFallback: anyFallback, samplesCount,
+                prefix: "Voraussichtliche Größe",
+            });
+        }
+        return {
+            ok: false,
+            tone: "muted",
+            summaryText: "",
+            detailText: firstFileError
+                ? `Größenprognose nicht verfügbar (${firstFileError}).`
+                : "Größenprognose nicht verfügbar.",
+        };
+    }
+
+    function requestSeriesSizeEstimate(projectName, filenames, quality) {
+        const pairKey = JSON.stringify([projectName, quality]);
+        const cachedMap = sizeEstimateCache.get(pairKey);
+        if (hasAllSeriesEstimateFiles(cachedMap, filenames)) {
+            return Promise.resolve(cachedMap);
+        }
+        const inFlight = sizeEstimateInFlight.get(pairKey);
+        if (inFlight && filenames.every((f) => inFlight.files.has(f) || inFlight.files.has(normEstPath(f)) || (cachedMap && lookupSeriesEstimateEntry(cachedMap, f) !== undefined))) {
+            return inFlight.promise;
+        }
+        const missing = cachedMap
+            ? filenames.filter((f) => {
+                const ent = lookupSeriesEstimateEntry(cachedMap, f);
+                return !(ent && ent.size_in !== undefined && ent.size_out !== undefined);
+            })
+            : filenames;
+        const reqFiles = missing.length > 0 ? missing : filenames;
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const fileSet = new Set();
+        for (const f of reqFiles) {
+            fileSet.add(f);
+            const norm = normEstPath(f);
+            if (norm) fileSet.add(norm);
+        }
+        const fetchOpts = {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ project_name: projectName, filenames: reqFiles, quality }),
+        };
+        if (controller) fetchOpts.signal = controller.signal;
+        const pending = (async () => {
+            const res = await fetchImpl("/api/estimate-conversion", fetchOpts);
+            if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : "Fehler"}`);
+            const data = await res.json();
+            const rawEstimates = (data && data.estimates && typeof data.estimates === "object") ? data.estimates : {};
+            let mergedMap = sizeEstimateCache.get(pairKey);
+            const resultMap = new Map(mergedMap || []);
+            let hasValid = false;
+            for (const [fname, est] of Object.entries(rawEstimates)) {
+                if (!est || typeof est !== "object") continue;
+                resultMap.set(fname, est);
+                const norm = normEstPath(fname);
+                if (norm && norm !== fname) resultMap.set(norm, est);
+                if (est.size_in !== undefined && est.size_out !== undefined) hasValid = true;
+            }
+            if (hasValid) {
+                if (!mergedMap) {
+                    mergedMap = new Map();
+                    sizeEstimateCache.set(pairKey, mergedMap);
+                }
+                for (const [fname, est] of Object.entries(rawEstimates)) {
+                    if (est && est.size_in !== undefined && est.size_out !== undefined) {
+                        mergedMap.set(fname, est);
+                        const norm = normEstPath(fname);
+                        if (norm && norm !== fname) mergedMap.set(norm, est);
+                    }
+                }
+            }
+            return resultMap;
+        })();
+        const flightEntry = { files: fileSet, promise: pending, controller };
+        sizeEstimateInFlight.set(pairKey, flightEntry);
+        const cleanup = () => {
+            if (sizeEstimateInFlight.get(pairKey) === flightEntry) sizeEstimateInFlight.delete(pairKey);
+        };
+        pending.then(cleanup, cleanup);
+        return pending;
+    }
+
+    function maybePrefetchSeriesSizeEstimate() {
+        if (!state.isOpen) return null;
+        if (state.codecChecked !== true || state.hasInefficientCodec !== true) return null;
+        if (!$("mw-sw-option-convert")?.checked) return null;
+        if (!fetchImpl) return null;
+        const files = getSeriesPrefetchVideoFiles();
+        if (files.length === 0) return null;
+        const proj = getSeriesEstimateProjectName();
+        if (!proj && !state.groupFiles?.length) return null;
+        const quality = parseInt($("mw-sw-quality-slider")?.value || "60", 10) || 60;
+        const p = requestSeriesSizeEstimate(proj, files, quality);
+        p.catch(() => {});
+        return p;
+    }
+
+    async function refreshSeriesSizeEstimate() {
+        const el = $("mw-sw-size-estimate");
+        const reqSeq = ++sizeEstimateSeq;
+        const reqSession = state.sessionSeq;
+        if (!el || !state.isOpen) return null;
+        const convertOn = Boolean($("mw-sw-option-convert")?.checked);
+        const files = getSeriesStep5VideoFiles();
+        const proj = getSeriesEstimateProjectName();
+        if (!convertOn || files.length === 0 || !fetchImpl || (!proj && !state.groupFiles?.length)) {
+            el.classList.add("hidden");
+            el.textContent = "";
+            applySeriesSizeEstimateTone(el, "");
+            return null;
+        }
+        const quality = parseInt($("mw-sw-quality-slider")?.value || "60", 10) || 60;
+        const pairKey = JSON.stringify([proj, quality]);
+        el.classList.remove("hidden");
+        const cachedMap = sizeEstimateCache.get(pairKey);
+        if (hasAllSeriesEstimateFiles(cachedMap, files)) {
+            const resObj = aggregateSeriesEstimate(files, cachedMap);
+            if (resObj.ok) {
+                el.textContent = resObj.detailText;
+                applySeriesSizeEstimateTone(el, resObj.tone || "good");
+                return resObj;
+            }
+        }
+        applySeriesSizeEstimateTone(el, "");
+        el.textContent = "Größenprognose läuft (Test-Konvertierung, ca. 15 Sek.)…";
+        try {
+            const estMap = await requestSeriesSizeEstimate(proj, files, quality);
+            if (reqSeq !== sizeEstimateSeq || reqSession !== state.sessionSeq || !state.isOpen || !$("mw-sw-option-convert")?.checked) {
+                return null;
+            }
+            const resObj = aggregateSeriesEstimate(files, estMap);
+            if (resObj.ok) {
+                el.textContent = resObj.detailText;
+                applySeriesSizeEstimateTone(el, resObj.tone || "good");
+            } else {
+                el.textContent = resObj.detailText;
+                applySeriesSizeEstimateTone(el, "muted");
+            }
+            return resObj;
+        } catch (err) {
+            if (reqSeq !== sizeEstimateSeq || reqSession !== state.sessionSeq || !state.isOpen || !$("mw-sw-option-convert")?.checked) {
+                return null;
+            }
+            if (err && err.name === "AbortError") return null;
+            const msg = err && err.message ? err.message : String(err);
+            el.textContent = `Größenprognose fehlgeschlagen (${msg}).`;
+            applySeriesSizeEstimateTone(el, "danger");
+            logMsg(`[System]: Größenprognose im Serien-Assistenten fehlgeschlagen: ${msg}`);
+            return null;
+        }
     }
 
     function applyInitialOptions(openOptions = {}) {
@@ -1118,7 +1373,10 @@ export function createSeriesWizard(initOptions = {}) {
             if (state.activeArtTab === "episodes" && !state.epThumbsLoading) loadEpisodeThumbsForMapped();
             if (!startedCandidates && !state.artLoading) prefetchPreview();
         }
-        if (clamped === 5 && !skipPreviewLoad) loadPreview();
+        if (clamped === 5) {
+            if (!skipPreviewLoad) loadPreview();
+            refreshSeriesSizeEstimate();
+        }
     }
 
     function initRowStates() {
@@ -1393,6 +1651,13 @@ export function createSeriesWizard(initOptions = {}) {
             if (p.auto_h265 === "j") $("mw-sw-option-convert").checked = true; else if (p.auto_h265 === "n") $("mw-sw-option-convert").checked = false;
         }
         updateOptionSubcontainers();
+        if (!$("mw-sw-option-convert")?.checked) {
+            resetSeriesSizeEstimate({ abortInFlight: true });
+        } else if (state.step === 5) {
+            refreshSeriesSizeEstimate();
+        } else {
+            maybePrefetchSeriesSizeEstimate();
+        }
     }
 
     async function runDetectAndFasttrack(initialQuery, profilesPromise) {
@@ -1536,6 +1801,7 @@ export function createSeriesWizard(initOptions = {}) {
         if ($("mw-sw-title-subs")) $("mw-sw-title-subs").textContent = `Untertitel & Extras (${data.subs?.length || 0})`;
         if ($("mw-sw-title-junk")) $("mw-sw-title-junk").textContent = `Junk-Dateien (${data.junk?.length || 0})`;
         renderPreviewWarnings(data); renderExistingDiff(data.series_existing_status); renderSeriesArtworkSummary(); renderEpisodeThumbsSummary();
+        if (state.step === 5) refreshSeriesSizeEstimate();
     }
 
     function prefetchPreview() {
@@ -1603,7 +1869,7 @@ export function createSeriesWizard(initOptions = {}) {
 
     function close({ notifyClosed = true } = {}) {
         state.sessionSeq++;
-        abortAll(); hideDirty(); clearError();
+        abortAll(); resetSeriesSizeEstimate({ abortInFlight: true }); hideDirty(); clearError();
         state.isOpen = false; state.isDirty = false;
         overlay.classList.add("hidden");
         if (notifyClosed) state.callbacks.onClosed?.();
@@ -1612,7 +1878,7 @@ export function createSeriesWizard(initOptions = {}) {
     function open(openOptions = {}) {
         state.sessionSeq++;
         const seq = state.sessionSeq;
-        abortAll(); hideDirty(); clearError();
+        abortAll(); resetSeriesSizeEstimate({ abortInFlight: true }); hideDirty(); clearError();
         const initMediaServer = normStr(openOptions.mediaServer).toLowerCase() || "emby";
         const initSupportsSp = openOptions.supportsSeasonPosters !== undefined
             ? Boolean(openOptions.supportsSeasonPosters)
@@ -1659,6 +1925,7 @@ export function createSeriesWizard(initOptions = {}) {
         updateGoogleLink(q);
         overlay.classList.remove("hidden");
         updateStepUI(true);
+        maybePrefetchSeriesSizeEstimate();
         return runDetectAndFasttrack(q, loadLocalProfiles()).catch((e) => { if (!isAbort(e) && seq === state.sessionSeq) console.error("Series wizard init error:", e); });
     }
 
@@ -1679,6 +1946,15 @@ export function createSeriesWizard(initOptions = {}) {
             state.codecChecked = true; state.hasInefficientCodec = ctx.hasInefficientVideo;
             if (!state.userTouchedConvert && $("mw-sw-option-convert")) { $("mw-sw-option-convert").checked = Boolean(state.smartConversionDefault && ctx.hasInefficientVideo); updateOptionSubcontainers(); }
             updateCodecHint();
+            if (!$("mw-sw-option-convert")?.checked) {
+                resetSeriesSizeEstimate({ abortInFlight: true });
+            } else if (state.step === 5) {
+                refreshSeriesSizeEstimate();
+            } else {
+                maybePrefetchSeriesSizeEstimate();
+            }
+        } else if (Array.isArray(ctx.files) && ctx.files.length) {
+            maybePrefetchSeriesSizeEstimate();
         }
     }
 
@@ -1861,8 +2137,24 @@ export function createSeriesWizard(initOptions = {}) {
     });
 
     on("mw-sw-mismatch-box", "click", (e) => { const b = e.target?.closest?.("[data-folder]"); if (b) { if ($("mw-sw-nas-folder")) $("mw-sw-nas-folder").value = b.getAttribute("data-folder") || ""; state.isDirty = true; loadPreview({ force: true }); } });
-    on("mw-sw-option-convert", "change", () => { state.userTouchedConvert = true; state.isDirty = true; updateOptionSubcontainers(); });
+    on("mw-sw-option-convert", "change", () => {
+        state.userTouchedConvert = true;
+        state.isDirty = true;
+        updateOptionSubcontainers();
+        if (!$("mw-sw-option-convert")?.checked) {
+            resetSeriesSizeEstimate({ abortInFlight: true });
+        } else if (state.step === 5) {
+            refreshSeriesSizeEstimate();
+        } else {
+            maybePrefetchSeriesSizeEstimate();
+        }
+    });
     on("mw-sw-quality-slider", "input", () => { if ($("mw-sw-quality-val")) $("mw-sw-quality-val").textContent = $("mw-sw-quality-slider").value; state.isDirty = true; });
+    on("mw-sw-quality-slider", "change", () => {
+        if ($("mw-sw-quality-val")) $("mw-sw-quality-val").textContent = $("mw-sw-quality-slider").value;
+        state.isDirty = true;
+        if (state.step === 5) refreshSeriesSizeEstimate();
+    });
     for (const id of ["mw-sw-option-delete", "mw-sw-option-copy-nas", "mw-sw-option-copy-pcloud", "mw-sw-nas-destination", "mw-sw-pcloud-destination", "mw-sw-option-absolute", "mw-sw-option-anime", "mw-sw-option-no-profile"]) {
         on(id, "change", () => {
             state.isDirty = true;
@@ -1878,7 +2170,7 @@ export function createSeriesWizard(initOptions = {}) {
     return {
         open, close, goToStep, setProjectContext, buildSeriesPayload,
         getState: () => ({ ...state, dirtyFields: computeSeriesDirtyFields(nfoEditor.getValues(), state.existingNfo) }),
-        destroy: () => { abortAll(); doc.removeEventListener("keydown", handleKeydown); },
+        destroy: () => { abortAll(); resetSeriesSizeEstimate({ abortInFlight: true }); doc.removeEventListener("keydown", handleKeydown); },
     };
 }
 

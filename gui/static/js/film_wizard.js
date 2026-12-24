@@ -5,12 +5,12 @@ import {
     renderCollectionsPicker,
     normalizeCollectionsSelection,
     upsertCollectionInCache,
-} from './nfo_editor.js?v=160';
-import { formatBytes } from './format.js?v=160';
+} from './nfo_editor.js?v=161';
+import { formatBytes, formatConversionEstimate } from './format.js?v=161';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=160';
+} from './preview_render.js?v=161';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -302,7 +302,11 @@ function buildOptionsGroupDom(doc) {
             optDelete,
             mkEl(doc, "span", { text: "Original löschen" }),
         ]),
-        mkEl(doc, "div", { id: "mw-wizard-size-estimate", cls: "mw-wizard-size-estimate hidden" }),
+        mkEl(doc, "div", {
+            id: "mw-wizard-size-estimate",
+            cls: "mw-wizard-size-estimate hidden",
+            attrs: { role: "status", "aria-live": "polite" },
+        }),
     ]);
 
     // NAS/pCloud targets live next to the destination path (summary card), not in this group.
@@ -788,6 +792,13 @@ export function createFilmWizard(options = {}) {
     let currentProjectVideoFilenames = Array.isArray(options.videoFilenames)
         ? options.videoFilenames.map(String).filter(Boolean)
         : [];
+    let currentProjectVideoRelpaths = Array.isArray(options.videoRelpaths)
+        ? options.videoRelpaths.map(String).filter(Boolean)
+        : [];
+    let currentCodecChecked = Boolean(options.codecChecked);
+    let currentHasInefficientCodec = typeof options.hasInefficientCodec === "boolean"
+        ? options.hasInefficientCodec
+        : undefined;
     let liveSearchTimer = null;
     let activeSearchAbortController = null;
     let lastExecutedSearchQuery = "";
@@ -1307,6 +1318,8 @@ export function createFilmWizard(options = {}) {
         if (!modalOverlay || modalOverlay.classList.contains("hidden") || userTouchedConvert) {
             return false;
         }
+        currentCodecChecked = true;
+        currentHasInefficientCodec = Boolean(hasInefficientVideo);
         const effSmart = smartDefault !== undefined ? Boolean(smartDefault) : smartConversionDefault;
         const nextChecked = Boolean(effSmart && hasInefficientVideo);
         if (optConvert) {
@@ -1315,9 +1328,12 @@ export function createFilmWizard(options = {}) {
         }
         updateOptionSubcontainers();
         if (!nextChecked) {
+            abortAllSizeEstimates();
             resetSizeEstimate();
         } else if (currentStep === 4 && hasValidPreview) {
             refreshSizeEstimate();
+        } else {
+            maybePrefetchSizeEstimate();
         }
         return true;
     }
@@ -1584,6 +1600,9 @@ export function createFilmWizard(options = {}) {
         if (Array.isArray(ctx.videoFilenames)) {
             currentProjectVideoFilenames = ctx.videoFilenames.map(String).filter(Boolean);
         }
+        if (Array.isArray(ctx.videoRelpaths)) {
+            currentProjectVideoRelpaths = ctx.videoRelpaths.map(String).filter(Boolean);
+        }
         let updatedLocalInfo = false;
         if (ctx.localMetadata !== undefined) {
             currentLocalMetadata = hasNonEmptyLocalMetadata(ctx.localMetadata) ? { ...ctx.localMetadata } : null;
@@ -1608,6 +1627,9 @@ export function createFilmWizard(options = {}) {
             if (Array.isArray(ctx.videoFilenames)) {
                 queueItems[queueIndex].videoFilenames = currentProjectVideoFilenames.slice();
             }
+            if (Array.isArray(ctx.videoRelpaths)) {
+                queueItems[queueIndex].videoRelpaths = currentProjectVideoRelpaths.slice();
+            }
             if (ctx.codecChecked === true && typeof ctx.hasInefficientVideo === "boolean") {
                 queueItems[queueIndex].hasInefficientCodec = ctx.hasInefficientVideo;
                 queueItems[queueIndex].codecChecked = true;
@@ -1624,7 +1646,14 @@ export function createFilmWizard(options = {}) {
         }
         renderProjectSubtitle();
         if (ctx.codecChecked === true && typeof ctx.hasInefficientVideo === "boolean") {
+            currentCodecChecked = true;
+            currentHasInefficientCodec = ctx.hasInefficientVideo;
             applySmartConversionResult(ctx.hasInefficientVideo, { smartDefault: ctx.smartConversionDefault });
+            if (ctx.hasInefficientVideo) {
+                maybePrefetchSizeEstimate();
+            }
+        } else if (Array.isArray(ctx.videoRelpaths) || Array.isArray(ctx.videoFilenames)) {
+            maybePrefetchSizeEstimate();
         }
         if (updatedLocalInfo && currentStep === 2) {
             applyLocalMetadataToEditor();
@@ -1688,6 +1717,9 @@ export function createFilmWizard(options = {}) {
             const videoFilenames = typeof entry === "object" && Array.isArray(entry.videoFilenames)
                 ? entry.videoFilenames.map(String).filter(Boolean)
                 : [];
+            const videoRelpaths = typeof entry === "object" && Array.isArray(entry.videoRelpaths)
+                ? entry.videoRelpaths.map(String).filter(Boolean)
+                : [];
             const hasInefficientCodec = (typeof entry === "object" && typeof entry.hasInefficientCodec === "boolean")
                 ? entry.hasInefficientCodec
                 : undefined;
@@ -1714,6 +1746,7 @@ export function createFilmWizard(options = {}) {
                 mediaType,
                 isDir,
                 videoFilenames,
+                videoRelpaths,
                 hasInefficientCodec,
                 codecChecked,
                 localMetadata,
@@ -1929,6 +1962,40 @@ export function createFilmWizard(options = {}) {
         }
     }
 
+    const SIZE_ESTIMATE_TONE_CLASSES = [
+        "mw-wizard-size-estimate--good",
+        "mw-wizard-size-estimate--warn",
+        "mw-wizard-size-estimate--danger",
+        "mw-wizard-size-estimate--muted",
+    ];
+
+    function applySizeEstimateTone(estimateEl, tone = "") {
+        if (!estimateEl) return;
+        if (estimateEl.classList) {
+            for (const cls of SIZE_ESTIMATE_TONE_CLASSES) {
+                estimateEl.classList.remove(cls);
+            }
+            if (tone && ["good", "warn", "danger", "muted"].includes(tone)) {
+                estimateEl.classList.add(`mw-wizard-size-estimate--${tone}`);
+            }
+        }
+        if (typeof estimateEl.setAttribute === "function") {
+            estimateEl.setAttribute("role", "status");
+            estimateEl.setAttribute("aria-live", "polite");
+        }
+    }
+
+    function abortAllSizeEstimates() {
+        for (const [key, entry] of Array.from(sizeEstimateInFlight.entries())) {
+            if (entry && entry.controller) {
+                try {
+                    entry.controller.abort();
+                } catch (_) {}
+            }
+            sizeEstimateInFlight.delete(key);
+        }
+    }
+
     function resetSizeEstimate() {
         sizeEstimateSeq += 1;
         lastSizeEstimateText = "";
@@ -1936,6 +2003,7 @@ export function createFilmWizard(options = {}) {
         if (estimateEl) {
             estimateEl.classList.add("hidden");
             estimateEl.textContent = "";
+            applySizeEstimateTone(estimateEl, "");
         }
         updateOptionsSummary();
     }
@@ -1943,60 +2011,208 @@ export function createFilmWizard(options = {}) {
     function showSizeEstimateResult(estimateEl, result) {
         lastSizeEstimateText = result.summaryText;
         estimateEl.textContent = result.detailText;
+        applySizeEstimateTone(estimateEl, result.tone || "good");
         updateOptionsSummary();
     }
 
-    // Runs one forecast request and turns the answer into display texts. Shared per cache key while
-    // in flight, so a preview reload during a running forecast does not start a second ffmpeg test run.
-    function requestSizeEstimate(cacheKey, quality) {
-        if (sizeEstimateInFlight.has(cacheKey)) return sizeEstimateInFlight.get(cacheKey);
-        const pending = (async () => {
-            const res = await fetchFn("/api/estimate-conversion", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ project_name: currentProjectName, filenames: lastPreviewVideoFiles, quality }),
-            });
-            if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : "Fehler"}`);
-            const data = await res.json();
-            let sizeIn = 0;
-            let sizeOut = 0;
-            let firstFileError = "";
-            for (const est of Object.values((data && data.estimates) || {})) {
-                if (est && est.size_in !== undefined && est.size_out !== undefined) {
-                    sizeIn += est.size_in;
-                    sizeOut += est.size_out;
-                } else if (est && est.error && !firstFileError) {
-                    firstFileError = String(est.error);
+    function normalizeEstimateRelPath(p) {
+        return String(p || "").replace(/\\/g, "/").trim();
+    }
+
+    function lookupEstimateEntry(estMap, file) {
+        if (!estMap) return undefined;
+        if (estMap.has(file)) return estMap.get(file);
+        const norm = normalizeEstimateRelPath(file);
+        if (norm && estMap.has(norm)) return estMap.get(norm);
+        const base = norm.split("/").pop();
+        if (base) {
+            if (estMap.has(base)) return estMap.get(base);
+            let matched = undefined;
+            for (const [k, v] of estMap.entries()) {
+                if (normalizeEstimateRelPath(k).split("/").pop() === base) {
+                    if (matched !== undefined) return undefined;
+                    matched = v;
                 }
             }
-            if (sizeIn > 0) {
-                const pct = Math.round(((sizeIn - sizeOut) / sizeIn) * 100);
-                const result = {
-                    ok: true,
-                    summaryText: `~${formatBytes(sizeOut)}`,
-                    detailText: `Voraussichtliche Größe: ${formatBytes(sizeIn)} → ~${formatBytes(sizeOut)} (-${pct}%)`,
-                };
-                // Cache even if the caller has moved on: the result stays valid for these parameters.
-                sizeEstimateCache.set(cacheKey, result);
-                return result;
+            return matched;
+        }
+        return undefined;
+    }
+
+    function hasAllFilesInEstimateMap(estMap, filenames) {
+        if (!estMap || !Array.isArray(filenames) || filenames.length === 0) return false;
+        return filenames.every((f) => {
+            const entry = lookupEstimateEntry(estMap, f);
+            return entry !== undefined && entry.size_in !== undefined && entry.size_out !== undefined;
+        });
+    }
+
+    function aggregateEstimateResults(filenames, estMap) {
+        let sizeIn = 0;
+        let sizeOut = 0;
+        let anyFallback = false;
+        let samplesCount = null;
+        let firstFileError = "";
+        for (const f of filenames) {
+            const est = lookupEstimateEntry(estMap, f);
+            if (est && est.size_in !== undefined && est.size_out !== undefined) {
+                sizeIn += Number(est.size_in) || 0;
+                sizeOut += Number(est.size_out) || 0;
+                if (est.is_fallback === true || est.method === "history_fallback") {
+                    anyFallback = true;
+                }
+                if (samplesCount === null && typeof est.samples_count === "number") {
+                    samplesCount = est.samples_count;
+                }
+            } else if (est && est.error && !firstFileError) {
+                firstFileError = String(est.error);
             }
-            return {
-                ok: false,
-                summaryText: "",
-                detailText: firstFileError
-                    ? `Größenprognose nicht verfügbar (${firstFileError}).`
-                    : "Größenprognose nicht verfügbar.",
-            };
+        }
+        if (sizeIn > 0) {
+            return formatConversionEstimate({
+                sizeIn,
+                sizeOut,
+                isFallback: anyFallback,
+                samplesCount,
+                prefix: "Voraussichtliche Größe",
+            });
+        }
+        return {
+            ok: false,
+            tone: "muted",
+            summaryText: "",
+            detailText: firstFileError
+                ? `Größenprognose nicht verfügbar (${firstFileError}).`
+                : "Größenprognose nicht verfügbar.",
+        };
+    }
+
+    function getStep1PrefetchVideoFiles() {
+        const preferred = currentProjectVideoRelpaths.length > 0
+            ? currentProjectVideoRelpaths
+            : currentProjectVideoFilenames;
+        const filtered = preferred
+            .map((f) => normalizeEstimateRelPath(f))
+            .filter((f) => f && !f.endsWith("/") && VIDEO_EXT_RE.test(f));
+        if (filtered.length > 0) return filtered;
+        if (currentProjectIsDir === false && currentProjectName && VIDEO_EXT_RE.test(currentProjectName)) {
+            return [currentProjectName];
+        }
+        return [];
+    }
+
+    // Runs one forecast request per (projectName, quality) and stores per-file estimates in the cache.
+    // Shared while in flight so Step 4 seamlessly joins a Step-1 prefetch or preview reload without a 2nd ffmpeg run.
+    function requestSizeEstimate(projectName, filenames, quality) {
+        const pairKey = JSON.stringify([projectName, quality]);
+        const cachedMap = sizeEstimateCache.get(pairKey);
+        if (hasAllFilesInEstimateMap(cachedMap, filenames)) {
+            return Promise.resolve(cachedMap);
+        }
+        const missing = cachedMap
+            ? filenames.filter((f) => {
+                const ent = lookupEstimateEntry(cachedMap, f);
+                return !(ent && ent.size_in !== undefined && ent.size_out !== undefined);
+            })
+            : filenames;
+        const reqFiles = missing.length > 0 ? missing : filenames;
+        const existingInFlight = sizeEstimateInFlight.get(pairKey);
+        if (existingInFlight) {
+            const allCovered = reqFiles.every((f) => {
+                const norm = normalizeEstimateRelPath(f);
+                const base = norm.split("/").pop();
+                return (
+                    existingInFlight.files.has(f)
+                    || existingInFlight.files.has(norm)
+                    || (base && existingInFlight.basenames.has(base))
+                );
+            });
+            if (allCovered) {
+                return existingInFlight.promise;
+            }
+        }
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const fileSet = new Set();
+        const baseSet = new Set();
+        for (const f of reqFiles) {
+            const norm = normalizeEstimateRelPath(f);
+            fileSet.add(f);
+            if (norm) {
+                fileSet.add(norm);
+                const base = norm.split("/").pop();
+                if (base) baseSet.add(base);
+            }
+        }
+        const fetchOpts = {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ project_name: projectName, filenames: reqFiles, quality }),
+        };
+        if (controller) {
+            fetchOpts.signal = controller.signal;
+        }
+        const pending = (async () => {
+            const res = await fetchFn("/api/estimate-conversion", fetchOpts);
+            if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : "Fehler"}`);
+            const data = await res.json();
+            const rawEstimates = (data && data.estimates && typeof data.estimates === "object")
+                ? data.estimates
+                : {};
+            let mergedMap = sizeEstimateCache.get(pairKey);
+            const resultMap = new Map(mergedMap || []);
+            let hasValidEntry = false;
+            for (const [fname, est] of Object.entries(rawEstimates)) {
+                if (!est || typeof est !== "object") continue;
+                resultMap.set(fname, est);
+                const norm = normalizeEstimateRelPath(fname);
+                if (norm && norm !== fname) resultMap.set(norm, est);
+                if (est.size_in !== undefined && est.size_out !== undefined) {
+                    hasValidEntry = true;
+                }
+            }
+            if (hasValidEntry) {
+                // Only cache successful per-file estimates so transient errors can be retried.
+                if (!mergedMap) {
+                    mergedMap = new Map();
+                    sizeEstimateCache.set(pairKey, mergedMap);
+                }
+                for (const [fname, est] of Object.entries(rawEstimates)) {
+                    if (est && est.size_in !== undefined && est.size_out !== undefined) {
+                        mergedMap.set(fname, est);
+                        const norm = normalizeEstimateRelPath(fname);
+                        if (norm && norm !== fname) mergedMap.set(norm, est);
+                    }
+                }
+            }
+            return resultMap;
         })();
-        sizeEstimateInFlight.set(cacheKey, pending);
-        pending.then(
-            () => sizeEstimateInFlight.delete(cacheKey),
-            () => sizeEstimateInFlight.delete(cacheKey)
-        );
+        const flightEntry = { files: fileSet, basenames: baseSet, promise: pending, controller };
+        sizeEstimateInFlight.set(pairKey, flightEntry);
+        const cleanup = () => {
+            if (sizeEstimateInFlight.get(pairKey) === flightEntry) {
+                sizeEstimateInFlight.delete(pairKey);
+            }
+        };
+        pending.then(cleanup, cleanup);
         return pending;
     }
 
-    // Size forecast via the existing /api/estimate-conversion (short test conversion, ~15 s).
+    // Silent Step-1 background prefetch: starts ONLY when wizard is open, codec is confirmed inefficient
+    // (H.264/older), H.265 conversion is checked, and video file paths are already known.
+    function maybePrefetchSizeEstimate() {
+        if (!modalOverlay || modalOverlay.classList.contains("hidden")) return null;
+        if (currentCodecChecked !== true || currentHasInefficientCodec !== true) return null;
+        if (!optConvert || !optConvert.checked) return null;
+        if (!currentProjectName || !fetchFn) return null;
+        const files = getStep1PrefetchVideoFiles();
+        if (files.length === 0) return null;
+        const quality = optQualitySlider ? parseInt(optQualitySlider.value, 10) || 60 : 60;
+        const p = requestSizeEstimate(currentProjectName, files, quality);
+        p.catch(() => {});
+        return p;
+    }
+
+    // Size forecast via the existing /api/estimate-conversion (3-point test conversion, ~15 s).
     // Only runs with H.265 enabled; stale answers are discarded, errors are shown but never block.
     async function refreshSizeEstimate() {
         const estimateEl = getEl("mw-wizard-size-estimate");
@@ -2008,30 +2224,40 @@ export function createFilmWizard(options = {}) {
         if (!convertOn || lastPreviewVideoFiles.length === 0 || !fetchFn || !currentProjectName) {
             estimateEl.classList.add("hidden");
             estimateEl.textContent = "";
+            applySizeEstimateTone(estimateEl, "");
             return null;
         }
         const quality = optQualitySlider ? parseInt(optQualitySlider.value, 10) || 60 : 60;
         estimateEl.classList.remove("hidden");
-        // Same project, files and quality -> reuse the last result instead of another ffmpeg test run.
-        const cacheKey = JSON.stringify([currentProjectName, lastPreviewVideoFiles, quality]);
-        if (sizeEstimateCache.has(cacheKey)) {
-            showSizeEstimateResult(estimateEl, sizeEstimateCache.get(cacheKey));
-            return null;
+        // Same project, files and quality -> reuse the cached per-file result (incl. Step-1 prefetch).
+        const pairKey = JSON.stringify([currentProjectName, quality]);
+        const cachedMap = sizeEstimateCache.get(pairKey);
+        if (hasAllFilesInEstimateMap(cachedMap, lastPreviewVideoFiles)) {
+            const cachedResult = aggregateEstimateResults(lastPreviewVideoFiles, cachedMap);
+            if (cachedResult.ok) {
+                showSizeEstimateResult(estimateEl, cachedResult);
+                return cachedResult;
+            }
         }
+        applySizeEstimateTone(estimateEl, "");
         estimateEl.textContent = "Größenprognose läuft (Test-Konvertierung, ca. 15 Sek.)…";
         try {
-            const result = await requestSizeEstimate(cacheKey, quality);
+            const estMap = await requestSizeEstimate(currentProjectName, lastPreviewVideoFiles, quality);
             if (reqSeq !== sizeEstimateSeq) return null;
+            const result = aggregateEstimateResults(lastPreviewVideoFiles, estMap);
             if (result.ok) {
                 showSizeEstimateResult(estimateEl, result);
             } else {
+                applySizeEstimateTone(estimateEl, "muted");
                 estimateEl.textContent = result.detailText;
                 updateOptionsSummary();
             }
             return result;
         } catch (err) {
             if (reqSeq !== sizeEstimateSeq) return null;
+            if (err && err.name === "AbortError") return null;
             const msg = err && err.message ? err.message : String(err);
+            applySizeEstimateTone(estimateEl, "danger");
             estimateEl.textContent = `Größenprognose fehlgeschlagen (${msg}).`;
             if (logFn) {
                 try { logFn(`[System]: Größenprognose im Film-Assistenten fehlgeschlagen: ${msg}`); } catch (_) {}
@@ -4466,6 +4692,9 @@ export function createFilmWizard(options = {}) {
         currentProjectName = item.projectName;
         currentProjectIsDir = item.isDir;
         currentProjectVideoFilenames = Array.isArray(item.videoFilenames) ? item.videoFilenames.slice() : [];
+        currentProjectVideoRelpaths = Array.isArray(item.videoRelpaths) ? item.videoRelpaths.slice() : [];
+        currentCodecChecked = item.codecChecked === true;
+        currentHasInefficientCodec = typeof item.hasInefficientCodec === "boolean" ? item.hasInefficientCodec : undefined;
         currentMediaType = normalizeWizardMediaType(item.mediaType);
         currentLocalMetadata = hasNonEmptyLocalMetadata(item.localMetadata) ? { ...item.localMetadata } : null;
         currentFileDurationSeconds = (Number.isFinite(Number(item.fileDurationSeconds)) && Number(item.fileDurationSeconds) > 0)
@@ -4512,6 +4741,15 @@ export function createFilmWizard(options = {}) {
                     ) {
                         return;
                     }
+                    if (Array.isArray(data && data.files) && data.files.length > 0 && currentProjectVideoRelpaths.length === 0) {
+                        const scannedRelpaths = data.files
+                            .map((f) => normalizeEstimateRelPath(f))
+                            .filter((f) => f && !f.endsWith("/") && VIDEO_EXT_RE.test(f));
+                        if (scannedRelpaths.length > 0) {
+                            item.videoRelpaths = scannedRelpaths;
+                            currentProjectVideoRelpaths = scannedRelpaths.slice();
+                        }
+                    }
                     if (
                         data &&
                         (data.codec_checked !== false || data.has_inefficient_video === true) &&
@@ -4519,7 +4757,12 @@ export function createFilmWizard(options = {}) {
                     ) {
                         item.hasInefficientCodec = data.has_inefficient_video;
                         item.codecChecked = true;
+                        currentHasInefficientCodec = data.has_inefficient_video;
+                        currentCodecChecked = true;
                         applySmartConversionResult(data.has_inefficient_video);
+                        if (data.has_inefficient_video) {
+                            maybePrefetchSizeEstimate();
+                        }
                     }
                 } catch (err) {
                     const errMsg = err && err.message ? err.message : String(err);
@@ -4545,6 +4788,7 @@ export function createFilmWizard(options = {}) {
         renderQueueHeader();
         goToStep(1);
         updateExecuteButtonState();
+        maybePrefetchSizeEstimate();
         if (initialQuery && autoSearch !== false && fetchFn) {
             performSearch(initialQuery);
         }
@@ -4625,6 +4869,13 @@ export function createFilmWizard(options = {}) {
         currentProjectVideoFilenames = Array.isArray(openOptions.videoFilenames)
             ? openOptions.videoFilenames.map(String).filter(Boolean)
             : [];
+        currentProjectVideoRelpaths = Array.isArray(openOptions.videoRelpaths)
+            ? openOptions.videoRelpaths.map(String).filter(Boolean)
+            : [];
+        currentCodecChecked = openOptions.codecChecked === true;
+        currentHasInefficientCodec = typeof openOptions.hasInefficientCodec === "boolean"
+            ? openOptions.hasInefficientCodec
+            : undefined;
         currentLocalMetadata = hasNonEmptyLocalMetadata(openOptions.localMetadata)
             ? { ...openOptions.localMetadata }
             : null;
@@ -4657,6 +4908,7 @@ export function createFilmWizard(options = {}) {
         updateExecuteButtonState();
         modalOverlay.classList.remove("hidden");
         modalOverlay.classList.add("active");
+        maybePrefetchSizeEstimate();
         if (initialQuery && openOptions.autoSearch !== false && fetchFn) {
             performSearch(initialQuery);
         }
@@ -4677,6 +4929,9 @@ export function createFilmWizard(options = {}) {
         updateSearchResolveHint("");
         currentProjectIsDir = null;
         currentProjectVideoFilenames = [];
+        currentProjectVideoRelpaths = [];
+        currentCodecChecked = false;
+        currentHasInefficientCodec = undefined;
         currentLocalMetadata = null;
         currentFileDurationSeconds = null;
         currentSourceDurationSeconds = null;
@@ -4708,6 +4963,7 @@ export function createFilmWizard(options = {}) {
         }
         renderTmdbCollectionBanner();
         renderQueueHeader();
+        abortAllSizeEstimates();
         resetSizeEstimate();
         searchRequestSeq += 1;
         metadataRequestSeq += 1;
@@ -4937,7 +5193,14 @@ export function createFilmWizard(options = {}) {
             updateOptionSubcontainers();
             syncOptionBackToContext(optConvert, "movie-option-convert", "checked", { dispatchChange: false });
             persistOptions();
-            if (currentStep === 4 && hasValidPreview) refreshSizeEstimate();
+            if (!optConvert.checked) {
+                abortAllSizeEstimates();
+                resetSizeEstimate();
+            } else if (currentStep === 4 && hasValidPreview) {
+                refreshSizeEstimate();
+            } else {
+                maybePrefetchSizeEstimate();
+            }
         });
     }
     if (optDelete && typeof optDelete.addEventListener === "function") {

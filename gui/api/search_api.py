@@ -1,4 +1,4 @@
-import os, sys, json, time, shutil, subprocess, urllib, threading, re
+import os, sys, json, time, shutil, subprocess, urllib, threading, re, logging
 from flask import Blueprint, request, jsonify, Response, send_from_directory
 from gui.core.utils import load_settings, save_settings, clean_show_name, load_show_profile, save_show_profile, load_konv_history
 from gui.core.helpers import *
@@ -9,6 +9,26 @@ import gui.core.media as media
 import gui.mw_metadata as mw_metadata
 
 search_api = Blueprint('search_api', __name__)
+_logger = logging.getLogger(__name__)
+
+# Rate limiting & concurrency guard for CPU-intensive ffmpeg size estimation
+ESTIMATE_RATE_LIMIT_MAX = 20
+ESTIMATE_RATE_LIMIT_WINDOW_SECONDS = 60.0
+_estimate_rate_limit_hits = {}
+_estimate_rate_limit_lock = threading.Lock()
+_estimate_concurrency_sem = threading.BoundedSemaphore(2)
+
+
+def _check_estimate_rate_limit() -> bool:
+    ip = request.remote_addr or "127.0.0.1"
+    now = time.monotonic()
+    with _estimate_rate_limit_lock:
+        timestamps = [t for t in _estimate_rate_limit_hits.get(ip, []) if t > now - ESTIMATE_RATE_LIMIT_WINDOW_SECONDS]
+        if len(timestamps) >= ESTIMATE_RATE_LIMIT_MAX:
+            _estimate_rate_limit_hits[ip] = timestamps
+            return False
+        _estimate_rate_limit_hits[ip] = timestamps + [now]
+        return True
 
 # Global variables imported from processor
 from gui.workers.processor import SYSTEM_STATUS
@@ -330,52 +350,174 @@ def handle_api_match_episodes():
 
 @search_api.route('/estimate-conversion', methods=['GET', 'POST'])
 def handle_api_estimate_conversion():
+    import stat as _stat
+
+    if not _check_estimate_rate_limit():
+        return jsonify({"error": "Zu viele Größenprognose-Anfragen. Bitte kurz warten."}), 429
+
     try:
         params = request.get_json() or {}
     except Exception:
         params = {}
-    query = request.args
-    project_name = params.get("project_name", "")
+    if not isinstance(params, dict):
+        return jsonify({"error": "Ungültige Anfrage."}), 400
+
+    raw_project = params.get("project_name", "")
+    if raw_project is None:
+        raw_project = ""
+    if not isinstance(raw_project, str):
+        return jsonify({"error": "Ungültiger Projektpfad."}), 400
+    project_name = raw_project.strip()
+
     filenames = params.get("filenames", [])
+    if not isinstance(filenames, list):
+        return jsonify({"error": "Ungültige Dateiliste."}), 400
     quality = params.get("quality", 60)
-    
+
     settings = load_settings()
     inbox_root = settings.get("inbox_dir", "")
-    
+
     estimates = {}
     if not inbox_root:
         return jsonify({"estimates": estimates})
-        
+
+    real_inbox = os.path.realpath(os.path.abspath(inbox_root))
+    if not os.path.isdir(real_inbox) or not is_path_allowed(real_inbox):
+        return jsonify({"error": "Ungültiger Projektpfad."}), 400
+
+    def _validate_rel_parts(raw_value):
+        if not raw_value or "\x00" in raw_value or raw_value.startswith(("/", "\\")) or re.match(r"^[a-zA-Z]:", raw_value):
+            return None
+        parts = raw_value.replace("\\", "/").split("/")
+        if any(seg in ("", ".", "..") for seg in parts):
+            return None
+        return parts
+
+    is_single_file_project = False
     if project_name:
-        target_dir = os.path.join(inbox_root, project_name)
-    else:
-        target_dir = inbox_root
-        
-    estimates = {}
-    first_successful_ratio = None
-    for f in filenames:
-        filepath = os.path.join(target_dir, f)
-        if os.path.exists(filepath):
+        proj_parts = _validate_rel_parts(project_name)
+        if not proj_parts:
+            return jsonify({"error": "Ungültiger Projektpfad."}), 400
+        cur_proj = real_inbox
+        for seg in proj_parts:
+            cur_proj = os.path.join(cur_proj, seg)
+            if os.path.islink(cur_proj):
+                return jsonify({"error": "Ungültiger Projektpfad."}), 400
+        real_project = os.path.realpath(cur_proj)
+        try:
+            if os.path.commonpath([real_inbox, real_project]) != real_inbox or not is_path_allowed(real_project):
+                return jsonify({"error": "Ungültiger Projektpfad."}), 400
+        except ValueError:
+            return jsonify({"error": "Ungültiger Projektpfad."}), 400
+        if os.path.exists(real_project):
             try:
-                size_in = os.path.getsize(filepath)
-                if first_successful_ratio is not None:
-                    ratio = first_successful_ratio
-                else:
-                    ratio = media.konvertierung_schaetzen(filepath, quality)
-                    first_successful_ratio = ratio
-                
-                estimated_size = int(size_in * ratio)
-                estimates[f] = {
-                    "ratio": ratio,
-                    "size_in": size_in,
-                    "size_out": estimated_size
-                }
-            except Exception as e:
-                print(f"Error estimating size for {f}: {e}")
-                estimates[f] = {"error": str(e)}
+                st_proj = os.stat(real_project)
+            except OSError:
+                return jsonify({"error": "Ungültiger Projektpfad."}), 400
+            if _stat.S_ISREG(st_proj.st_mode):
+                proj_leaf = proj_parts[-1]
+                if len(proj_parts) != 1 or proj_leaf.startswith(".") or os.path.splitext(proj_leaf)[1].lower() not in GROUP_VIDEO_EXTENSIONS:
+                    return jsonify({"error": "Ungültiger Projektpfad."}), 400
+                is_single_file_project = True
+            elif not _stat.S_ISDIR(st_proj.st_mode):
+                return jsonify({"error": "Ungültiger Projektpfad."}), 400
+    else:
+        real_project = real_inbox
+
+    resolved_entries = []
+    for f in filenames:
+        if not isinstance(f, str):
+            return jsonify({"error": "Ungültiger Dateipfad."}), 400
+        raw_f = f.strip()
+        f_parts = _validate_rel_parts(raw_f)
+        if not f_parts:
+            return jsonify({"error": "Ungültiger Dateipfad."}), 400
+        leaf = f_parts[-1]
+        if leaf.startswith(".") or os.path.splitext(leaf)[1].lower() not in GROUP_VIDEO_EXTENSIONS:
+            return jsonify({"error": "Ungültiger Dateipfad."}), 400
+
+        if is_single_file_project:
+            if len(f_parts) != 1 or raw_f not in (project_name, os.path.basename(project_name)):
+                return jsonify({"error": "Ungültiger Dateipfad."}), 400
+            try:
+                st_file = os.stat(real_project)
+            except OSError:
+                resolved_entries.append((f, None, None))
+                continue
+            if not _stat.S_ISREG(st_file.st_mode):
+                return jsonify({"error": "Ungültiger Dateipfad."}), 400
+            resolved_entries.append((f, real_project, st_file.st_size))
         else:
+            cur_file = real_project
+            for seg in f_parts:
+                cur_file = os.path.join(cur_file, seg)
+                if os.path.islink(cur_file):
+                    return jsonify({"error": "Ungültiger Dateipfad."}), 400
+            rp = os.path.realpath(cur_file)
+            try:
+                if (
+                    os.path.commonpath([real_inbox, rp]) != real_inbox
+                    or os.path.commonpath([real_project, rp]) != real_project
+                    or not is_path_allowed(rp)
+                ):
+                    return jsonify({"error": "Ungültiger Dateipfad."}), 400
+            except ValueError:
+                return jsonify({"error": "Ungültiger Dateipfad."}), 400
+            if os.path.exists(rp):
+                try:
+                    st_file = os.stat(rp)
+                except OSError:
+                    resolved_entries.append((f, None, None))
+                    continue
+                if not _stat.S_ISREG(st_file.st_mode):
+                    return jsonify({"error": "Ungültiger Dateipfad."}), 400
+                resolved_entries.append((f, rp, st_file.st_size))
+            else:
+                resolved_entries.append((f, None, None))
+
+    first_details = None
+
+    for f, filepath, size_in in resolved_entries:
+        if filepath is None:
             estimates[f] = {"error": "File not found"}
-            
+            continue
+        try:
+            if first_details is None:
+                if not _estimate_concurrency_sem.acquire(blocking=False):
+                    return jsonify({"error": "Zu viele parallele Größenprognosen. Bitte kurz warten."}), 429
+                try:
+                    raw_est = media.konvertierung_schaetzen(filepath, quality)
+                finally:
+                    _estimate_concurrency_sem.release()
+                est_details = getattr(raw_est, "details", None)
+                if isinstance(est_details, dict):
+                    first_details = est_details
+                else:
+                    first_details = {
+                        "ratio": float(raw_est),
+                        "method": "sample",
+                        "is_fallback": False,
+                        "samples_count": 1,
+                        "audio_tracks": None,
+                        "subtitle_tracks": None,
+                    }
+
+            ratio = float(first_details["ratio"])
+            estimated_size = int(size_in * ratio)
+            estimates[f] = {
+                "ratio": ratio,
+                "size_in": size_in,
+                "size_out": estimated_size,
+                "method": first_details.get("method", "sample"),
+                "is_fallback": bool(first_details.get("is_fallback", False)),
+                "samples_count": first_details.get("samples_count", 0),
+                "audio_tracks": first_details.get("audio_tracks"),
+                "subtitle_tracks": first_details.get("subtitle_tracks"),
+            }
+        except Exception as e:
+            _logger.warning("Error estimating size for %s: %s", f, e)
+            estimates[f] = {"error": "Größenprognose fehlgeschlagen"}
+
     return jsonify({"estimates": estimates})
 
 

@@ -4151,9 +4151,8 @@ def _process_worker_body(params):
                 filepath = os.path.join(current_dir, f)
                 is_hevc = False
                 try:
-                    probe_cmd = ["ffprobe", "-v", "quiet", "-show_entries", "stream=codec_name", "-select_streams", "v:0", "-of", "csv=p=0", filepath]
-                    codec = subprocess.check_output(probe_cmd, text=True).strip()
-                    if not force_reconvert and codec in ["hevc", "h265", "vp9", "av1"]:
+                    codec = media.get_video_codec(filepath)
+                    if not force_reconvert and codec in ("hevc", "h265", "vp9", "av1"):
                         log_message(f"{f} ist bereits {codec.upper()}. Überspringe.")
                         is_hevc = True
                 except JobCancelledError:

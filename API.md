@@ -415,7 +415,7 @@ Liefert ein serverseitig im Ephemeral-Staging-Store (`<tempdir>/mw_artwork_stage
 Serien-Details, Episodenlisten, Episoden-Zuordnung, Serien-Erkennung (inkl. `metadata_collections: [{"name": str, "tmdb_collection_id": str | null}, ...]` aus bestehender NAS-/Outbox-`tvshow.nfo` für Staffel-2+-Importe), Staffel-Schätzung.
 
 ### `GET|POST /api/estimate-conversion`
-Schätzt die Konvertierungs-Ersparnis (Payload: `filenames`, `quality`).
+Schätzt die H.265-Zielgröße über eine 3-Punkt-Stichprobe (`20 % / 50 % / 80 %`, je `5 s` bei Videos `>= 60 s`, Einzelprobe bei `< 60 s`) mit automatischem VAAPI→`libx265`- und Verlaufs-Fallback (Payload: `project_name`, `filenames`, `quality`). Unterstützt Ordner-, Einzeldatei- und Gruppenprojekte (`project_name: ""`). Erzwingt striktes `inbox_dir`-/`realpath`-/`commonpath`- und segmentweises Symlink-Confinement inkl. Video-Endungsprüfung (`GROUP_VIDEO_EXTENSIONS`); Verstöße (Path-Traversal, Symlinks, Fremdpfade, Nicht-Videos) werden ohne Pfad-Leak mit HTTP `400` abgewiesen. Geschützt durch Rate Limiting (max. `20` Anfragen / `60 s` je Client-IP) und Parallelitätsbegrenzung (max. `2` gleichzeitige `ffmpeg`-Schätzläufe; Überschreitung → HTTP `429`). Pro Datei liefert `estimates[filename]` neben `ratio`, `size_in` und `size_out` additiv `method` (`"sample"` | `"history_fallback"`), `is_fallback` (`bool`), `samples_count` (`int`), `audio_tracks` (`int | null`) und `subtitle_tracks` (`int | null`).
 
 ### `POST /api/toggle-visibility`
 Sichtbarkeits-Toggle für erlaubte Medienpfade.

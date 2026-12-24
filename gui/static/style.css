@@ -4483,7 +4483,7 @@ body.theme-superfood-light .mw-wizard-artwork-grid-logo .mw-wizard-artwork-tile 
 .mw-wizard-summary-plot.clamped { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .mw-wizard-summary-plot-toggle { align-self: flex-start; padding: 0; border: none; background: none; color: var(--accent); font-size: 0.8rem; cursor: pointer; }
 .mw-wizard-targets { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--bg-input); border: 1px solid var(--border-glass); border-radius: var(--radius-sm); }
-.mw-wizard-size-estimate { font-size: 0.82rem; color: var(--accent); padding: 4px 2px; }
+.mw-wizard-size-estimate { font-size: 0.82rem; line-height: 1.4; padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--estimate-border); border-left-width: 3px; background: var(--estimate-bg); color: var(--estimate-fg); }
 .mw-wizard-result-note { font-size: 0.78rem; color: var(--text-muted); padding: 4px 2px; font-style: italic; }
 .mw-wizard-options-summary { flex: 1 1 auto; margin: 0 10px; font-size: 0.78rem; font-weight: 500; color: var(--text-muted); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mw-wizard-result-summary { padding: 14px; background: var(--bg-surface); border-radius: var(--radius-md); border: 1px solid var(--border-glass); margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -6327,4 +6327,110 @@ body.runtime-docker .mw-docker-only-block { display: block; }
     .mw-sw-manual-ep-grid { grid-template-columns: 1fr; }
     .mw-sw-art-grid-poster, .mw-sw-art-grid-backdrop, .mw-sw-art-grid-logo, .mw-sw-ep-thumbs-grid { grid-template-columns: 1fr; }
     .mw-sw-art-tabs, .mw-sw-art-toolbar, .mw-sw-ep-thumbs-toolbar { flex-direction: column; align-items: stretch; }
+}
+
+/* ==========================================================================
+   ROADMAP #125: Größenprognose 5-Theme WCAG-AA Kontraste & Forced-Colors
+   ========================================================================== */
+:root,
+body.theme-deep-space {
+    --estimate-bg: #1e293b;
+    --estimate-fg: #e2e8f0;
+    --estimate-border: #60a5fa;
+    --estimate-good-bg: #0b2920;
+    --estimate-good-fg: #6ee7b7;
+    --estimate-good-border: #34d399;
+    --estimate-warn-bg: #2b1e08;
+    --estimate-warn-fg: #fcd34d;
+    --estimate-warn-border: #f59e0b;
+    --estimate-danger-bg: #2f1116;
+    --estimate-danger-fg: #fca5a5;
+    --estimate-danger-border: #f87171;
+    --estimate-muted-bg: #22252e;
+    --estimate-muted-fg: #cbd5e1;
+    --estimate-muted-border: #94a3b8;
+}
+body.theme-nordic-slate {
+    --estimate-bg: #17253d;
+    --estimate-fg: #e2e8f0;
+    --estimate-border: #38bdf8;
+    --estimate-good-bg: #0a2922;
+    --estimate-good-fg: #6ee7b7;
+    --estimate-good-border: #34d399;
+    --estimate-warn-bg: #2a1e0a;
+    --estimate-warn-fg: #fcd34d;
+    --estimate-warn-border: #f59e0b;
+    --estimate-danger-bg: #2e1319;
+    --estimate-danger-fg: #fca5a5;
+    --estimate-danger-border: #f87171;
+    --estimate-muted-bg: #1c263b;
+    --estimate-muted-fg: #cbd5e1;
+    --estimate-muted-border: #94a3b8;
+}
+body.theme-amber-warmth {
+    --estimate-bg: #2b1d15;
+    --estimate-fg: #fef3c7;
+    --estimate-border: #f59e0b;
+    --estimate-good-bg: #112a1f;
+    --estimate-good-fg: #6ee7b7;
+    --estimate-good-border: #34d399;
+    --estimate-warn-bg: #30200b;
+    --estimate-warn-fg: #fde68a;
+    --estimate-warn-border: #fbbf24;
+    --estimate-danger-bg: #331315;
+    --estimate-danger-fg: #fca5a5;
+    --estimate-danger-border: #f87171;
+    --estimate-muted-bg: #2a1e18;
+    --estimate-muted-fg: #e7d3be;
+    --estimate-muted-border: #c8a47a;
+}
+body.theme-apple-black {
+    --estimate-bg: #181f2a;
+    --estimate-fg: #f5f5f7;
+    --estimate-border: #5ac8fa;
+    --estimate-good-bg: #09261d;
+    --estimate-good-fg: #6ee7b7;
+    --estimate-good-border: #34d399;
+    --estimate-warn-bg: #291c07;
+    --estimate-warn-fg: #fcd34d;
+    --estimate-warn-border: #f59e0b;
+    --estimate-danger-bg: #2d0f14;
+    --estimate-danger-fg: #fca5a5;
+    --estimate-danger-border: #f87171;
+    --estimate-muted-bg: #1c1c1f;
+    --estimate-muted-fg: #d1d1d6;
+    --estimate-muted-border: #8e8e93;
+}
+body.theme-superfood-light {
+    --estimate-bg: #edf2f7;
+    --estimate-fg: #1b3456;
+    --estimate-border: #1b3456;
+    --estimate-good-bg: #ecfdf5;
+    --estimate-good-fg: #065f46;
+    --estimate-good-border: #047857;
+    --estimate-warn-bg: #fffbeb;
+    --estimate-warn-fg: #78350f;
+    --estimate-warn-border: #92400e;
+    --estimate-danger-bg: #fef2f2;
+    --estimate-danger-fg: #991b1b;
+    --estimate-danger-border: #b91c1c;
+    --estimate-muted-bg: #f8fafc;
+    --estimate-muted-fg: #334155;
+    --estimate-muted-border: #475569;
+}
+.mw-wizard-size-estimate.hidden { display: none; }
+.mw-wizard-size-estimate--good { background: var(--estimate-good-bg); color: var(--estimate-good-fg); border-color: var(--estimate-good-border); }
+.mw-wizard-size-estimate--warn { background: var(--estimate-warn-bg); color: var(--estimate-warn-fg); border-color: var(--estimate-warn-border); }
+.mw-wizard-size-estimate--danger { background: var(--estimate-danger-bg); color: var(--estimate-danger-fg); border-color: var(--estimate-danger-border); }
+.mw-wizard-size-estimate--muted { background: var(--estimate-muted-bg); color: var(--estimate-muted-fg); border-color: var(--estimate-muted-border); }
+@media (forced-colors: active) {
+    .mw-wizard-size-estimate,
+    .mw-wizard-size-estimate--good,
+    .mw-wizard-size-estimate--warn,
+    .mw-wizard-size-estimate--danger,
+    .mw-wizard-size-estimate--muted {
+        border: 1px solid CanvasText;
+        border-left-width: 3px;
+        forced-color-adjust: auto;
+    }
 }
