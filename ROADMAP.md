@@ -3084,3 +3084,32 @@ Klein bis mittel (Stream-Mapping + mehrteilige Schätzlogik in `gui/core/media.p
 
 **Offener Folgepunkt (`scout.md`):**
 - Bestehender Endpunkt `/api/nas/fsk-batch/*` schreibt Altersfreigaben bislang nur in lokale `.nfo`-Dateien ohne Emby-API-Abgleich (Emby `4.9.x` ignoriert reine NFO-Änderungen bei Bestandsmedien); eigene Nachrüstung auf Emby-API-Pfad vormerken.
+
+---
+
+## 127. Nachzug zu `#126` (Chancen-Rückkanal & Handtest): Verständlicher Emby-Import-Hinweis, UX-Brücke („Profile & Schnell-Tags verwalten…“), Bulk-Filtertrichter & „Familien-Check / Profil-Lücke“
+
+- [ ] **Status:** geplant (aufgenommen 2026-12-26 aus Chancen-Rückkanal `docs/sessions/2026-12-26-kinder-tags-regeln-beratung/chancen/` und Alex' Live-Handtest von PR `#218`; am 2026-12-26 ergänzt um Option A UX-Brücke & Bestands-Filtertrichter)
+
+**Ausgangslage & Ziel:**
+Nach dem Live-Rollout von `ROADMAP #126` (`v162`) bündelt dieses Folge-Item die direkten Alltagshilfen aus dem Handtest und dem Chancen-Rückkanal — insbesondere eine 1-Klick-Verwaltungsbrücke ohne Umweg über die Einstellungen sowie Alex' Wunsch, bestehende gemischte Bibliotheken ohne KI nach klaren, nachvollziehbaren Filtern gezielt zu taggen, ohne eine komplexe Regelsprache oder automatisches Entfernen (Radarr-Falle) einzuführen:
+
+1. **Verständliche Alltags-Hinweise statt Technik-Jargon (Handtest-Fund):**
+   - Im Emby-Profil-Import (`gui/api/system_api.py` / `gui/static/js/tags_settings_ui.js`) den technischen Zusatz `(IsTagBlockingModeInclusive=false)` durch klares Alltagsdeutsch ersetzen (z. B. *„Profil ‚…‘ steht in Emby noch nicht auf Whitelist-Modus (‚Erlaube nur Inhalte mit diesen Stichworten‘) und wurde sicherheitshalber übersprungen.“*).
+   - Im Bulk-Dialog (`gui/static/js/tags_batch_ui.js`) einen kurzen 1-Satz-Hinweis ergänzen, dass gesetzte Tags nur additiv hinzugefügt werden und eine Rücknahme direkt in Emby erfolgt; außerdem den kosmetischen Restpunkt aus dem End-Review beheben (`runPreview()` soll Längenfehler aus `addFree()` nicht überschreiben).
+2. **UX-Brücke „Profile & Schnell-Tags verwalten…“ direkt am Einsatzort (Option A — analog zu „Sammlungen verwalten…“):**
+   - Die Emby-gebundene Ersteinrichtung (`#settings-tag-profiles-block` unter *Einstellungen → Dienste & Verbindungen*) bleibt als logischer Stammplatz neben der Emby-Konfiguration erhalten; das Bestands-Bulk-Werkzeug bleibt unter *Bibliothek → Werkzeuge* (`#widget-tags-batch`).
+   - Sowohl im **Wizard-Tag-Modal** (`#mw-tags-modal`, `gui/static/js/tags_modal_ui.js`) als auch im **Stapel-Werkzeug** (`#widget-tags-batch` / `#modal-tags-batch-preview`, `gui/static/js/tags_batch_ui.js`) ergänzt ein direkter 1-Klick-Knopf **„Profile & Schnell-Tags verwalten…“** einen gemeinsamen Verwaltungs-Dialog (analog zu *„Sammlungen verwalten…“* / `#collections-manage-dialog`) — ohne doppelte Datenhaltung und ohne im Alltag erst in die Einstellungen wechseln zu müssen.
+   - Optional direkt beim Hinzufügen eines freien Tags im Modal/Stapel-Dialog ein Häkchen/Button, um das neue Tag sofort als dauerhaftes Schnell-Tag zu merken.
+3. **Bulk-Vorschau & Bestands-Filtertrichter schärfen (Quick Wins mit sofortigem Hebel, ohne KI):**
+   - **Checkbox-Abwahl pro Titel + feste Vorschau-Bindung (`emby_ids`):** In der Bulk-Vorschau (`gui/static/js/tags_batch_ui.js`) einzelne Treffer abwählbar machen (`will_add` vorausgewählt, Zähler *„X von Y ausgewählt“*) und die gewählten `emby_ids` an `POST /api/nas/tags-batch/apply` übergeben (`apply_tags_batch()` in `gui/core/tags_batch.py` validiert `emby_ids` samt Scope-Re-Prüfung & `MAX_BATCH_ITEMS` serverseitig bereits; fehlend sind primär die Frontend-Auswahl/-Übergabe sowie UI-Tests für den gebundenen Fluss).
+   - **Trichter-Filter & Status-Gruppierung:** Vorschau kombinierbar filtern nach Status (*Wird ergänzt / „Tag fehlt noch“ / Bereits vorhanden / Nicht in Emby / Fehler*), Medientyp (*Film / Serie*), FSK-Stufe (inkl. *„Ohne FSK“*), Titelsuche sowie (sobald `Genres` in `fetch_library_items_with_tags()` mitabgerufen werden) **Genre-Ein- und Ausschluss** (z. B. *nur `Animation`/`Familie`* oder *ohne `Horror`/`Thriller`*).
+   - **Erklär-Zähler & ehrliche Obergrenze:** Eigene Zähler für *„Vorgemerkt (über FSK-Grenze)“* und *„Ohne FSK (Emby blockt trotz Tag)“*; bei `> 200` Treffern Gesamtzahl anzeigen (*„200 von N“*) und deterministische Sortierung/Paging bzw. Chunked-Apply prüfen, um Proxy-/Browser-Timeouts zu vermeiden.
+4. **„Familien-Check / Profil-Lücke“ für Bestandsbibliotheken („Profil = Regel“):**
+   - Statt eines allgemeinen AND/OR-Regel-Builders nutzt die erste Ausbaustufe direkt das Kinderprofil `{tag, max_fsk}` als Regel: Alle pfad-konfinierten Bestandstitel mit **FSK ≤ Profilgrenze, denen das Profil-Tag noch fehlt**, übersichtlich auflisten (nur für Profile mit gesetzter FSK-Grenze; Live-Prüfung vorab, was `OfficialRating` auf Serien-Ebene in Emby `4.9.5.0` liefert) und per 1 Klick in die bestätigte Bulk-Vorschau mit Checkbox-Abwahl übergeben.
+   - **Spätere Ausbaustufen (erst nach Praxistest der Profil-Lücke):**
+     - Optionaler lokaler Merker *„Für Profil X nicht mehr vorschlagen“*, damit bewusst abgewählte Titel in Folgedurchläufen ausgeblendet bleiben und die offene Liste sauber auf 0 schrumpft.
+     - Optionale **KI-Vorschlagsrunde** nur für den unklaren Rest (Titel + Handlung + Genre → begründeter 1-Satz-Vorschlag als eigene Spalte, niemals Auto-Apply; Entscheidung lokal vs. Cloud liegt bei Alex).
+
+### Aufwand (grob)
+Klein bis mittel (Teil 1–3: UX-Texte, Verwaltungs-Dialog-Brücke analog *Sammlungen*, Checkbox-Abwahl + `emby_ids`-Bindung & Trichter-Filter inkl. `Genres`; Teil 4: gepagter Profil-Lücken-Scope inkl. Serien-`OfficialRating`-Prüfung).
