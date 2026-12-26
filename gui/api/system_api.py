@@ -29,11 +29,16 @@ system_api = Blueprint('system_api', __name__)
 NAS_CONNECT_COOLDOWN_SECONDS = 5
 EMBY_RATE_LIMIT_MAX = 5
 EMBY_RATE_LIMIT_WINDOW_SECONDS = 60.0
+EMBY_TAGS_RATE_LIMIT_MAX = 20
+EMBY_TAGS_RATE_LIMIT_WINDOW_SECONDS = 60.0
+MAX_EMBY_TAGS = 1000
+MAX_EMBY_TAG_LENGTH = 60
 SUGGEST_ITEMS_RATE_LIMIT_MAX, KEYWORD_SEARCH_RATE_LIMIT_MAX, KEYWORD_PREVIEW_RATE_LIMIT_MAX = 10, 30, 15
 failed_attempts = {}
 failed_attempts_lock = threading.Lock()
 _emby_rate_limit_hits = {}
 _emby_rate_limit_lock = threading.Lock()
+_emby_tags_rate_limit_hits, _emby_tags_rate_limit_lock = {}, threading.Lock()
 _suggest_items_rate_limit_hits, _suggest_items_rate_limit_lock = {}, threading.Lock()
 _keyword_search_rate_limit_hits, _keyword_search_rate_limit_lock = {}, threading.Lock()
 _keyword_preview_rate_limit_hits, _keyword_preview_rate_limit_lock = {}, threading.Lock()
@@ -402,7 +407,12 @@ def handle_api_settings():
                 invalidate_cleanup_suggest_cache()
             except Exception as exc:
                 log_message(f"⚠️ Cleanup-Vorschlags-Cache konnte nach Einstellungsänderung nicht invalidiert werden: {exc}")
-            return jsonify({"status": "success", "fields": field_feedback})
+            resp_payload = {"status": "success", "fields": field_feedback}
+            if "tag_profiles" in params:
+                resp_payload["tag_profiles"] = params["tag_profiles"]
+            if "quick_tags" in params:
+                resp_payload["quick_tags"] = params["quick_tags"]
+            return jsonify(resp_payload)
         else:
             _rollback_env_keys()
             return jsonify({"error": "Failed to save settings", "field_feedback": field_feedback}), 500
@@ -1831,7 +1841,7 @@ def _fetch_emby_user_tag_profiles(connector) -> list[dict]:
         clean_tags = normalize_quick_tags([connector._safe(tag) for tag in raw_tags if isinstance(tag, str)], strict=False) if isinstance(raw_tags, list) else []
         bl_warn = None if whitelist_mode else (
             f"Profil „{name or uid}“ nutzt Blacklist-Modus — Stichwörter nicht als Whitelist übernommen."
-            if clean_tags else f"Profil „{name or uid}“ ohne Whitelist-Modus (IsTagBlockingModeInclusive=false)."
+            if clean_tags else f"Profil „{name or uid}“ steht in Emby noch nicht auf Whitelist-Modus („Erlaube nur Inhalte mit diesen Stichworten“) und wurde sicherheitshalber übersprungen."
         )
         max_fsk, raw_rating, rating_hint = _resolve_emby_max_fsk(policy.get("MaxParentalRating"), ratings)
         profiles.append({
@@ -1842,6 +1852,38 @@ def _fetch_emby_user_tag_profiles(connector) -> list[dict]:
             "block_unrated_items": block_unrated, "hints": [hint for hint in (bl_warn, rating_hint) if hint],
         })
     return profiles
+
+
+def _normalize_emby_existing_tags(raw_tags, *, max_tags: int = MAX_EMBY_TAGS) -> list[str]:
+    """Normalize read-only Emby tag names (strip ctrl chars, <=60 chars, case-insensitive dedup, casefold sort, 1000 cap)."""
+    import re
+    ctrl, seen, out = re.compile(r"[\x00-\x1f\x7f]"), set(), []
+    for raw in (raw_tags if isinstance(raw_tags, (list, tuple)) else []):
+        if isinstance(raw, str) and (t := ctrl.sub("", raw).strip()) and len(t) <= MAX_EMBY_TAG_LENGTH and (k := t.casefold()) not in seen:
+            seen.add(k); out.append(t)
+    out.sort(key=str.casefold)
+    return out[:max_tags]
+
+
+@system_api.route('/emby/tags', methods=['GET'])
+def handle_api_emby_tags():
+    """Strictly read-only list of existing Emby tags for autocomplete (degrades cleanly when Emby is off)."""
+    if not _check_sliding_window_limit(_emby_tags_rate_limit_hits, _emby_tags_rate_limit_lock, EMBY_TAGS_RATE_LIMIT_MAX, EMBY_TAGS_RATE_LIMIT_WINDOW_SECONDS):
+        msg = "Zu viele Emby-Tag-Abfragen. Bitte kurz warten (max. 20 pro Minute)."
+        return jsonify({"ok": False, "status": "error", "emby_available": False, "tags": [], "error": msg, "message": msg}), 429
+    from gui.core.emby_client import EmbyError
+    from gui.core.emby_connector import EmbyConnector, get_media_server_connector, sanitize_emby_error_safe
+    try:
+        connector = get_media_server_connector()
+        if not isinstance(connector, EmbyConnector):
+            return jsonify({"ok": True, "emby_available": False, "tags": [], "reason": connector.reason}), 200
+        tags = _normalize_emby_existing_tags([connector._safe(t) for t in connector.fetch_existing_tags() if isinstance(t, str)])
+        return jsonify({"ok": True, "emby_available": True, "tags": tags}), 200
+    except Exception as exc:
+        msg = sanitize_emby_error_safe(exc)
+        if not isinstance(exc, EmbyError):
+            log_message(f"⚠️ [Emby] Tag-Abruf fehlgeschlagen: {msg}")
+        return jsonify({"ok": False, "status": "error", "emby_available": False, "tags": [], "error": msg, "message": msg}), 502
 
 
 @system_api.route('/emby/user-tag-profiles', methods=['GET'])

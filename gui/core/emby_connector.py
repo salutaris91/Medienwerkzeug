@@ -294,6 +294,7 @@ class NullMediaServerConnector:
     def resolve_item(self, local_path: str) -> str | None: return None
     def fetch_library_items_with_tags(self) -> list[dict]: return []
     def fetch_boxset_members_with_tags(self, boxset_id: str) -> list[dict]: return []
+    def fetch_existing_tags(self) -> list[str]: return []
     def get_item_tags(self, emby_id: str) -> list[str]: return []
     def add_item_tags(self, emby_id: str, tags: list[str]) -> dict: return {"ok": False, "skipped": True, "verified": False, "reason": self.reason, "error": self.reason}
 
@@ -395,19 +396,19 @@ class EmbyConnector:
         items = resp.get("Items") if isinstance(resp, dict) else []
         return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
 
-    def _fetch_library_media_items(self) -> list[dict]:
-        return self._fetch_items(Recursive="true", IncludeItemTypes="Movie,Series", Fields="Path,ProviderIds,ProductionYear")
-
-    def _fetch_boxset_members(self, boxset_id: str) -> list[dict]:
-        return self._fetch_items(ParentId=str(boxset_id), Fields="Path,ProviderIds,ProductionYear")
-
+    def _fetch_library_media_items(self) -> list[dict]: return self._fetch_items(Recursive="true", IncludeItemTypes="Movie,Series", Fields="Path,ProviderIds,ProductionYear")
+    def _fetch_boxset_members(self, boxset_id: str) -> list[dict]: return self._fetch_items(ParentId=str(boxset_id), Fields="Path,ProviderIds,ProductionYear")
     def fetch_library_items_with_tags(self) -> list[dict]:
         """Public N+1-free fetch of all Movies & Series including Tags, TagItems and OfficialRating."""
         return self._fetch_items(Recursive="true", IncludeItemTypes="Movie,Series", Fields=_EMBY_TAG_ITEM_FIELDS)
-
     def fetch_boxset_members_with_tags(self, boxset_id: str) -> list[dict]:
         """Public N+1-free fetch of BoxSet members including Tags, TagItems and OfficialRating."""
         return self._fetch_items(ParentId=_validate_emby_item_id(boxset_id, "Emby-BoxSet-ID"), Fields=_EMBY_TAG_ITEM_FIELDS)
+    def fetch_existing_tags(self) -> list[str]:
+        """Strictly read-only single-call fetch of raw Emby tag names via ``GET /emby/Tags``."""
+        r = self.client.request_json("GET", "/emby/Tags")
+        items = r.get("Items") if isinstance(r, dict) else (r if isinstance(r, list) else [])
+        return [n for it in (items if isinstance(items, list) else []) if isinstance((n := it.get("Name") if isinstance(it, dict) else it), str)]
 
     def get_item_tags(self, emby_id: str) -> list[str]:
         """Read current tags of a single Emby item via the admin user view."""

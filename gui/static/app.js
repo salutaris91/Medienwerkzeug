@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=162';
-import { cleanSeriesName } from './js/utils.js?v=162';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=162';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=162';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=162';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=162';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=162';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=162';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=162';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=162';
+import { applyTheme } from './js/theme.js?v=163';
+import { cleanSeriesName } from './js/utils.js?v=163';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=163';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=163';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=163';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=163';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=163';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=163';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=163';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=163';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=162';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=162';
+} from './js/nfo_editor.js?v=163';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=163';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -416,10 +416,23 @@ let currentScannedFileDurationSeconds = null;
 let currentScannedDetectedCollectionPrefix = null;
 let currentScannedMetadataTags = [];
 
+function syncPersistedTagSettings({ tag_profiles, quick_tags } = {}) {
+    for (const target of [currentSettings, typeof savedSettingsSnapshot !== "undefined" ? savedSettingsSnapshot : null]) {
+        if (!target || typeof target !== "object") continue;
+        if (Array.isArray(tag_profiles)) target.tag_profiles = cloneSettingsData(tag_profiles);
+        if (Array.isArray(quick_tags)) target.quick_tags = cloneSettingsData(quick_tags);
+    }
+    if (typeof renderTagSettingsUI === "function" && currentSettings) {
+        renderTagSettingsUI({ doc: document, getSettings: () => currentSettings, onDirty: () => setSettingsDirty(true) });
+    }
+}
+
 function getWizardTagConfig() {
     return {
         tag_profiles: Array.isArray(currentSettings?.tag_profiles) ? currentSettings.tag_profiles : [],
         quick_tags: Array.isArray(currentSettings?.quick_tags) ? currentSettings.quick_tags : [],
+        emby_active: currentSettings?.media_server === "emby" && Boolean(currentSettings?.emby_enabled),
+        onTagSettingsUpdated: syncPersistedTagSettings,
     };
 }
 let currentProjectHasInefficientVideo = false;
@@ -6314,7 +6327,7 @@ function initEventListeners() {
         const path = document.getElementById("lib-tools-manual-path")?.value.trim();
         openToolRunnerModal("tool_manual_sync", "Speicherziel-Syncing", "Kopiert den gewählten Ordner auf das NAS-Speicherziel und optional in die pCloud.", false, path || undefined);
     });
-    if (typeof initTagsBatchUI === "function") initTagsBatchUI({ doc: document, fetch: (u, o) => fetch(u, o), getSettings: () => currentSettings, openFolderPicker: (sp, cb) => { if (typeof window.openFolderPicker === "function") { const nr = getPrimaryNasRoot(currentSettings, false) || ""; window.openFolderPicker(sp || nr, "", null, "NAS-Ordner für Stapel-Freigabe wählen", cb, { multiRoot: false, preferredRootPath: nr }); } } });
+    if (typeof initTagsBatchUI === "function") initTagsBatchUI({ doc: document, fetch: (u, o) => fetch(u, o), getSettings: () => currentSettings, onTagSettingsUpdated: syncPersistedTagSettings, openFolderPicker: (sp, cb) => { if (typeof window.openFolderPicker === "function") { const nr = getPrimaryNasRoot(currentSettings, false) || ""; window.openFolderPicker(sp || nr, "", null, "NAS-Ordner für Stapel-Freigabe wählen", cb, { multiRoot: false, preferredRootPath: nr }); } } });
 
     const connectNasBtn = document.getElementById("btn-connect-nas");
     if (connectNasBtn) {

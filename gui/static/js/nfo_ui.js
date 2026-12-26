@@ -73,12 +73,14 @@ export function prepareSeriesPayload(selectedShow, basePayload) {
     return payload;
 }
 
-export { createSeriesWizard, initSeriesWizard, openSeriesWizard } from './series_wizard.js?v=162';
+export { createSeriesWizard, initSeriesWizard, openSeriesWizard } from './series_wizard.js?v=163';
 export {
     initTagSettingsUI,
     renderTagSettingsUI,
     updateTagEmbyImportVisibility,
     normalizeTagProfilesForSave,
     normalizeQuickTagsForSave,
-} from './tags_settings_ui.js?v=162';
-export { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport } from './tags_batch_ui.js?v=162';
+    mergeImportedEmbyTagProfiles,
+} from './tags_settings_ui.js?v=163';
+export { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=163';
+export { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport } from './tags_batch_ui.js?v=163';

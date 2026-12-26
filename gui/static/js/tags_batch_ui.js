@@ -1,4 +1,5 @@
-import { normalizeTagsList } from './tags_modal_ui.js?v=162';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=163';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=163';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
@@ -54,14 +55,14 @@ let activeCtrl = null;
 export const closeTagsBatchModal = (o = {}) => activeCtrl?.close?.(o);
 export const openTagsBatchModal = (o = {}) => activeCtrl?.open?.(o) || null;
 
-export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof fetch === 'function' ? (...a) => fetch(...a) : null, getSettings = null, openFolderPicker = null } = {}) {
+export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !== 'undefined' && typeof fetch === 'function' ? (...a) => fetch(...a) : null, getSettings = null, openFolderPicker = null, onTagSettingsUpdated = null } = {}) {
   const modal = d?.getElementById?.('modal-tags-batch-preview');
   if (!modal) return null;
   if (modal._tagsBatchCtrl) return (activeCtrl = modal._tagsBatchCtrl);
   const $ = (id) => d.getElementById(id), tb = (s) => $(`tags-batch-${s}`);
   const [trg, prevBtn, appBtn] = ['btn-open-tags-batch', 'btn-tags-batch-preview', 'btn-tags-batch-apply'].map($);
-  const [scSel, colSel, catSel, fldIn, profList, qList, freeIn, cChips, selSum, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-list', 'free-input', 'custom-chips', 'selected-summary', 'error-inline', 'loader', 'report', 'list'].map(tb);
-  let sel = [], profs = [], quick = [], lastPl = null, retFocus = null, busy = false;
+  const [scSel, colSel, catSel, fldIn, profList, qList, freeIn, freeLb, remCb, cChips, selSum, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'error-inline', 'loader', 'report', 'list'].map(tb);
+  let sel = [], profs = [], quick = [], embyTags = [], embyLoaded = false, embyActive = false, lastPl = null, retFocus = null, busy = false;
 
   const has = (t) => sel.some((x) => x.toLowerCase() === t.toLowerCase());
   const setTag = (t, on) => { const c = cln(t); if (!c || c.length > MAX) return; const ex = has(c), add = on === undefined ? !ex : Boolean(on); if (add && !ex) sel.push(c); else if (!add && ex) sel = sel.filter((x) => x.toLowerCase() !== c.toLowerCase()); };
@@ -94,19 +95,32 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof fetch ==
     if (selSum) selSum.textContent = sel.length ? `Gewählte Tags: ${sel.join(', ')}` : 'Noch keine Tags ausgewählt.';
   }
 
+  const quickSaver = createQuickTagsSaver({ getQuickTags: () => quick, setQuickTags: (n) => { quick = normalizeTagsList(n); }, fetchImpl: fetchFn, onSaved: async ({ quick_tags }) => { onTagSettingsUpdated?.({ quick_tags }); renderTags(); ac.refresh(); } });
+  const ensureEmby = (force = false) => (!fetchFn || (embyLoaded && !force)) ? Promise.resolve(false) : fetchEmbyTagsCached(fetchFn, { force }).then((t) => { embyLoaded = true; embyTags = t; return true; }).catch(() => false);
   const addFree = () => {
     const pts = String(freeIn?.value || '').split(/[,;]/).map(cln).filter(Boolean);
-    if (!pts.length) return;
-    if (pts.some((p) => p.length > MAX)) return setErr(`Max. ${MAX} Zeichen.`);
-    setErr(''); pts.forEach((p) => setTag(p, true)); if (freeIn) freeIn.value = ''; inv(); renderTags();
+    if (!pts.length) return true;
+    if (pts.some((p) => p.length > MAX)) { setErr(`Max. ${MAX} Zeichen.`); return false; }
+    setErr(''); pts.forEach((p) => setTag(p, true)); if (freeIn) freeIn.value = ''; inv(); renderTags(); ac.close();
+    if (remCb?.checked) quickSaver.enqueue(pts).then(() => { if (remCb && !quickSaver.isPending()) remCb.checked = false; }).catch((e) => setErr(e?.message || 'Schnell-Tag konnte nicht gespeichert werden (Tag bleibt gewählt).'));
+    return true;
   };
+  const ac = attachTagAutocomplete({ doc: d, inputEl: freeIn, listboxEl: freeLb, listboxId: 'tags-batch-free-listbox', getSources: () => ({ embyTags, quickTags: quick, profileTags: profs, selectedTags: sel }), onPick: () => { addFree(); }, onFocusLoad: () => ensureEmby(false) });
   const fill = (e, rows, emp) => { if (!e) return; const p = e.value; e.innerHTML = ''; (rows.length ? rows : [['', emp]]).forEach(([v, t]) => e.appendChild(mk(d, 'option', { value: v, text: t }))); if (p) e.value = p; };
   const post = async (u, b) => { const r = await fetchFn(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); return { r, j: await r.json().catch(() => ({})) }; };
 
-  async function populate() {
+  async function resolveCfg() {
     let c = typeof getSettings === 'function' ? getSettings() : null;
     if ((!c || (!Array.isArray(c.sync_categories) && !Array.isArray(c.tag_profiles))) && fetchFn) { try { const r = await fetchFn('/api/settings'); if (r?.ok) c = await r.json(); } catch (_) {} }
-    profs = Array.isArray(c?.tag_profiles) ? c.tag_profiles : []; quick = normalizeTagsList(c?.quick_tags || []);
+    profs = Array.isArray(c?.tag_profiles) ? c.tag_profiles.map((p) => (p && typeof p === 'object' ? { ...p } : p)) : []; quick = normalizeTagsList(c?.quick_tags || []);
+    embyActive = c?.media_server === 'emby' && Boolean(c?.emby_enabled); return c;
+  }
+  async function openManage(triggerEl) {
+    ac.close(); await resolveCfg();
+    return openTagsManageDialog({ doc: d, triggerEl, tagProfiles: profs, quickTags: quick, embyActive, fetch: fetchFn, onSaved: ({ tag_profiles, quick_tags }) => { profs = Array.isArray(tag_profiles) ? tag_profiles.map((p) => ({ ...p })) : profs; quick = Array.isArray(quick_tags) ? normalizeTagsList(quick_tags) : quick; invalidateEmbyTagsCache(); embyLoaded = false; onTagSettingsUpdated?.({ tag_profiles: profs, quick_tags: quick }); renderTags(); ac.refresh(); } });
+  }
+  async function populate() {
+    const c = await resolveCfg();
     fill(catSel, (c?.sync_categories || []).filter((x) => x && (x.nas_sub || x.targets?.nas)).map((x) => [String(x.id ?? ''), `${x.name || x.nas_sub} (${x.targets?.nas || x.nas_sub})`]), 'Keine Kategorien');
     if (colSel && fetchFn) { try { const r = await fetchFn('/api/collections'), j = r?.ok ? await r.json() : {}; fill(colSel, (j?.collections || []).map((x) => [String(x.id || ''), `${x.name || x.id} (${(x.items || []).length})`]), 'Keine Sammlungen'); } catch (_) { fill(colSel, [], 'Ladefehler'); } }
     const mp = cln($('lib-tools-manual-path')?.value); if (fldIn && !cln(fldIn.value) && mp) fldIn.value = mp;
@@ -114,7 +128,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof fetch ==
   }
   async function runPreview() {
     if (busy || !fetchFn) return null;
-    if (cln(freeIn?.value)) addFree();
+    if (cln(freeIn?.value) && !addFree()) return null;
     const scope = scSel?.value || 'collection', tags = normalizeTagsList(sel);
     if (!tags.length) { inv(); setErr('Mindestens ein Profil oder Tag wählen.'); return null; }
     const [k, v, lbl] = ({ collection: ['collection_id', cln(colSel?.value), 'Sammlung'], category: ['category_id', cln(catSel?.value), 'Kategorie'], folder: ['path', cln(fldIn?.value), 'Ordnerpfad'] })[scope] || ['path', '', 'Ordnerpfad'];
@@ -137,17 +151,19 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof fetch ==
       setCounts(j.summary); renderTagsBatchApplyReport(repBox, j, d); renderTagsBatchPreview(listBox, j, d); return j;
     } catch (e) { lastPl = null; setErr(`Stapel: ${e?.message || e}`); return null; } finally { setBusy(false); }
   }
-  const onKey = (ev) => { if (ev?.key === 'Escape' && elOpen(d)) { ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); close(); } };
+  const onKey = (ev) => { if (ev?.key !== 'Escape' || !elOpen(d) || isTagsManageModalOpen(d)) return; ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); if (ac.isOpen()) ac.close(); else close(); };
   async function open({ triggerEl = null, initialScope = null, initialPath = null } = {}) {
     retFocus = triggerEl || d.activeElement || trg || null;
     if (initialScope && scSel) scSel.value = initialScope; if (initialPath && fldIn) fldIn.value = initialPath;
-    inv(); setErr(''); setCounts();
+    inv(); setErr(''); setCounts(); ac.close();
     if (listBox) { listBox.innerHTML = ''; listBox.appendChild(mk(d, 'div', { cls: 'mw-tb-empty', text: 'Bereich & Tags wählen und „Vorschau berechnen“ klicken.' })); }
     syncScope(); modal.classList?.remove?.('hidden'); d.addEventListener?.('keydown', onKey, true); foc(scSel || $('close-modal-tags-batch-preview'));
     await populate(); return ctrl;
   }
-  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
+  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
   trg?.addEventListener('click', () => open({ triggerEl: trg }));
+  $('btn-tags-batch-card-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-card-manage')));
+  $('btn-tags-batch-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-manage')));
   ['close-modal-tags-batch-preview', 'btn-tags-batch-cancel'].forEach((id) => $(id)?.addEventListener('click', () => close()));
   modal.addEventListener('click', (ev) => { if (ev?.target === modal) close(); });
   scSel?.addEventListener('change', () => { syncScope(); inv(); });
@@ -156,7 +172,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof fetch ==
   freeIn?.addEventListener('keydown', (ev) => ev?.key === 'Enter' && (ev.preventDefault?.(), addFree()));
   $('btn-tags-batch-browse')?.addEventListener('click', () => openFolderPicker?.(cln(fldIn?.value), (p) => p && fldIn && ((fldIn.value = p), inv())));
   prevBtn?.addEventListener('click', runPreview); appBtn?.addEventListener('click', runApply);
-  const ctrl = { open, close, runPreview, runApply, invalidatePreview: inv, getSelectedTags: () => sel.slice(), setSelectedTags: (t) => { sel = normalizeTagsList(t); inv(); renderTags(); } };
+  const ctrl = { open, close, runPreview, runApply, openManage, autocomplete: ac, invalidatePreview: inv, getSelectedTags: () => sel.slice(), setSelectedTags: (t) => { sel = normalizeTagsList(t); inv(); renderTags(); } };
   return (modal._tagsBatchCtrl = activeCtrl = ctrl);
 }
 
