@@ -110,8 +110,10 @@ test('E2-AK2: Modal suggestions w/o auto-check, Vormerken above FSK, missing-FSK
   assert.match(doc.getElementById('mw-tags-modal-fsk-warning').textContent, /Ohne FSK blockt Emby diesen Titel trotz Tag/);
   doc.fireDocKey('Escape');
   assert.deepEqual([nfoMod.isTagsModalOpen(doc), doc.activeElement === bar.openBtn], [false, true]);
-  const e2Css = readRepo('gui/static/style.css').slice(readRepo('gui/static/style.css').indexOf('ROADMAP #126 E2:'));
-  assert.ok(e2Css.length > 0 && !/\bin\s+oklch\b|color-mix\s*\(|color:\s*var\(--accent\)/i.test(e2Css) && /forced-colors:\s*active/.test(e2Css));
+  const fullCss = readRepo('gui/static/style.css'), e2Css = fullCss.slice(fullCss.indexOf('ROADMAP #126 E2:'));
+  const wizZ = Number((fullCss.match(/\.mw-modal-overlay\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0);
+  const tagZ = Number((e2Css.match(/\.mw-tags-modal-overlay\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0);
+  assert.ok(e2Css.length > 0 && wizZ > 0 && tagZ > wizZ && !/\bin\s+oklch\b|color-mix\s*\(|color:\s*var\(--accent\)/i.test(e2Css) && /forced-colors:\s*active/.test(e2Css));
 });
 
 test('E2-AK3 & E2-AK4 (FE): Film/Series wizards carry metadata_tags, 1-line Step-4/5 summary, ESC isolation & payload', async () => {

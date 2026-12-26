@@ -157,8 +157,11 @@ test('E1-AK5(c): 5-theme WCAG-AA contrast (>=4.5:1 text, >=3.0:1 border), forced
   const hex = (h) => { const s = h.replace('#', ''), f = s.length === 3 ? s.split('').map((c) => c + c).join('') : s; return [0, 2, 4].map((i) => parseInt(f.slice(i, i + 2), 16)); };
   const lum = (rgb) => rgb.map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, x, i) => a + x * [0.2126, 0.7152, 0.0722][i], 0);
   const cr = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+  const rootRaw = Object.assign({}, ...rules.filter((r) => r.sels.includes(':root')).map((r) => r.decls));
+  const rootResolved = Object.fromEntries(Object.entries(rootRaw).map(([k, v]) => [k, resV(v, rootRaw)]));
   for (const tn of ['deep-space', 'nordic-slate', 'amber-warmth', 'apple-black', 'superfood-light']) {
-    const vars = Object.assign({}, ...[':root', `body.theme-${tn}`].flatMap((s) => rules.filter((r) => r.sels.includes(s)).map((r) => r.decls)));
+    const bodyDecl = Object.assign({}, ...['body', `body.theme-${tn}`].flatMap((s) => rules.filter((r) => r.sels.includes(s)).map((r) => r.decls)));
+    const vars = Object.assign({}, rootResolved, bodyDecl);
     const surf = hex(resV('var(--bg-surface)', vars));
     for (const [k, bgV, fgV, bdV] of [['chip', '--tag-chip-bg', '--tag-chip-fg', '--tag-chip-border'], ['info', '--tag-status-info-bg', '--tag-status-info-fg', '--tag-status-info-border'], ['ok', '--tag-status-ok-bg', '--tag-status-ok-fg', '--tag-status-ok-border'], ['warn', '--tag-status-warn-bg', '--tag-status-warn-fg', '--tag-status-warn-border'], ['err', '--tag-status-err-bg', '--tag-status-err-fg', '--tag-status-err-border']]) {
       const bg = hex(resV(`var(${bgV})`, vars)), fg = hex(resV(`var(${fgV})`, vars)), bd = hex(resV(`var(${bdV})`, vars));
