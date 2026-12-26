@@ -179,7 +179,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   }
   async function openManage(triggerEl) {
     ac.close(); await resolveCfg();
-    return openTagsManageDialog({ doc: d, triggerEl, tagProfiles: profs, quickTags: quick, embyActive, fetch: fetchFn, onSaved: ({ tag_profiles, quick_tags }) => { profs = Array.isArray(tag_profiles) ? tag_profiles.map((p) => ({ ...p })) : profs; quick = Array.isArray(quick_tags) ? normalizeTagsList(quick_tags) : quick; invalidateEmbyTagsCache(); embyLoaded = false; onTagSettingsUpdated?.({ tag_profiles: profs, quick_tags: quick }); renderTags(); ac.refresh(); } });
+    return openTagsManageDialog({ doc: d, triggerEl, tagProfiles: profs, quickTags: quick, embyActive, fetch: fetchFn, onSaved: ({ tag_profiles, quick_tags }) => { profs = Array.isArray(tag_profiles) ? tag_profiles.map((p) => ({ ...p })) : profs; quick = Array.isArray(quick_tags) ? normalizeTagsList(quick_tags) : quick; invalidateEmbyTagsCache(); embyLoaded = false; onTagSettingsUpdated?.({ tag_profiles: profs, quick_tags: quick }); inv(); renderTags(); ac.refresh(); } });
   }
   async function populate() {
     const c = await resolveCfg();
@@ -221,7 +221,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       setCounts(j.summary); renderTagsBatchApplyReport(repBox, j, d); renderTagsBatchPreview(listBox, j, d); return j;
     } catch (e) { inv(); setErr(`Stapel: ${e?.message || e}`); return null; } finally { setBusy(false); }
   }
-  const onKey = (ev) => { if (ev?.key !== 'Escape' || !elOpen(d) || isTagsManageModalOpen(d)) return; ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); if (ac.isOpen()) ac.close(); else close(); };
+  const onKey = (ev) => { if (ev?.key !== 'Escape' || !elOpen(d) || isTagsManageModalOpen(d) || d?.getElementById?.('modal-folder-picker')?.classList?.contains?.('active')) return; ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); if (ac.isOpen()) ac.close(); else close(); };
   async function open({ triggerEl = null, initialScope = null, initialPath = null } = {}) {
     retFocus = triggerEl || d.activeElement || trg || null;
     if (initialScope && scSel) scSel.value = initialScope; if (initialPath && fldIn) fldIn.value = initialPath;

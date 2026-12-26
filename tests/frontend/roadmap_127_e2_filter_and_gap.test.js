@@ -86,3 +86,60 @@ test('E2-AK3 & E2-AK4: Filters, checkboxes, emby_ids, paging, Familien-Check, CS
   for (const tok of ['profile_gap', 'offset', 'available_genres', 'gap_excluded_missing_fsk', 'gap_excluded_above_fsk', 'gap_already_tagged', 'emby_ids']) assert.ok(api.includes(tok));
   assert.match(rm.slice(rm.indexOf('## 127.')), /- \[x\] \*\*Status:\*\* erledigt/);
 });
+
+test('E2-Review-Fix: saving profiles via manage dialog invalidates active preview & Escape respects active #modal-folder-picker', async () => {
+  const docListeners = {};
+  const doc = minDom(`${bHtml}<div id="modal-folder-picker" class="mw-modal-overlay"></div>`);
+  const origCreate = doc.createElement;
+  const attachHelpers = (el) => {
+    el.dataset = el.dataset || {};
+    el.querySelector = (sel) => {
+      const m = String(sel || '').trim();
+      if (m.startsWith('#')) return doc.getElementById(m.slice(1));
+      if (m.startsWith('.')) return el._all((c) => c.classList.contains(m.slice(1)))[0] || null;
+      return el._all((c) => c.tagName.toLowerCase() === m.toLowerCase())[0] || null;
+    };
+    el.querySelectorAll = (sel) => el._all((c) => String(sel || '').startsWith('.') ? c.classList.contains(sel.slice(1)) : c.tagName.toLowerCase() === String(sel || '').toLowerCase());
+    el.removeAttribute = () => {};
+    el.remove = () => { el.classList.add('hidden'); };
+    const origAppend = el.appendChild;
+    el.appendChild = (c) => { attachHelpers(c); return origAppend(c); };
+    return el;
+  };
+  doc.createElement = (t) => attachHelpers(origCreate(t));
+  attachHelpers(doc.body);
+  doc.addEventListener = (ev, f) => { (docListeners[ev] = docListeners[ev] || []).push(f); };
+  doc.removeEventListener = (ev, f) => { docListeners[ev] = (docListeners[ev] || []).filter((x) => x !== f); };
+  doc.querySelector = (s) => doc.body.querySelector(s);
+  const $ = (id) => doc.getElementById(id), reqs = [];
+  const liveCfg = { sync_categories: [{ id: 'cf', name: 'Filme', nas_sub: '/F', targets: { nas: '/F' } }], tag_profiles: [{ id: 'leon', name: 'Leon', tag: 'kind-leon', max_fsk: 6 }], quick_tags: [] };
+  const pg = mkR([it('Pad', 'movie', 'm1', 'will_add', 0, ['Fam'])], { gap_excluded_missing_fsk: 0, gap_excluded_above_fsk: 0, gap_already_tagged: 0 }, { scope: 'profile_gap' });
+  const ctrl = initTagsBatchUI({
+    doc,
+    getSettings: () => liveCfg,
+    onTagSettingsUpdated: ({ tag_profiles, quick_tags }) => { liveCfg.tag_profiles = tag_profiles; liveCfg.quick_tags = quick_tags; },
+    fetch: async (u, o = {}) => {
+      const b = o.body ? JSON.parse(o.body) : null; reqs.push({ u, b });
+      if (u === '/api/collections') return ok({ collections: [] });
+      if (u === '/api/settings' && o.method === 'POST') return ok({ status: 'success', tag_profiles: [{ id: 'leon', name: 'Leon', tag: 'kind-leon-neu', max_fsk: 6 }], quick_tags: [] });
+      if (u.endsWith('/preview')) return ok(pg);
+      return ok(mkR([], { applied: 0 }, { failed_items: [] }));
+    },
+  });
+
+  await ctrl.open({ triggerEl: $('btn-open-tags-family-check'), initialScope: 'profile_gap' });
+  await ctrl.runPreview();
+  assert.deepEqual([$('btn-tags-batch-apply').disabled, ctrl.getSelectedItemIds()], [false, ['m1']]);
+
+  $('btn-tags-batch-gap-manage').dispatchEvent('click'); await tick();
+  assert.ok($('modal-tags-manage'));
+  $('btn-tags-manage-save').dispatchEvent('click'); await tick();
+  assert.deepEqual([$('btn-tags-batch-apply').disabled, ctrl.getSelectedItemIds(), liveCfg.tag_profiles[0].tag], [true, [], 'kind-leon-neu']);
+
+  $('modal-folder-picker').classList.add('active');
+  (docListeners.keydown || []).slice().forEach((fn) => fn({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} }));
+  assert.equal(isTagsBatchModalOpen(doc), true);
+  $('modal-folder-picker').classList.remove('active');
+  (docListeners.keydown || []).slice().forEach((fn) => fn({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} }));
+  assert.equal(isTagsBatchModalOpen(doc), false);
+});
