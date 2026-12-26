@@ -1,6 +1,9 @@
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=163';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=164';
+import { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=164';
 
-const CTRL_RE = /[\x00-\x1f\x7f]/g, VALID_FSK = new Set([0, 6, 12, 16, 18]), MAX_LEN = 60, EMBY_TTL_MS = 60000, MAX_SUG = 30;
+export { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete };
+
+const CTRL_RE = /[\x00-\x1f\x7f]/g, VALID_FSK = new Set([0, 6, 12, 16, 18]), MAX_LEN = 60;
 const clean = (v) => String(v ?? "").replace(CTRL_RE, "").trim();
 const browserFetch = () => (typeof window !== "undefined" && typeof fetch === "function" ? (...a) => fetch(...a) : null);
 
@@ -11,50 +14,6 @@ export function parseFskNumber(raw) {
   return m ? Number(m[1]) : null;
 }
 
-export function normalizeTagsList(raw) {
-  const seen = new Set(), out = [];
-  for (const x of (Array.isArray(raw) ? raw : (typeof raw === "string" ? raw.split(/[,;]/) : []))) {
-    if (typeof x !== "string") continue;
-    const c = clean(x);
-    if (c && c.length <= MAX_LEN && !seen.has(c.toLowerCase())) { seen.add(c.toLowerCase()); out.push(c); }
-  }
-  return out;
-}
-
-export function filterTagSuggestions(query, { embyTags = [], quickTags = [], profileTags = [], selectedTags = [], limit = MAX_SUG } = {}) {
-  const cap = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : MAX_SUG;
-  if (!cap) return [];
-  const sel = new Set(normalizeTagsList(selectedTags).map((t) => t.toLowerCase())), seen = new Set(), all = [];
-  for (const pool of [profileTags, quickTags, embyTags]) for (const r of (Array.isArray(pool) ? pool : [])) {
-    const c = clean(typeof r === "string" ? r : r?.tag);
-    if (c && c.length <= MAX_LEN && !sel.has(c.toLowerCase()) && !seen.has(c.toLowerCase())) { seen.add(c.toLowerCase()); all.push(c); }
-  }
-  const q = clean(query).toLowerCase();
-  if (!q) return all.slice(0, cap);
-  const pre = [], sub = [];
-  for (const t of all) { const l = t.toLowerCase(); if (l.startsWith(q)) pre.push(t); else if (l.includes(q)) sub.push(t); }
-  return pre.concat(sub).slice(0, cap);
-}
-const embyCache = { tags: [], exp: 0, inflight: null, gen: 0 };
-export function invalidateEmbyTagsCache() { embyCache.tags = []; embyCache.exp = 0; embyCache.inflight = null; embyCache.gen += 1; }
-export async function fetchEmbyTagsCached(fetchFn, { force = false, now = () => Date.now() } = {}) {
-  const ts = typeof now === "function" ? now() : Date.now();
-  if (!force && embyCache.exp > ts) return embyCache.tags.slice();
-  if (!force && embyCache.inflight) return embyCache.inflight;
-  const req = typeof fetchFn === "function" ? fetchFn : browserFetch();
-  if (!req) return [];
-  const gen = embyCache.gen;
-  const p = (async () => {
-    try {
-      const r = await req("/api/emby/tags", { method: "GET" });
-      if (!r?.ok) return [];
-      const d = await r.json().catch(() => null), tags = normalizeTagsList(d?.emby_available === false ? [] : (Array.isArray(d?.tags) ? d.tags : []));
-      if (embyCache.gen === gen) { embyCache.tags = tags; embyCache.exp = (typeof now === "function" ? now() : Date.now()) + EMBY_TTL_MS; }
-      return tags.slice();
-    } catch (_) { return []; } finally { if (embyCache.inflight === p) embyCache.inflight = null; }
-  })();
-  return (embyCache.inflight = p);
-}
 export function createQuickTagsSaver({ getQuickTags, setQuickTags, fetchImpl, onSaved } = {}) {
   let chain = Promise.resolve(), pending = 0, failed = false, gate = null;
   function enqueue(newTags) {
@@ -76,37 +35,6 @@ export function createQuickTagsSaver({ getQuickTags, setQuickTags, fetchImpl, on
     return tracked;
   }
   return { enqueue, isPending: () => pending > 0, waitActive: () => (pending > 0 && gate ? gate : null) };
-}
-export function attachTagAutocomplete({ doc, inputEl, listboxEl, listboxId, getSources, onPick, onFocusLoad } = {}) {
-  if (!doc || !inputEl || !listboxEl) return { isOpen: () => false, open: () => {}, close: () => {}, refresh: () => {}, destroy: () => {} };
-  const lbId = String(listboxId || listboxEl.id || "mw-tag-ac-listbox");
-  listboxEl.id = lbId; listboxEl.setAttribute("role", "listbox");
-  if (!listboxEl.getAttribute?.("aria-label")) listboxEl.setAttribute("aria-label", "Tag-Vorschläge");
-  listboxEl.classList?.add?.("hidden");
-  [["role", "combobox"], ["aria-autocomplete", "list"], ["aria-expanded", "false"], ["aria-controls", lbId], ["autocomplete", "off"]].forEach(([k, v]) => inputEl.setAttribute(k, v));
-  let items = [], optEls = [], idx = -1, openSt = false;
-  const token = () => { const v = String(inputEl.value ?? ""), s = Math.max(v.lastIndexOf(","), v.lastIndexOf(";")); return s >= 0 ? v.slice(s + 1) : v; };
-  const sync = () => { optEls.forEach((e, i) => { const on = i === idx; e.classList?.toggle?.("is-active", on); e.setAttribute("aria-selected", String(on)); }); if (idx >= 0 && optEls[idx]) inputEl.setAttribute("aria-activedescendant", optEls[idx].id); else inputEl.removeAttribute?.("aria-activedescendant"); };
-  const close = () => { if (!openSt) return; openSt = false; idx = -1; listboxEl.classList?.add?.("hidden"); inputEl.setAttribute("aria-expanded", "false"); inputEl.removeAttribute?.("aria-activedescendant"); };
-  const pick = (tag) => { const v = String(inputEl.value ?? ""), s = Math.max(v.lastIndexOf(","), v.lastIndexOf(";")); inputEl.value = s >= 0 ? `${v.slice(0, s + 1)} ${tag}` : tag; close(); onPick?.(tag); };
-  const render = (force = false) => {
-    items = filterTagSuggestions(token(), getSources?.() || {}); listboxEl.innerHTML = ""; optEls = []; idx = -1;
-    if (!items.length) return close();
-    items.forEach((tag, i) => { const o = doc.createElement("div"); o.id = `${lbId}-opt-${i}`; o.className = "mw-tag-ac-opt"; o.setAttribute("role", "option"); o.setAttribute("aria-selected", "false"); o.textContent = tag; o.addEventListener("mousedown", (ev) => ev?.preventDefault?.()); o.addEventListener("click", (ev) => { ev?.preventDefault?.(); ev?.stopPropagation?.(); pick(tag); }); listboxEl.appendChild(o); optEls.push(o); });
-    if (force || openSt) { openSt = true; listboxEl.classList?.remove?.("hidden"); inputEl.setAttribute("aria-expanded", "true"); sync(); }
-  };
-  const open = () => { render(true); if (typeof onFocusLoad === "function") Promise.resolve(onFocusLoad()).then((ok) => { if (ok && openSt) render(true); }).catch(() => {}); };
-  ["focus", "click", "input"].forEach((ev) => inputEl.addEventListener(ev, open));
-  inputEl.addEventListener("keydown", (ev) => {
-    const k = ev?.key;
-    if (k === "ArrowDown") { if (!openSt) render(true); if (!items.length) return; ev.preventDefault?.(); idx = (idx + 1) % items.length; sync(); optEls[idx]?.scrollIntoView?.({ block: "nearest" }); }
-    else if (k === "ArrowUp") { if (!openSt || !items.length) return; ev.preventDefault?.(); idx = idx <= 0 ? items.length - 1 : idx - 1; sync(); optEls[idx]?.scrollIntoView?.({ block: "nearest" }); }
-    else if (k === "Enter") { if (openSt && idx >= 0 && items[idx]) { ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); pick(items[idx]); } else close(); }
-    else if (k === "Escape" && openSt) { ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); close(); }
-  });
-  const onDocClick = (ev) => { const t = ev?.target; if (openSt && t !== inputEl && t !== listboxEl && !optEls.includes(t) && !listboxEl.contains?.(t)) close(); };
-  doc.addEventListener?.("click", onDocClick);
-  return { isOpen: () => openSt, open, close, refresh: () => { if (openSt) render(true); }, destroy: () => { close(); doc.removeEventListener?.("click", onDocClick); } };
 }
 
 export function evaluateTagProfilesForFsk(rawProfiles, rawFsk, selectedTags = []) {
@@ -168,7 +96,7 @@ export function openTagsModal({ doc = typeof document !== "undefined" ? document
   const pSec = mk(doc, "div", { id: "mw-tags-modal-profiles", cls: "mw-tags-modal-section" });
   const qSec = mk(doc, "div", { id: "mw-tags-modal-quick", cls: "mw-tags-modal-section" });
   const freeIn = mk(doc, "input", { id: "mw-tags-modal-free-input", type: "text", cls: "mw-wizard-input mw-tags-free-input", attrs: { placeholder: "Eigenes Tag eingeben…", "aria-label": "Eigenes Tag eingeben", maxlength: String(MAX_LEN) } });
-  const freeLb = mk(doc, "div", { id: "mw-tags-modal-free-listbox", cls: "mw-tag-ac-list hidden", attrs: { role: "listbox", "aria-label": "Tag-Vorschläge" } });
+  const freeLb = mk(doc, "div", { id: "mw-tags-modal-free-listbox", cls: "mw-tag-ac-list mw-tag-ac-list--up hidden", attrs: { role: "listbox", "aria-label": "Tag-Vorschläge" } });
   const freeAdd = mk(doc, "button", { id: "mw-tags-modal-free-add", type: "button", cls: "btn btn-secondary btn-sm", text: "Hinzufügen" });
   const remCb = mk(doc, "input", { id: "mw-tags-modal-remember-quick", type: "checkbox" });
   const remRow = mk(doc, "label", { cls: "mw-tags-remember-row", attrs: { for: "mw-tags-modal-remember-quick" } }, [remCb, mk(doc, "span", { text: "Als Schnell-Tag merken" })]);

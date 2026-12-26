@@ -1,5 +1,5 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=163';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=163';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=164';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=164';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
@@ -228,6 +228,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     inv(); setErr(''); setCounts(); ac.close();
     if (listBox) { listBox.innerHTML = ''; listBox.appendChild(mk(d, 'div', { cls: 'mw-tb-empty', text: 'Bereich & Tags wählen und „Vorschau berechnen“ klicken.' })); }
     syncScope(); modal.classList?.remove?.('hidden'); d.addEventListener?.('keydown', onKey, true); foc(scSel || $('close-modal-tags-batch-preview'));
+    ensureEmby(false);
     await populate(); return ctrl;
   }
   function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }

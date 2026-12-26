@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=163">
+    <link rel="stylesheet" href="style.css?v=164">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1500,7 +1500,10 @@
   <div class="mw-quick-tags-section">
     <label for="settings-quick-tag-input" class="mw-collections-form-label">Allgemeine Schnell-Tags (optional):</label>
     <div class="mw-quick-tags-input-row">
-      <input type="text" id="settings-quick-tag-input" class="mw-collections-form-input" placeholder="z. B. gast-ok, weihnachten" autocomplete="off" maxlength="60">
+      <div class="mw-tag-ac-wrap">
+        <input type="text" id="settings-quick-tag-input" class="mw-collections-form-input" placeholder="z. B. gast-ok, weihnachten" autocomplete="off" maxlength="60">
+        <div id="settings-quick-tag-listbox" class="mw-tag-ac-list hidden" role="listbox" aria-label="Tag-Vorschläge"></div>
+      </div>
       <button type="button" id="btn-settings-quick-tag-add" class="btn btn-secondary btn-sm">Hinzufügen</button>
     </div>
     <div id="settings-quick-tags-list" class="mw-quick-tags-list" aria-label="Allgemeine Schnell-Tags"></div>
@@ -2421,7 +2424,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=163"></script>
+    <script type="module" src="app.js?v=164"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
