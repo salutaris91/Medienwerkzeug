@@ -2,59 +2,19 @@
 
 from __future__ import annotations
 
-import base64
-import contextlib
-import os
-import threading
+import base64, contextlib, os, re, threading
 import xml.etree.ElementTree as ET
 
-from gui.core.collection_artwork import (
-    MAX_COLLECTION_ARTWORK_BYTES,
-    compute_collection_artwork_sha256,
-    process_and_save_artwork_bytes,
-    read_collection_artwork_bytes,
-    sha256_bytes,
-)
-from gui.core.collections import (
-    CollectionNotFoundError,
-    CollectionValidationError,
-    TMDB_COLLECTION_ID_RE,
-    _collections_lock,
-    _is_under_outbox,
-    _utc_now_iso,
-    create_collection,
-    delete_collection,
-    get_collection,
-    get_profile_operation_lock,
-    list_collections,
-    patch_nfo_collection_membership,
-    update_collection,
-    update_collection_sync_metadata,
-    validate_collection_id,
-)
-from gui.core.emby_client import (
-    EmbyAuthError,
-    EmbyClient,
-    EmbyConflictError,
-    EmbyConnectionError,
-    EmbyError,
-    EmbyNotFoundError,
-    EmbyValidationError,
-    sanitize_emby_text,
-)
-from gui.core.emby_pending import (
-    PendingStoreError,
-    add_delete_tombstone,
-    clear_pending_for_profile,
-    has_delete_tombstone,
-    list_delete_tombstones,
-    remove_delete_tombstone,
-    update_delete_tombstone_attempt,
-)
+from gui.core.collection_artwork import MAX_COLLECTION_ARTWORK_BYTES, compute_collection_artwork_sha256, process_and_save_artwork_bytes, read_collection_artwork_bytes, sha256_bytes
+from gui.core.collections import CollectionNotFoundError, CollectionValidationError, TMDB_COLLECTION_ID_RE, _collections_lock, _is_under_outbox, _utc_now_iso, create_collection, delete_collection, get_collection, get_profile_operation_lock, list_collections, patch_nfo_collection_membership, update_collection, update_collection_sync_metadata, validate_collection_id
+from gui.core.emby_client import EmbyAuthError, EmbyClient, EmbyConflictError, EmbyConnectionError, EmbyError, EmbyNotFoundError, EmbyValidationError, sanitize_emby_text
+from gui.core.emby_pending import PendingStoreError, add_delete_tombstone, clear_pending_for_profile, has_delete_tombstone, list_delete_tombstones, remove_delete_tombstone, update_delete_tombstone_attempt
 from gui.core.helpers import log_message
-from gui.core.persistence import load_env_keys, load_settings
+from gui.core.persistence import load_env_keys, load_settings, normalize_quick_tags
 
 _EMBY_DTO_LIST_FIELDS = ("Genres", "Tags", "TagItems", "LockedFields", "Studios", "People")
+_EMBY_TAG_ITEM_FIELDS = "Path,ProviderIds,ProductionYear,Tags,TagItems,OfficialRating"
+_EMBY_TAG_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _UNSANITIZABLE_EMBY_ERROR = "Emby-Vorgang fehlgeschlagen (Details aus Sicherheitsgründen unterdrückt)."
 
 # Fixed lock hierarchy: _reconcile_all_lock -> profile_op_lock(pid) -> _collections_lock -> _pending_lock.
@@ -299,26 +259,43 @@ def _merge_disk_items(
     return merged, concurrent_nas_added
 
 
+def _validate_emby_item_id(emby_id, label: str = "Emby-Item-ID") -> str:
+    clean = str(emby_id or "").strip()
+    if not clean or _EMBY_TAG_CTRL_RE.search(clean) or any(ch in clean for ch in ("/", "\\", "?", "#", " ", "..")):
+        raise EmbyValidationError(f"Ungültige {label}.")
+    return clean
+
+def _normalize_emby_tags_input(tags) -> list[str]:
+    if not isinstance(tags, (list, tuple, set)):
+        raise EmbyValidationError("Tags müssen als Liste übergeben werden.")
+    try:
+        return normalize_quick_tags(list(tags), strict=True)
+    except ValueError as exc:
+        raise EmbyValidationError(str(exc)) from exc
+
+def _extract_emby_tag_items(dto: dict, *, include_tags_fallback: bool = False) -> list[str]:
+    raw_items = dto.get("TagItems") if isinstance(dto, dict) else None
+    candidates = [item.get("Name") for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
+    if include_tags_fallback and isinstance(dto, dict) and isinstance(dto.get("Tags"), list):
+        candidates.extend(dto["Tags"])
+    return normalize_quick_tags([val for val in candidates if isinstance(val, str)], strict=False)
+
+
 class NullMediaServerConnector:
     """No-op connector when Emby is disabled or another unimplemented server is selected."""
 
     def __init__(self, connector_id: str = "none", reason: str = "Emby-Anbindung ist deaktiviert."):
         self.connector_id, self.reason = connector_id, reason
 
-    def health_check(self) -> dict:
-        return {"ok": False, "connector_id": self.connector_id, "error": self.reason, "locations": []}
-
-    def sync_collection(self, collection: dict) -> dict:
-        return {"ok": False, "skipped": True, "reason": self.reason}
-
-    def delete_collection(self, collection: dict) -> dict:
-        return {"ok": False, "skipped": True, "reason": self.reason}
-
-    def push_artwork(self, collection: dict, artwork_type: str, jpeg_bytes: bytes) -> dict:
-        return {"ok": False, "skipped": True, "reason": self.reason}
-
-    def resolve_item(self, local_path: str) -> str | None:
-        return None
+    def health_check(self) -> dict: return {"ok": False, "connector_id": self.connector_id, "error": self.reason, "locations": []}
+    def sync_collection(self, collection: dict) -> dict: return {"ok": False, "skipped": True, "reason": self.reason}
+    def delete_collection(self, collection: dict) -> dict: return {"ok": False, "skipped": True, "reason": self.reason}
+    def push_artwork(self, collection: dict, artwork_type: str, jpeg_bytes: bytes) -> dict: return {"ok": False, "skipped": True, "reason": self.reason}
+    def resolve_item(self, local_path: str) -> str | None: return None
+    def fetch_library_items_with_tags(self) -> list[dict]: return []
+    def fetch_boxset_members_with_tags(self, boxset_id: str) -> list[dict]: return []
+    def get_item_tags(self, emby_id: str) -> list[str]: return []
+    def add_item_tags(self, emby_id: str, tags: list[str]) -> dict: return {"ok": False, "skipped": True, "verified": False, "reason": self.reason, "error": self.reason}
 
 
 class EmbyConnector:
@@ -413,21 +390,47 @@ class EmbyConnector:
         self.client.request_json("POST", "/emby/Library/Media/Updated", json_body={"Updates": updates})
         return True
 
-    def _fetch_library_media_items(self) -> list[dict]:
-        resp = self.client.request_json(
-            "GET", "/emby/Items",
-            params={"Recursive": "true", "IncludeItemTypes": "Movie,Series", "Fields": "Path,ProviderIds,ProductionYear"},
-        )
+    def _fetch_items(self, **params) -> list[dict]:
+        resp = self.client.request_json("GET", "/emby/Items", params=params)
         items = resp.get("Items") if isinstance(resp, dict) else []
         return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
 
+    def _fetch_library_media_items(self) -> list[dict]:
+        return self._fetch_items(Recursive="true", IncludeItemTypes="Movie,Series", Fields="Path,ProviderIds,ProductionYear")
+
     def _fetch_boxset_members(self, boxset_id: str) -> list[dict]:
-        resp = self.client.request_json(
-            "GET", "/emby/Items",
-            params={"ParentId": str(boxset_id), "Fields": "Path,ProviderIds,ProductionYear"},
-        )
-        items = resp.get("Items") if isinstance(resp, dict) else []
-        return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+        return self._fetch_items(ParentId=str(boxset_id), Fields="Path,ProviderIds,ProductionYear")
+
+    def fetch_library_items_with_tags(self) -> list[dict]:
+        """Public N+1-free fetch of all Movies & Series including Tags, TagItems and OfficialRating."""
+        return self._fetch_items(Recursive="true", IncludeItemTypes="Movie,Series", Fields=_EMBY_TAG_ITEM_FIELDS)
+
+    def fetch_boxset_members_with_tags(self, boxset_id: str) -> list[dict]:
+        """Public N+1-free fetch of BoxSet members including Tags, TagItems and OfficialRating."""
+        return self._fetch_items(ParentId=_validate_emby_item_id(boxset_id, "Emby-BoxSet-ID"), Fields=_EMBY_TAG_ITEM_FIELDS)
+
+    def get_item_tags(self, emby_id: str) -> list[str]:
+        """Read current tags of a single Emby item via the admin user view."""
+        dto = self.client.request_json("GET", f"/emby/Users/{self._get_admin_user_id()}/Items/{_validate_emby_item_id(emby_id)}")
+        if not isinstance(dto, dict):
+            raise EmbyConnectionError("Ungültige Item-Antwort vom Emby-Server.")
+        return _extract_emby_tag_items(dto, include_tags_fallback=True)
+
+    def add_item_tags(self, emby_id: str, tags: list[str]) -> dict:
+        """Additively assign tags via ``POST /emby/Items/{id}/Tags/Add`` with mandatory ``TagItems`` read-back."""
+        clean_id, clean_tags = _validate_emby_item_id(emby_id), _normalize_emby_tags_input(tags)
+        if not clean_tags:
+            return {"ok": True, "skipped": True, "verified": True, "emby_id": clean_id, "added": [], "missing": [], "tags": []}
+        self.client.request_json("POST", f"/emby/Items/{clean_id}/Tags/Add", json_body={"Tags": [{"Name": tag} for tag in clean_tags]})
+        dto = self.client.request_json("GET", f"/emby/Users/{self._get_admin_user_id()}/Items/{clean_id}")
+        if not isinstance(dto, dict):
+            return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, "missing": clean_tags, "tags": [], "error": "Emby lieferte beim Read-back keine gültige Item-Antwort."}
+        confirmed = _extract_emby_tag_items(dto)
+        confirmed_cf = {tag.casefold() for tag in confirmed}
+        missing = [tag for tag in clean_tags if tag.casefold() not in confirmed_cf]
+        if missing:
+            return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, "missing": missing, "tags": confirmed, "error": f"Emby hat im Read-back nicht alle Tags in TagItems bestätigt: {', '.join(missing)}"}
+        return {"ok": True, "verified": True, "emby_id": clean_id, "added": clean_tags, "missing": [], "tags": confirmed}
 
     def resolve_item(self, local_path: str, *, media_type: str | None = None, title: str = "", cached_items: list[dict] | None = None) -> str | None:
         if not local_path:

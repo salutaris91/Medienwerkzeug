@@ -365,7 +365,7 @@ test('AK4 (Series Wizard): Step-1 prefetch, Step-5 subset summation without 2nd 
   wiz.close();
 });
 
-test('AK3: 5-theme WCAG AA contrast (>=4.5:1 text, >=3.0:1 border), forced-colors, no oklch/color-mix, sync ?v=161 & invariants', () => {
+test('AK3: 5-theme WCAG AA contrast (>=4.5:1 text, >=3.0:1 border), forced-colors, no oklch/color-mix, sync ?v=162 & invariants', () => {
   const css = readRepo('gui/static/style.css');
   const html = readRepo('gui/static/index.html');
   const appJs = readRepo('gui/static/app.js');
@@ -432,19 +432,19 @@ test('AK3: 5-theme WCAG AA contrast (>=4.5:1 text, >=3.0:1 border), forced-color
     }
   }
 
-  // Synchronous ?v=161, utilities.css?v=1, import counts & nfo_editor.js line ceiling
-  assert.match(html, /href="style\.css\?v=161"/);
-  assert.match(html, /src="app\.js\?v=161"/);
+  // Synchronous ?v=162, utilities.css?v=1, import counts & nfo_editor.js line ceiling
+  assert.match(html, /href="style\.css\?v=162"/);
+  assert.match(html, /src="app\.js\?v=162"/);
   assert.match(html, /href="utilities\.css\?v=1"/);
   const appImps = [...appJs.matchAll(/from\s+['"](\.\/js\/[^'"]+)['"]/g)].map((m) => m[1]);
   const filmImps = [...filmJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
   const swImps = [...swJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
   assert.equal(appImps.length, 12);
   assert.equal(filmImps.length, 3);
-  assert.ok(appImps.every((i) => i.endsWith('?v=161')));
-  assert.ok(filmImps.every((i) => i.endsWith('?v=161')));
-  assert.ok(swImps.every((i) => i.endsWith('?v=161')));
-  assert.match(nfoJs, /collections_ui\.js\?v=161/);
+  assert.ok(appImps.every((i) => i.endsWith('?v=162')));
+  assert.ok(filmImps.every((i) => i.endsWith('?v=162')));
+  assert.ok(swImps.every((i) => i.endsWith('?v=162')));
+  assert.match(nfoJs, /collections_ui\.js\?v=162/);
   assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073, 'nfo_editor.js must stay <= 1073 lines');
-  assert.match(nfoUiJs, /series_wizard\.js\?v=161/);
+  assert.match(nfoUiJs, /series_wizard\.js\?v=162/);
 });

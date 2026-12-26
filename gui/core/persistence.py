@@ -1,6 +1,7 @@
 import os
 import copy
 import json
+import re
 import threading
 import shutil
 import sys
@@ -214,6 +215,8 @@ DEFAULT_SETTINGS = {
     "emby_allow_self_signed": False,
     "emby_local_path_prefix": "",
     "emby_remote_path_prefix": "",
+    "tag_profiles": [],
+    "quick_tags": [],
     "show_console": False,
     "password_hash": "",
     "onboarded": False,
@@ -524,6 +527,124 @@ def is_masked(val):
     return val.startswith("****") if val else False
 
 # ==========================================================================
+# TAG PROFILES & QUICK TAGS NORMALIZATION (ROADMAP #126)
+# ==========================================================================
+
+VALID_TAG_PROFILE_MAX_FSK = frozenset({0, 6, 12, 16, 18})
+MAX_TAG_PROFILES, MAX_QUICK_TAGS, MAX_TAG_LENGTH, MAX_TAG_PROFILE_ID_LENGTH = 30, 60, 60, 64
+_TAG_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_TAG_SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _slugify_tag_profile_id(text: str, fallback_index: int) -> str:
+    folded = str(text or "").strip().lower().translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}))
+    slug = _TAG_SLUG_NON_ALNUM_RE.sub("-", folded).strip("-")[:48].strip("-")
+    return slug or f"profile-{fallback_index}"
+
+
+def _clean_tag_str(raw, label: str, max_len: int, *, strict: bool, allow_empty: bool = False) -> str | None:
+    if not isinstance(raw, str):
+        if strict:
+            raise ValueError(f"{label} muss eine Zeichenkette sein.")
+        return None
+    if _TAG_CONTROL_CHARS_RE.search(raw):
+        if strict:
+            raise ValueError(f"{label} darf keine Steuerzeichen enthalten.")
+        raw = _TAG_CONTROL_CHARS_RE.sub("", raw)
+    clean = raw.strip()
+    if not clean:
+        if strict and not allow_empty:
+            raise ValueError(f"{label} darf nicht leer sein.")
+        return ""
+    if len(clean) > max_len:
+        if strict:
+            raise ValueError(f"{label} ist zu lang (max. {max_len} Zeichen).")
+        clean = clean[:max_len].strip()
+    return clean
+
+
+def normalize_tag_profiles(raw_profiles, *, strict: bool = False) -> list[dict]:
+    """Normalize and validate child/release tag profiles ({id, name, tag, max_fsk})."""
+    if not isinstance(raw_profiles, list):
+        if strict:
+            raise ValueError("Ungültiger Wert für 'tag_profiles': Liste erwartet.")
+        return []
+    if strict and len(raw_profiles) > MAX_TAG_PROFILES:
+        raise ValueError(f"Maximal {MAX_TAG_PROFILES} Freigabe-Profile erlaubt.")
+
+    normalized: list[dict] = []
+    seen_tags, seen_ids = set(), set()
+    for entry in (raw_profiles if strict else raw_profiles[:MAX_TAG_PROFILES]):
+        if not isinstance(entry, dict):
+            if strict:
+                raise ValueError("Jedes Freigabe-Profil muss ein Objekt sein.")
+            continue
+        clean_name = _clean_tag_str(entry.get("name"), "Profilname", MAX_TAG_LENGTH, strict=strict)
+        clean_tag = _clean_tag_str(entry.get("tag"), "Emby-Tag", MAX_TAG_LENGTH, strict=strict)
+        if not clean_name or not clean_tag:
+            continue
+
+        raw_fsk = entry.get("max_fsk")
+        if raw_fsk is None or (isinstance(raw_fsk, str) and not raw_fsk.strip()):
+            clean_fsk = None
+        elif isinstance(raw_fsk, bool):
+            if strict:
+                raise ValueError("Ungültige Altersgrenze (max_fsk): Erlaubt sind leer, 0, 6, 12, 16 oder 18.")
+            clean_fsk = None
+        elif isinstance(raw_fsk, int) and raw_fsk in VALID_TAG_PROFILE_MAX_FSK:
+            clean_fsk = raw_fsk
+        elif isinstance(raw_fsk, str) and raw_fsk.strip() in {"0", "6", "12", "16", "18"}:
+            clean_fsk = int(raw_fsk.strip())
+        else:
+            if strict:
+                raise ValueError("Ungültige Altersgrenze (max_fsk): Erlaubt sind leer, 0, 6, 12, 16 oder 18.")
+            clean_fsk = None
+
+        raw_id = entry.get("id")
+        clean_id = (
+            _clean_tag_str(raw_id, "Profil-ID", MAX_TAG_PROFILE_ID_LENGTH, strict=strict, allow_empty=True)
+            if raw_id is not None else ""
+        ) or _slugify_tag_profile_id(clean_name or clean_tag, len(normalized) + 1)
+
+        tag_key = clean_tag.casefold()
+        if tag_key in seen_tags:
+            continue
+        seen_tags.add(tag_key)
+
+        base_id, suffix = clean_id, 2
+        while clean_id.casefold() in seen_ids:
+            sfx = f"-{suffix}"
+            clean_id = f"{base_id[:MAX_TAG_PROFILE_ID_LENGTH - len(sfx)]}{sfx}"
+            suffix += 1
+        seen_ids.add(clean_id.casefold())
+        normalized.append({"id": clean_id, "name": clean_name, "tag": clean_tag, "max_fsk": clean_fsk})
+
+    return normalized
+
+
+def normalize_quick_tags(raw_tags, *, strict: bool = False) -> list[str]:
+    """Normalize and case-insensitively deduplicate optional general quick tags."""
+    if not isinstance(raw_tags, list):
+        if strict:
+            raise ValueError("Ungültiger Wert für 'quick_tags': Liste erwartet.")
+        return []
+    if strict and len(raw_tags) > MAX_QUICK_TAGS:
+        raise ValueError(f"Maximal {MAX_QUICK_TAGS} Schnell-Tags erlaubt.")
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for entry in (raw_tags if strict else raw_tags[:MAX_QUICK_TAGS]):
+        clean = _clean_tag_str(entry, "Schnell-Tag", MAX_TAG_LENGTH, strict=strict, allow_empty=True)
+        if not clean:
+            continue
+        key = clean.casefold()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(clean)
+    return normalized
+
+
+# ==========================================================================
 # STORAGE TARGET CLASSIFICATION & SETTINGS MODEL NORMALIZATION
 # ==========================================================================
 
@@ -773,6 +894,16 @@ def normalize_settings_model(settings: dict) -> bool:
             if settings.get("pcloud_dir") != mirrored_pcloud_dir or "pcloud_dir" not in settings:
                 settings["pcloud_dir"] = mirrored_pcloud_dir
                 migrated = True
+
+    # 4. Tag profiles & quick tags normalization (non-destructive on disk load)
+    norm_profiles = normalize_tag_profiles(settings.get("tag_profiles"), strict=False)
+    if "tag_profiles" not in settings or settings.get("tag_profiles") != norm_profiles:
+        settings["tag_profiles"] = norm_profiles
+        migrated = True
+    norm_quick = normalize_quick_tags(settings.get("quick_tags"), strict=False)
+    if "quick_tags" not in settings or settings.get("quick_tags") != norm_quick:
+        settings["quick_tags"] = norm_quick
+        migrated = True
 
     return migrated
 

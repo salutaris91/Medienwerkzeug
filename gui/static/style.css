@@ -6434,3 +6434,38 @@ body.theme-superfood-light {
         forced-color-adjust: auto;
     }
 }
+
+/* ==========================================================================
+   ROADMAP #126 E1: Kinder-Freigaben & Tags (Einstellungen, 5-Theme WCAG-AA)
+   ========================================================================== */
+:root {
+    --tag-chip-bg: var(--estimate-bg); --tag-chip-fg: var(--estimate-fg); --tag-chip-border: var(--estimate-border);
+    --tag-status-info-bg: var(--estimate-bg); --tag-status-info-fg: var(--estimate-fg); --tag-status-info-border: var(--estimate-border);
+    --tag-status-ok-bg: var(--estimate-good-bg); --tag-status-ok-fg: var(--estimate-good-fg); --tag-status-ok-border: var(--estimate-good-border);
+    --tag-status-warn-bg: var(--estimate-warn-bg); --tag-status-warn-fg: var(--estimate-warn-fg); --tag-status-warn-border: var(--estimate-warn-border);
+    --tag-status-err-bg: var(--estimate-danger-bg); --tag-status-err-fg: var(--estimate-danger-fg); --tag-status-err-border: var(--estimate-danger-border);
+}
+.mw-tag-settings-block { margin-top: 16px; padding: 14px 16px; border-radius: var(--radius-md); border: 1px solid var(--border-light); background: var(--collection-surface-bg, var(--bg-surface)); color: var(--text-main); display: flex; flex-direction: column; gap: 12px; }
+.mw-tag-settings-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mw-tag-settings-header-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mw-tag-settings-hint, .mw-tag-settings-empty { font-size: 0.82rem; line-height: 1.45; color: var(--text-muted); margin: 0; }
+.mw-tag-profiles-list, .mw-quick-tags-section { display: flex; flex-direction: column; gap: 8px; }
+.mw-tag-profile-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr) 132px auto; gap: 8px; align-items: center; }
+.mw-quick-tags-section { padding-top: 8px; border-top: 1px solid var(--border-glass); }
+.mw-quick-tags-input-row { display: flex; gap: 8px; align-items: center; }
+.mw-quick-tags-input-row input { flex: 1; min-width: 0; }
+.mw-quick-tags-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.mw-quick-tag-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--tag-chip-border); background: var(--tag-chip-bg); color: var(--tag-chip-fg); font-size: 0.8rem; font-weight: 500; }
+.mw-quick-tag-chip-remove { background: transparent; border: none; color: inherit; font-size: 0.95rem; line-height: 1; cursor: pointer; padding: 0 2px; border-radius: var(--radius-sm); }
+.mw-tag-import-status { padding: 9px 12px; border-radius: var(--radius-sm); border: 1px solid var(--tag-status-info-border); border-left-width: 3px; background: var(--tag-status-info-bg); color: var(--tag-status-info-fg); font-size: 0.82rem; display: flex; flex-direction: column; gap: 6px; }
+.mw-tag-import-status.hidden { display: none; }
+.mw-tag-import-status.is-success { background: var(--tag-status-ok-bg); color: var(--tag-status-ok-fg); border-color: var(--tag-status-ok-border); }
+.mw-tag-import-status.is-warning { background: var(--tag-status-warn-bg); color: var(--tag-status-warn-fg); border-color: var(--tag-status-warn-border); }
+.mw-tag-import-status.is-error { background: var(--tag-status-err-bg); color: var(--tag-status-err-fg); border-color: var(--tag-status-err-border); }
+.mw-tag-import-hints { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.mw-tag-settings-block button:focus-visible, .mw-tag-settings-block input:focus-visible, .mw-tag-settings-block select:focus-visible { outline: 2px solid var(--artwork-focus-ring, var(--primary)); outline-offset: 2px; }
+@media (max-width: 640px) { .mw-tag-profile-row { grid-template-columns: 1fr; } }
+@media (forced-colors: active) {
+    .mw-tag-settings-block, .mw-tag-profile-row, .mw-quick-tag-chip, .mw-tag-import-status, .mw-tag-import-status.is-success, .mw-tag-import-status.is-warning, .mw-tag-import-status.is-error { border: 1px solid CanvasText; forced-color-adjust: auto; }
+    .mw-tag-import-status { border-left-width: 3px; }
+}

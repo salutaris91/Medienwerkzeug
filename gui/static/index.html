@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=161">
+    <link rel="stylesheet" href="style.css?v=162">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1482,6 +1482,28 @@
   </div>
 </div>
 
+<!-- Kinder-Freigaben & Tags (ROADMAP #126) -->
+<div id="settings-tag-profiles-block" class="mw-tag-settings-block">
+  <div class="mw-tag-settings-header">
+    <span class="form-label-style">Kinder-Freigaben &amp; Tags</span>
+    <div class="mw-tag-settings-header-actions">
+      <button type="button" id="btn-settings-tag-emby-import" class="btn btn-secondary btn-sm hidden">Aus Emby übernehmen</button>
+      <button type="button" id="btn-settings-tag-profile-add" class="btn btn-secondary btn-sm">+ Profil hinzufügen</button>
+    </div>
+  </div>
+  <p class="mw-tag-settings-hint">Pflege Kinder- und Freigabe-Profile mit Emby-Stichwort und FSK-Obergrenze sowie optionale Schnell-Tags (z.&nbsp;B. <code>gast-ok</code>, <code>weihnachten</code>).</p>
+  <div id="settings-tag-emby-import-status" class="mw-tag-import-status hidden" role="status" aria-live="polite"></div>
+  <div id="settings-tag-profiles-list" class="mw-tag-profiles-list" aria-label="Kinder- und Freigabe-Profile"></div>
+  <div class="mw-quick-tags-section">
+    <label for="settings-quick-tag-input" class="mw-collections-form-label">Allgemeine Schnell-Tags (optional):</label>
+    <div class="mw-quick-tags-input-row">
+      <input type="text" id="settings-quick-tag-input" class="mw-collections-form-input" placeholder="z. B. gast-ok, weihnachten" autocomplete="off" maxlength="60">
+      <button type="button" id="btn-settings-quick-tag-add" class="btn btn-secondary btn-sm">Hinzufügen</button>
+    </div>
+    <div id="settings-quick-tags-list" class="mw-quick-tags-list" aria-label="Allgemeine Schnell-Tags"></div>
+  </div>
+</div>
+
                             <!-- Benachrichtigungen -->
                             <div class="form-group inline-style-128" style="margin-top: 24px;">
                                 <span class="form-label-style">Benachrichtigungen:</span>
@@ -2396,7 +2418,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=161"></script>
+    <script type="module" src="app.js?v=162"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
