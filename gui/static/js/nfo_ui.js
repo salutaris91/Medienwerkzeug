@@ -81,3 +81,4 @@ export {
     normalizeTagProfilesForSave,
     normalizeQuickTagsForSave,
 } from './tags_settings_ui.js?v=162';
+export { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport } from './tags_batch_ui.js?v=162';

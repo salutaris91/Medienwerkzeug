@@ -5,7 +5,7 @@ import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle 
 import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=162';
 import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=162';
 import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=162';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave } from './js/nfo_ui.js?v=162';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=162';
 import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=162';
 import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=162';
 import {
@@ -6314,6 +6314,7 @@ function initEventListeners() {
         const path = document.getElementById("lib-tools-manual-path")?.value.trim();
         openToolRunnerModal("tool_manual_sync", "Speicherziel-Syncing", "Kopiert den gewählten Ordner auf das NAS-Speicherziel und optional in die pCloud.", false, path || undefined);
     });
+    if (typeof initTagsBatchUI === "function") initTagsBatchUI({ doc: document, fetch: (u, o) => fetch(u, o), getSettings: () => currentSettings, openFolderPicker: (sp, cb) => { if (typeof window.openFolderPicker === "function") { const nr = getPrimaryNasRoot(currentSettings, false) || ""; window.openFolderPicker(sp || nr, "", null, "NAS-Ordner für Stapel-Freigabe wählen", cb, { multiRoot: false, preferredRootPath: nr }); } } });
 
     const connectNasBtn = document.getElementById("btn-connect-nas");
     if (connectNasBtn) {

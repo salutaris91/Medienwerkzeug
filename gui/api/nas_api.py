@@ -12,6 +12,21 @@ import gui.core.trash as trash
 
 nas_api = Blueprint('nas_api', __name__)
 
+# Rate limiting for Emby bulk-tagging endpoints (ROADMAP #126 E3)
+TAGS_BATCH_PREVIEW_RATE_LIMIT_MAX, TAGS_BATCH_APPLY_RATE_LIMIT_MAX, TAGS_BATCH_RATE_LIMIT_WINDOW_SECONDS = 15, 5, 60.0
+_tags_batch_preview_hits, _tags_batch_apply_hits, _tags_batch_rate_limit_lock = {}, {}, threading.Lock()
+
+
+def _check_tags_batch_rate_limit(bucket: dict, max_calls: int) -> bool:
+    ip, now = request.remote_addr or "127.0.0.1", time.monotonic()
+    with _tags_batch_rate_limit_lock:
+        ts = [t for t in bucket.get(ip, []) if t > now - TAGS_BATCH_RATE_LIMIT_WINDOW_SECONDS]
+        if len(ts) >= max_calls:
+            bucket[ip] = ts
+            return False
+        bucket[ip] = ts + [now]
+        return True
+
 # Global variables imported from processor
 from gui.workers.processor import SYSTEM_STATUS
 
@@ -2266,3 +2281,30 @@ def handle_api_normalize_films_apply():
 
     threading.Thread(target=_run, name=f"job-{task_id}", daemon=True).start()
     return jsonify({"ok": True, "task_id": task_id, "message": "In Warteschlange eingereiht."})
+
+
+def _run_tags_batch_endpoint(op: str, bucket: dict, mx: int, lbl: str):
+    if not _check_tags_batch_rate_limit(bucket, mx):
+        m = f"Zu viele {lbl}-Anfragen (max. {mx}/Min.)."
+        return jsonify({"ok": False, "error": m, "message": m}), 429
+    from gui.core.emby_connector import sanitize_emby_error_safe
+    import gui.core.tags_batch as tb
+    pl = request.get_json(silent=True)
+    if not isinstance(pl, dict):
+        m = "Ungültiger JSON-Body: Objekt erwartet."
+        return jsonify({"ok": False, "error": m, "message": m}), 400
+    try:
+        return jsonify(getattr(tb, op)(pl)), 200
+    except (tb.TagsBatchValidationError, tb.TagsBatchForbiddenError, tb.TagsBatchNotFoundError) as e:
+        return jsonify({"ok": False, "error": str(e), "message": str(e)}), (403 if isinstance(e, tb.TagsBatchForbiddenError) else (404 if isinstance(e, tb.TagsBatchNotFoundError) else 400))
+    except Exception as e:
+        m = sanitize_emby_error_safe(e)
+        log_message(f"⚠️ [Tags-Batch] {lbl} fehlgeschlagen: {m}")
+        return jsonify({"ok": False, "error": m, "message": m}), 500
+
+
+@nas_api.route('/nas/tags-batch/preview', methods=['POST'])
+def handle_api_tags_batch_preview(): return _run_tags_batch_endpoint("preview_tags_batch", _tags_batch_preview_hits, TAGS_BATCH_PREVIEW_RATE_LIMIT_MAX, "Vorschau")
+
+@nas_api.route('/nas/tags-batch/apply', methods=['POST'])
+def handle_api_tags_batch_apply(): return _run_tags_batch_endpoint("apply_tags_batch", _tags_batch_apply_hits, TAGS_BATCH_APPLY_RATE_LIMIT_MAX, "Stapel")
