@@ -414,6 +414,14 @@ let currentScannedCodecKnown = false;
 let currentScannedLocalMetadata = null;
 let currentScannedFileDurationSeconds = null;
 let currentScannedDetectedCollectionPrefix = null;
+let currentScannedMetadataTags = [];
+
+function getWizardTagConfig() {
+    return {
+        tag_profiles: Array.isArray(currentSettings?.tag_profiles) ? currentSettings.tag_profiles : [],
+        quick_tags: Array.isArray(currentSettings?.quick_tags) ? currentSettings.quick_tags : [],
+    };
+}
 let currentProjectHasInefficientVideo = false;
 let currentProjectCodecKnown = false;
 let currentShowProfileAutoH265 = null;
@@ -2267,6 +2275,8 @@ function initViews() {
                                 localMetadata: projCtx.localMetadata,
                                 fileDurationSeconds: projCtx.fileDurationSeconds,
                                 detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
+                                metadataTags: projCtx.metadataTags,
+                                getTagConfig: getWizardTagConfig,
                                 smartConversionDefault: isSmartConversionEnabled(),
                                 resolveDefaultDestinationId: (mt) => (
                                     mt === "doku"
@@ -3399,6 +3409,7 @@ async function scanProject(project) {
         currentScannedLocalMetadata = null;
         currentScannedFileDurationSeconds = null;
         currentScannedDetectedCollectionPrefix = null;
+        currentScannedMetadataTags = [];
     }
     updateProjectProcessingStatus(activeProjectsProcessing);
     const title = document.getElementById("current-project-title");
@@ -3494,6 +3505,9 @@ async function scanProject(project) {
         currentScannedDetectedCollectionPrefix = (typeof data.detected_collection_prefix === "string" && data.detected_collection_prefix.trim())
             ? data.detected_collection_prefix.trim()
             : null;
+        currentScannedMetadataTags = Array.isArray(data.metadata_tags)
+            ? data.metadata_tags.map(String).filter(Boolean)
+            : [];
         if (scanCodecKnown) {
             applySmartConversionDefault(currentScannedHasInefficientVideo, { codecKnown: true });
         } else if (hasExplicitScanCodec && data.has_inefficient_video === true) {
@@ -3527,6 +3541,7 @@ async function scanProject(project) {
                     localMetadata: currentScannedLocalMetadata,
                     fileDurationSeconds: currentScannedFileDurationSeconds,
                     detectedCollectionPrefix: currentScannedDetectedCollectionPrefix,
+                    metadataTags: currentScannedMetadataTags.slice(),
                     smartConversionDefault: isSmartConversionEnabled(),
                 });
             }
@@ -3540,6 +3555,7 @@ async function scanProject(project) {
                     files: data.files || [],
                     hasInefficientVideo: currentScannedHasInefficientVideo,
                     codecChecked: scanCodecKnown,
+                    metadataTags: currentScannedMetadataTags.slice(),
                 });
             }
         }
@@ -3820,6 +3836,7 @@ function openMovieOrDokuFromSeriesSearch(targetMediaType, showObj, wizardQuery, 
             hasInefficientCodec: projCtx.hasInefficientCodec, codecChecked: projCtx.codecChecked,
             localMetadata: projCtx.localMetadata, fileDurationSeconds: projCtx.fileDurationSeconds,
             detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
+            metadataTags: projCtx.metadataTags, getTagConfig: getWizardTagConfig,
             smartConversionDefault: isSmartConversionEnabled(),
             resolveDefaultDestinationId: (mt) => (mt === "doku" ? getCatIdBySub("/Dokus/Einzelne Dokus", "3") : getCatIdBySub("/Filme", "1")),
             onMediaTypeChange: handleWizardMediaTypeChange, onSwitchToSeries: switchWizardProjectToSeries,
@@ -12660,6 +12677,8 @@ function openSeriesWizardForContext(opts = {}) {
         codecChecked: opts.codecChecked !== undefined ? opts.codecChecked : Boolean(projCtx.codecChecked),
         smartConversionDefault: isSmartConversionEnabled(),
         detectedCollectionPrefix: opts.detectedCollectionPrefix ?? projCtx.detectedCollectionPrefix ?? "",
+        metadataTags: Array.isArray(opts.metadataTags) ? opts.metadataTags : (projCtx.metadataTags || []),
+        getTagConfig: getWizardTagConfig,
         getDestinationOptions: getDestOpts,
         resolveDefaultDestinationId: (sub) => (sub === "doku_series" ? dokuSubId : getCatIdBySub("/Serien", "2")),
         isDokuSeriesDestination: isDokuDest,
@@ -12977,6 +12996,7 @@ function resolveWizardProjectContext(projectName) {
             localMetadata: (projectName && currentScannedProject === projectName) ? currentScannedLocalMetadata : undefined,
             fileDurationSeconds: (projectName && currentScannedProject === projectName) ? currentScannedFileDurationSeconds : undefined,
             detectedCollectionPrefix: matchPrefix,
+            metadataTags: (projectName && currentScannedProject === projectName) ? currentScannedMetadataTags.slice() : [],
         };
     }
     if (projectName && currentScannedProject === projectName) {
@@ -12991,6 +13011,7 @@ function resolveWizardProjectContext(projectName) {
             localMetadata: currentScannedLocalMetadata,
             fileDurationSeconds: currentScannedFileDurationSeconds,
             detectedCollectionPrefix: currentScannedDetectedCollectionPrefix,
+            metadataTags: currentScannedMetadataTags.slice(),
         };
     }
     return {
@@ -13002,6 +13023,7 @@ function resolveWizardProjectContext(projectName) {
         localMetadata: undefined,
         fileDurationSeconds: undefined,
         detectedCollectionPrefix: null,
+        metadataTags: [],
     };
 }
 
@@ -13697,6 +13719,7 @@ function updateBulkActionsBarUI() {
 
                 openFilmWizard({
                     queue: queueItems,
+                    getTagConfig: getWizardTagConfig,
                     smartConversionDefault: isSmartConversionEnabled(),
                     resolveDefaultDestinationId: typeof getCatIdBySub === "function"
                         ? (mt) => (

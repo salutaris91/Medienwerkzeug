@@ -867,6 +867,30 @@ def handle_api_preview_process():
 
 
 
+def _validate_and_sanitize_process_tags(params: dict, media_type: str) -> None:
+    """Validate and deduplicate optional ``tags`` in top-level params and nfo_overrides."""
+    from gui.core.persistence import normalize_quick_tags
+
+    nfo_overrides = params.get("nfo_overrides")
+    sub_key = "movie" if media_type == "movie" else ("show" if media_type == "tv" else None)
+    sub_ovr = nfo_overrides.get(sub_key) if sub_key and isinstance(nfo_overrides, dict) and isinstance(nfo_overrides.get(sub_key), dict) else None
+
+    has_top = "tags" in params and params.get("tags") is not None
+    has_ovr = sub_ovr is not None and "tags" in sub_ovr and sub_ovr.get("tags") is not None
+    if not has_top and not has_ovr:
+        return
+
+    merged: list[str] = []
+    if has_top:
+        merged.extend(normalize_quick_tags(params.get("tags"), strict=True))
+    if has_ovr:
+        merged.extend(normalize_quick_tags(sub_ovr.get("tags"), strict=True))
+    clean_tags = normalize_quick_tags(merged, strict=True)
+    params["tags"] = clean_tags
+    if sub_ovr is not None:
+        sub_ovr["tags"] = clean_tags
+
+
 @queue_api.route('/process', methods=['POST'])
 def handle_api_process():
     try:
@@ -882,6 +906,11 @@ def handle_api_process():
     if media_type in ("youtube", "youtube_merge", "youtube_subscription_check"):
         msg = f"Job-Typ '{media_type}' wird nicht mehr unterstützt (Video-Downloader/YouTube entfernt)."
         return jsonify({"status": "error", "error": msg, "message": msg}), 400
+
+    try:
+        _validate_and_sanitize_process_tags(params, media_type)
+    except ValueError as ve:
+        return jsonify({"status": "error", "error": str(ve), "message": str(ve), "field": "tags"}), 400
 
     if media_type == "tv" and "nas_show_folder" in params:
         from gui.core.series_helper import validate_nas_show_folder

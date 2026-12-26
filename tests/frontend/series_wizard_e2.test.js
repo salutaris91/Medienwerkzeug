@@ -408,8 +408,8 @@ test('R1-F2 & R1-F3 (series_wizard.js): setProjectContext updates relpaths/singl
     assert.ok(matchCalls.some((fs) => fs.includes('Staffel 1/S01E01.mkv')));
 
     // 3) Collections matchContext bound (4-tier suggestions + keywords + preserveEpoch on edit + reset on manual) & tmdb_collection_id preserved
-    assert.strictEqual(nfoEditorMod.extractMatchContextFromMetadata, undefined, 'nfo_editor.js does not export extractMatchContextFromMetadata (locked to 26 baseline exports)');
-    assert.strictEqual(Object.keys(nfoEditorMod).filter((k) => k !== 'default').length, 26);
+    assert.strictEqual(nfoEditorMod.extractMatchContextFromMetadata, undefined, 'nfo_editor.js does not export extractMatchContextFromMetadata (locked to 32 baseline exports incl. #126 E2 tags_modal_ui)');
+    assert.strictEqual(Object.keys(nfoEditorMod).filter((k) => k !== 'default').length, 32);
     const picker = doc.getElementById('mw-sw-collections-container')._collectionsPicker;
     const mc = picker.getMatchContext();
     assert.ok(mc && mc.media_type === 'tvshow');

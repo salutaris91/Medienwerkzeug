@@ -1024,16 +1024,20 @@ def handle_api_series_detect():
         provider = None
         nfo_meta = {}
         metadata_collections = []
+        metadata_tags = []
         
         nfo_found = False
         for np in nfo_paths:
             if os.path.exists(np):
                 try:
                     from gui.core.nfo_helper import read_nfo_metadata
-                    from gui.core.nfo_mutation import extract_nfo_collections
+                    from gui.core.nfo_mutation import extract_nfo_collections, extract_nfo_tags
                     np_collections = extract_nfo_collections(np)
+                    np_tags = extract_nfo_tags(np)
                     if np_collections and not metadata_collections:
                         metadata_collections = np_collections
+                    if np_tags and not metadata_tags:
+                        metadata_tags = np_tags
                     cur_meta = read_nfo_metadata(np)
                     if not nfo_found:
                         nfo_meta, nfo_found = cur_meta, True
@@ -1042,6 +1046,7 @@ def handle_api_series_detect():
                         provider = cur_meta["mw_provider"]
                         show_id = cur_meta["mw_showid"]
                         metadata_collections = np_collections
+                        metadata_tags = np_tags
                         break
                 except Exception as e:
                     log_message(f"⚠️ NFO-Datei konnte nicht gelesen werden: {np} ({e})")
@@ -1117,6 +1122,7 @@ def handle_api_series_detect():
                 "plot": nfo_meta.get("plot"),
                 "mw_data": nfo_meta.get("mw_data"),
                 "metadata_collections": metadata_collections,
+                "metadata_tags": metadata_tags,
                 **extra_detect,
             })
         else:
@@ -1126,10 +1132,11 @@ def handle_api_series_detect():
                 "folder_found": folder_found,
                 "existing_seasons": existing_seasons,
                 "metadata_collections": metadata_collections,
+                "metadata_tags": metadata_tags,
                 **extra_detect,
             })
             
-    return jsonify({"found": False, **server_info})
+    return jsonify({"found": False, "metadata_tags": [], **server_info})
 
 
 

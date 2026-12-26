@@ -5,6 +5,10 @@ import {
     renderCollectionsPicker,
     normalizeCollectionsSelection,
     upsertCollectionInCache,
+    normalizeTagsList,
+    renderTagsInlineBar,
+    formatTagsSummary,
+    isTagsModalOpen,
 } from './nfo_editor.js?v=162';
 import { formatBytes, formatConversionEstimate } from './format.js?v=162';
 import {
@@ -480,6 +484,7 @@ function buildWizardDom(doc, modalOverlay) {
                 ]
             ),
             mkEl(doc, "div", { id: "mw-wizard-collections-container", cls: "mw-wizard-collections-host" }),
+            mkEl(doc, "div", { id: "mw-wizard-tags-container", cls: "mw-wizard-tags-host" }),
         ]
     );
 
@@ -559,6 +564,7 @@ function buildWizardDom(doc, modalOverlay) {
                 mkEl(doc, "div", { id: "mw-wizard-destination", cls: "mw-wizard-result-destination", text: "Wird berechnet..." }),
                 optionsDom.targetsBlock,
                 mkEl(doc, "div", { id: "mw-wizard-summary", cls: "mw-wizard-summary" }),
+                mkEl(doc, "div", { id: "mw-wizard-tags-summary", cls: "mw-wizard-summary-row mw-wizard-tags-summary" }),
             ]),
             buildResultGroupDom(doc, "renames", "Umbenennungen (0)", false),
             buildResultGroupDom(doc, "subs", "Untertitel & Extras (0)", false),
@@ -771,6 +777,9 @@ export function createFilmWizard(options = {}) {
     let onMediaTypeChangeCallback = typeof options.onMediaTypeChange === "function" ? options.onMediaTypeChange : null;
     let onSwitchToSeriesCallback = typeof options.onSwitchToSeries === "function" ? options.onSwitchToSeries : null;
     let resolveDefaultDestinationId = typeof options.resolveDefaultDestinationId === "function" ? options.resolveDefaultDestinationId : null;
+    let getTagConfigCallback = typeof options.getTagConfig === "function" ? options.getTagConfig : null;
+    let selectedTags = normalizeTagsList(options.metadataTags ?? options.metadata_tags ?? []);
+    let userTouchedTags = false;
     let currentLocalMetadata = hasNonEmptyLocalMetadata(options.localMetadata) ? { ...options.localMetadata } : null;
     let currentFileDurationSeconds = (Number.isFinite(Number(options.fileDurationSeconds)) && Number(options.fileDurationSeconds) > 0)
         ? Math.round(Number(options.fileDurationSeconds))
@@ -1076,6 +1085,7 @@ export function createFilmWizard(options = {}) {
             idPrefix: "mw-wizard",
             fetch: fetchFn,
             showManageButton: true,
+            compact: true,
             onChange: (nextSelected, meta) => {
                 selectedCollections = normalizeCollectionsSelection(nextSelected);
                 if (queueActive && meta && meta.reason !== "set") {
@@ -1104,6 +1114,19 @@ export function createFilmWizard(options = {}) {
             },
         })
         : null;
+
+    const tagsBar = getEl("mw-wizard-tags-container")
+        ? renderTagsInlineBar(getEl("mw-wizard-tags-container"), {
+            idPrefix: "mw-wizard", fetch: fetchFn, initialTags: selectedTags,
+            getFsk: () => nfoEditor.getValues().fsk,
+            getTagConfig: () => (typeof getTagConfigCallback === "function" ? getTagConfigCallback() : null),
+            onChange: (next, meta) => { selectedTags = normalizeTagsList(next); if (meta?.reason !== "set") userTouchedTags = true; if (currentStep === 4) renderSummary(); },
+        }) : null;
+    const applyInitialMetadataTags = (raw) => {
+        const clean = normalizeTagsList(raw);
+        if (!clean.length || userTouchedTags || selectedTags.length > 0) return;
+        selectedTags = clean; tagsBar?.setSelected(selectedTags, { silent: true }); if (currentStep === 4) renderSummary();
+    };
 
     function applyMatchMetadata(data) {
         const extracted = extractMatchContextFromMetadata(data);
@@ -1579,6 +1602,9 @@ export function createFilmWizard(options = {}) {
                     if (scanPrefix && !currentShowcasePrefix) {
                         currentShowcasePrefix = scanPrefix;
                     }
+                    if (Array.isArray(data.metadata_tags)) {
+                        applyInitialMetadataTags(data.metadata_tags);
+                    }
                     if (currentStep === 2) {
                         applyLocalMetadataToEditor();
                         renderDurationPlausibilityCheck();
@@ -1619,6 +1645,10 @@ export function createFilmWizard(options = {}) {
         if (rawCtxPrefix !== undefined) {
             currentShowcasePrefix = normalizeShowcasePrefix(rawCtxPrefix);
             updatedLocalInfo = true;
+        }
+        const rawCtxTags = ctx.metadataTags ?? ctx.metadata_tags;
+        if (Array.isArray(rawCtxTags)) {
+            applyInitialMetadataTags(rawCtxTags);
         }
         if (queueActive && queueItems[queueIndex] && queueItems[queueIndex].projectName === targetProj) {
             if (ctx.isDir !== undefined) {
@@ -1740,6 +1770,9 @@ export function createFilmWizard(options = {}) {
             const detectedCollectionPrefix = typeof entry === "object"
                 ? normalizeShowcasePrefix(entry.detectedCollectionPrefix ?? entry.detected_collection_prefix ?? entry.showcasePrefix ?? entry.showcase_prefix ?? "")
                 : "";
+            const metadataTags = typeof entry === "object"
+                ? normalizeTagsList(entry.metadataTags ?? entry.metadata_tags ?? [])
+                : [];
             out.push({
                 projectName,
                 query,
@@ -1752,6 +1785,7 @@ export function createFilmWizard(options = {}) {
                 localMetadata,
                 fileDurationSeconds,
                 detectedCollectionPrefix,
+                metadataTags,
                 status: "pending",
                 hadError: false,
             });
@@ -2618,6 +2652,10 @@ export function createFilmWizard(options = {}) {
                 },
             };
         }
+        if (selectedTags.length > 0) {
+            finalPayload.tags = selectedTags.slice();
+            finalPayload.nfo_overrides = { ...(finalPayload.nfo_overrides || {}), movie: { ...(finalPayload.nfo_overrides?.movie || {}), tags: selectedTags.slice() } };
+        }
         return finalPayload;
     }
 
@@ -2628,6 +2666,7 @@ export function createFilmWizard(options = {}) {
         if (resultTitleEl) {
             resultTitleEl.textContent = `${baseTitle}${yearSuffix}`;
         }
+        const tagsSumEl = getEl("mw-wizard-tags-summary"); if (tagsSumEl) tagsSumEl.textContent = formatTagsSummary(selectedTags);
         if (!summaryBox) return;
         summaryBox.innerHTML = "";
         const collectionNames = selectedCollections.map((c) => c.name).filter(Boolean);
@@ -4678,6 +4717,9 @@ export function createFilmWizard(options = {}) {
         if (collectionsPicker && typeof collectionsPicker.setMatchContext === "function") {
             collectionsPicker.setMatchContext(null);
         }
+        selectedTags = [];
+        userTouchedTags = false;
+        tagsBar?.clear({ silent: true });
         renderTmdbCollectionBanner();
     }
 
@@ -4706,6 +4748,9 @@ export function createFilmWizard(options = {}) {
             : "";
         resetCurrentMovieState();
         syncCollectionsMatchContext();
+        if (Array.isArray(item.metadataTags) && item.metadataTags.length > 0) {
+            applyInitialMetadataTags(item.metadataTags);
+        }
         if (idx > 0 && queueCarryOverCollections.length > 0) {
             selectedCollections = queueCarryOverCollections.map((c) => ({ ...c }));
             collectionsPicker?.setSelected(selectedCollections, { silent: true });
@@ -4834,6 +4879,9 @@ export function createFilmWizard(options = {}) {
         if (openOptions.resolveDefaultDestinationId !== undefined) {
             resolveDefaultDestinationId = typeof openOptions.resolveDefaultDestinationId === "function" ? openOptions.resolveDefaultDestinationId : null;
         }
+        if (openOptions.getTagConfig !== undefined) {
+            getTagConfigCallback = typeof openOptions.getTagConfig === "function" ? openOptions.getTagConfig : null;
+        }
         smartConversionDefault = openOptions.smartConversionDefault !== false;
         userTouchedConvert = false;
         const hasExplicitDest = Boolean(
@@ -4890,6 +4938,10 @@ export function createFilmWizard(options = {}) {
             : "";
         resetCurrentMovieState();
         syncCollectionsMatchContext();
+        const openTags = openOptions.metadataTags ?? openOptions.metadata_tags;
+        if (Array.isArray(openTags) && openTags.length > 0) {
+            applyInitialMetadataTags(openTags);
+        }
         applyMediaTypeUI();
         if (!userTouchedDestination) {
             applyDefaultDestinationForMediaType(currentMediaType);
@@ -4961,6 +5013,10 @@ export function createFilmWizard(options = {}) {
         if (collectionsPicker && typeof collectionsPicker.setMatchContext === "function") {
             collectionsPicker.setMatchContext(null);
         }
+        selectedTags = [];
+        userTouchedTags = false;
+        tagsBar?.destroy?.();
+        tagsBar?.clear({ silent: true });
         renderTmdbCollectionBanner();
         renderQueueHeader();
         abortAllSizeEstimates();
@@ -4993,6 +5049,7 @@ export function createFilmWizard(options = {}) {
 
     function handleEscapeKey(event) {
         if (!event || event.key !== "Escape") return false;
+        if (isTagsModalOpen(doc)) return false;
         if (modalOverlay.classList.contains("hidden")) return false;
         // E1-AK1 & D3: ESC schließt das Modal NUR im Schritt-1-Panel, mit Rückfrage bei geänderten Eingaben
         if (currentStep === 1) {
@@ -5338,6 +5395,15 @@ export function createFilmWizard(options = {}) {
         skipQueueMovie,
         getQueueState,
         collectionsPicker,
+        tagsBar,
+        getSelectedTags: () => selectedTags.slice(),
+        setSelectedTags: (list, opts = { silent: false }) => {
+            selectedTags = normalizeTagsList(list);
+            if (!opts?.silent) userTouchedTags = true;
+            tagsBar?.setSelected(selectedTags, opts);
+            if (currentStep === 4) renderSummary();
+            return selectedTags.slice();
+        },
         getSelectedCollections: () => selectedCollections.map((c) => ({ ...c })),
         setSelectedCollections: (list, opts = { silent: false }) => {
             selectedCollections = normalizeCollectionsSelection(list);
