@@ -163,11 +163,14 @@ def make_tmdb_request(url, headers=None):
     import urllib.parse
 
     if headers is None:
-        headers = {'User-Agent': 'Mozilla/5.0'}
+        headers = {'User-Agent': 'Mozilla/5.0', 'Accept-Encoding': 'gzip'}
     else:
         headers = headers.copy()
-        if 'User-Agent' not in headers:
+        lower_keys = {str(k).lower() for k in headers}
+        if 'user-agent' not in lower_keys:
             headers['User-Agent'] = 'Mozilla/5.0'
+        if 'accept-encoding' not in lower_keys:
+            headers['Accept-Encoding'] = 'gzip'
 
     method, key = check_tmdb_auth_method()
 
@@ -199,6 +202,38 @@ MIN_ARTWORK_HEIGHT = 180
 MAX_ARTWORK_PIXELS = 36_000_000  # 36 MP
 
 
+def _decompress_response_if_gzip(raw, response, max_bytes=None):
+    """Decompress gzip HTTP payloads with a strict upper bound on decompressed size."""
+    import gzip
+    import io
+
+    headers = getattr(response, "headers", None)
+    raw_enc = None
+    if headers is not None and hasattr(headers, "get"):
+        raw_enc = headers.get("Content-Encoding")
+        if not isinstance(raw_enc, str) and isinstance(headers, dict):
+            for k, v in headers.items():
+                if str(k).lower() == "content-encoding" and isinstance(v, str):
+                    raw_enc = v
+                    break
+    if not isinstance(raw_enc, str):
+        return raw
+
+    encodings = [part.strip().lower() for part in raw_enc.split(",") if part.strip()]
+    if not encodings or encodings[-1] not in ("gzip", "x-gzip"):
+        return raw
+
+    if max_bytes is not None and max_bytes > 0:
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+            decompressed = gz.read(max_bytes + 1)
+        if len(decompressed) > max_bytes:
+            raise ValueError(
+                f"Entpackte Antwort überschreitet Größenlimit ({len(decompressed)} > {max_bytes} Bytes)"
+            )
+        return decompressed
+    return gzip.decompress(raw)
+
+
 def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=None, backoff_base=1.0, jitter=0.0, max_bytes=None):
     """Read a metadata endpoint as bytes, retrying transient stalls.
 
@@ -210,6 +245,7 @@ def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=N
     import http.client
     import random
     import urllib.error
+    import zlib
 
     last_error = None
     for attempt in range(1, attempts + 1):
@@ -224,11 +260,12 @@ def _open_with_retry(build_request, timeout=15, attempts=3, context="", opener=N
                         raw = response.read()
                     if len(raw) > max_bytes:
                         raise ValueError(f"Antwort überschreitet Größenlimit ({len(raw)} > {max_bytes} Bytes)")
-                    return raw
-                return response.read()
+                    return _decompress_response_if_gzip(raw, response, max_bytes=max_bytes)
+                raw = response.read()
+                return _decompress_response_if_gzip(raw, response, max_bytes=None)
         except urllib.error.HTTPError:
             raise
-        except (TimeoutError, ConnectionError, urllib.error.URLError, http.client.IncompleteRead, OSError) as exc:
+        except (TimeoutError, ConnectionError, urllib.error.URLError, http.client.IncompleteRead, OSError, EOFError, zlib.error) as exc:
             last_error = exc
             from gui.core.collection_matcher import sanitize_secret_text
             log_message(f"⚠️ [Metadaten] Versuch {attempt}/{attempts} fehlgeschlagen ({context}): {sanitize_secret_text(str(exc))}")
