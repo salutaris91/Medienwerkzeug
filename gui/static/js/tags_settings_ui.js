@@ -1,5 +1,9 @@
 const CTRL_CHARS_RE = /[\x00-\x1f\x7f]/g;
 const VALID_FSK_VALUES = new Set([0, 6, 12, 16, 18]);
+const MAX_TAG_LEN = 60;
+const EMBY_TTL_MS = 60000;
+const MAX_SUG = 30;
+const browserFetch = () => (typeof window !== "undefined" && typeof fetch === "function" ? (...a) => fetch(...a) : null);
 
 export const TAG_PROFILE_FSK_OPTIONS = [
     { value: "", label: "Keine Grenze" },
@@ -19,6 +23,251 @@ function parseMaxFsk(raw) {
 }
 
 export const parseQuickTagInput = (rawText) => String(rawText ?? "").split(/[,;]/).map(cleanTagText).filter(Boolean);
+
+export function normalizeTagsList(raw) {
+    const seen = new Set();
+    const out = [];
+    const items = Array.isArray(raw) ? raw : (typeof raw === "string" ? raw.split(/[,;]/) : []);
+    for (const x of items) {
+        if (typeof x !== "string") continue;
+        const c = cleanTagText(x);
+        if (c && c.length <= MAX_TAG_LEN && !seen.has(c.toLowerCase())) {
+            seen.add(c.toLowerCase());
+            out.push(c);
+        }
+    }
+    return out;
+}
+
+const normalizeTagSearch = (raw) => cleanTagText(raw).toLowerCase().replace(/[_\-\s]+/g, " ").trim();
+
+export function filterTagSuggestions(query, { embyTags = [], quickTags = [], profileTags = [], selectedTags = [], limit = MAX_SUG } = {}) {
+    const cap = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : MAX_SUG;
+    if (!cap) return [];
+    const sel = new Set(normalizeTagsList(selectedTags).map((t) => t.toLowerCase()));
+    const seen = new Set();
+    const all = [];
+    for (const pool of [profileTags, quickTags, embyTags]) {
+        for (const r of (Array.isArray(pool) ? pool : [])) {
+            const c = cleanTagText(typeof r === "string" ? r : r?.tag);
+            if (c && c.length <= MAX_TAG_LEN && !sel.has(c.toLowerCase()) && !seen.has(c.toLowerCase())) {
+                seen.add(c.toLowerCase());
+                all.push(c);
+            }
+        }
+    }
+    const q = cleanTagText(query).toLowerCase();
+    if (!q) return all.slice(0, cap);
+    const nq = normalizeTagSearch(q);
+    const tokens = nq ? nq.split(" ").filter(Boolean) : [];
+    const pre = [];
+    const sub = [];
+    for (const t of all) {
+        const l = t.toLowerCase();
+        const nl = normalizeTagSearch(l);
+        if (l.startsWith(q) || (nq && nl.startsWith(nq))) pre.push(t);
+        else if (l.includes(q) || (nq && (nl.includes(nq) || (tokens.length > 1 && tokens.every((tok) => nl.includes(tok)))))) sub.push(t);
+    }
+    return pre.concat(sub).slice(0, cap);
+}
+
+const embyCache = { tags: [], exp: 0, inflight: null, gen: 0 };
+
+export function invalidateEmbyTagsCache() {
+    embyCache.tags = [];
+    embyCache.exp = 0;
+    embyCache.inflight = null;
+    embyCache.gen += 1;
+}
+
+export async function fetchEmbyTagsCached(fetchFn, { force = false, now = () => Date.now() } = {}) {
+    const ts = typeof now === "function" ? now() : Date.now();
+    if (!force && embyCache.exp > ts) return embyCache.tags.slice();
+    if (!force && embyCache.inflight) return embyCache.inflight;
+    const req = typeof fetchFn === "function" ? fetchFn : browserFetch();
+    if (!req) return [];
+    const gen = embyCache.gen;
+    const p = (async () => {
+        try {
+            const r = await req("/api/emby/tags", { method: "GET" });
+            if (!r?.ok) return [];
+            const d = await r.json().catch(() => null);
+            const tags = normalizeTagsList(d?.emby_available === false ? [] : (Array.isArray(d?.tags) ? d.tags : []));
+            if (embyCache.gen === gen) {
+                embyCache.tags = tags;
+                embyCache.exp = (typeof now === "function" ? now() : Date.now()) + EMBY_TTL_MS;
+            }
+            return tags.slice();
+        } catch (_) {
+            return [];
+        } finally {
+            if (embyCache.inflight === p) embyCache.inflight = null;
+        }
+    })();
+    return (embyCache.inflight = p);
+}
+
+export function attachTagAutocomplete({ doc, inputEl, listboxEl, listboxId, getSources, onPick, onFocusLoad } = {}) {
+    if (!doc || !inputEl || !listboxEl) return { isOpen: () => false, open: () => {}, close: () => {}, refresh: () => {}, destroy: () => {} };
+    const lbId = String(listboxId || listboxEl.id || "mw-tag-ac-listbox");
+    listboxEl.id = lbId;
+    listboxEl.setAttribute("role", "listbox");
+    if (!listboxEl.getAttribute?.("aria-label")) listboxEl.setAttribute("aria-label", "Tag-Vorschläge");
+    listboxEl.classList?.add?.("hidden");
+    [["role", "combobox"], ["aria-autocomplete", "list"], ["aria-expanded", "false"], ["aria-controls", lbId], ["autocomplete", "off"]].forEach(([k, v]) => inputEl.setAttribute(k, v));
+
+    let items = [], optEls = [], idx = -1, openSt = false, focused = doc.activeElement === inputEl, dismissed = false, destroyed = false;
+
+    const token = () => {
+        const v = String(inputEl.value ?? "");
+        const s = Math.max(v.lastIndexOf(","), v.lastIndexOf(";"));
+        return s >= 0 ? v.slice(s + 1) : v;
+    };
+    const sync = () => {
+        optEls.forEach((e, i) => {
+            const on = i === idx;
+            e.classList?.toggle?.("is-active", on);
+            e.setAttribute("aria-selected", String(on));
+        });
+        if (idx >= 0 && optEls[idx]) inputEl.setAttribute("aria-activedescendant", optEls[idx].id);
+        else inputEl.removeAttribute?.("aria-activedescendant");
+    };
+    const close = (markDismissed = true) => {
+        if (markDismissed) dismissed = true;
+        if (!openSt) return;
+        openSt = false;
+        idx = -1;
+        listboxEl.classList?.add?.("hidden");
+        inputEl.setAttribute("aria-expanded", "false");
+        inputEl.removeAttribute?.("aria-activedescendant");
+    };
+    const pick = (tag) => {
+        const v = String(inputEl.value ?? "");
+        const s = Math.max(v.lastIndexOf(","), v.lastIndexOf(";"));
+        inputEl.value = s >= 0 ? `${v.slice(0, s + 1)} ${tag}` : tag;
+        close(true);
+        onPick?.(tag);
+    };
+    const render = (force = false) => {
+        if (destroyed) return;
+        items = filterTagSuggestions(token(), getSources?.() || {});
+        listboxEl.innerHTML = "";
+        optEls = [];
+        idx = -1;
+        if (!items.length) return close(false);
+        items.forEach((tag, i) => {
+            const o = doc.createElement("div");
+            o.id = `${lbId}-opt-${i}`;
+            o.className = "mw-tag-ac-opt";
+            o.setAttribute("role", "option");
+            o.setAttribute("aria-selected", "false");
+            o.textContent = tag;
+            o.addEventListener("mousedown", (ev) => ev?.preventDefault?.());
+            o.addEventListener("click", (ev) => {
+                ev?.preventDefault?.();
+                ev?.stopPropagation?.();
+                pick(tag);
+            });
+            listboxEl.appendChild(o);
+            optEls.push(o);
+        });
+        if (force || openSt) {
+            openSt = true;
+            dismissed = false;
+            listboxEl.classList?.remove?.("hidden");
+            inputEl.setAttribute("aria-expanded", "true");
+            sync();
+        }
+    };
+    const open = () => {
+        if (destroyed) return;
+        dismissed = false;
+        if (doc.activeElement === inputEl) focused = true;
+        render(true);
+        if (typeof onFocusLoad === "function") {
+            Promise.resolve(onFocusLoad())
+                .then((ok) => {
+                    if (ok && !destroyed && !dismissed && (focused || openSt || doc.activeElement === inputEl)) {
+                        render(true);
+                    }
+                })
+                .catch(() => {});
+        }
+    };
+    const onFocusOrInput = () => {
+        focused = true;
+        open();
+    };
+    const onBlur = () => {
+        focused = false;
+        close(true);
+    };
+    const onInputKeydown = (ev) => {
+        const k = ev?.key;
+        if (k === "ArrowDown") {
+            if (!openSt) render(true);
+            if (!items.length) return;
+            ev.preventDefault?.();
+            idx = (idx + 1) % items.length;
+            sync();
+            optEls[idx]?.scrollIntoView?.({ block: "nearest" });
+        } else if (k === "ArrowUp") {
+            if (!openSt || !items.length) return;
+            ev.preventDefault?.();
+            idx = idx <= 0 ? items.length - 1 : idx - 1;
+            sync();
+            optEls[idx]?.scrollIntoView?.({ block: "nearest" });
+        } else if (k === "Enter") {
+            if (openSt && idx >= 0 && items[idx]) {
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                ev.stopImmediatePropagation?.();
+                pick(items[idx]);
+            } else {
+                close(true);
+            }
+        } else if (k === "Escape" && openSt) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            ev.stopImmediatePropagation?.();
+            close(true);
+        }
+    };
+    const onDocClick = (ev) => {
+        const t = ev?.target;
+        if (openSt && t !== inputEl && t !== listboxEl && !optEls.includes(t) && !listboxEl.contains?.(t)) {
+            close(true);
+        }
+    };
+    const onDocKey = (ev) => {
+        if (ev?.key === "Escape" && openSt) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            close(true);
+        }
+    };
+    ["focus", "click", "input"].forEach((ev) => inputEl.addEventListener(ev, onFocusOrInput));
+    inputEl.addEventListener("blur", onBlur);
+    inputEl.addEventListener("keydown", onInputKeydown);
+    doc.addEventListener?.("click", onDocClick);
+    doc.addEventListener?.("keydown", onDocKey);
+    return {
+        isOpen: () => openSt,
+        open,
+        close: () => close(true),
+        refresh: () => { if (openSt) render(true); },
+        destroy: () => {
+            destroyed = true;
+            focused = false;
+            close(true);
+            ["focus", "click", "input"].forEach((ev) => inputEl.removeEventListener?.(ev, onFocusOrInput));
+            inputEl.removeEventListener?.("blur", onBlur);
+            inputEl.removeEventListener?.("keydown", onInputKeydown);
+            doc.removeEventListener?.("click", onDocClick);
+            doc.removeEventListener?.("keydown", onDocKey);
+        },
+    };
+}
 
 export function normalizeTagProfilesForSave(rawProfiles) {
     if (!Array.isArray(rawProfiles)) return [];
@@ -261,6 +510,21 @@ export function initTagSettingsUI({ doc = document, getSettings, onDirty, fetchI
         const nameInputs = doc.querySelectorAll(".mw-tag-profile-name-input");
         nameInputs[nameInputs.length - 1]?.focus?.();
     });
+    let embyTags = [];
+    let embyLoadedGen = -1;
+    let quickAc = null;
+    const ensureEmby = (force = false) => {
+        const requestFn = fetchImpl || browserFetch();
+        if (!requestFn || (embyLoadedGen === embyCache.gen && !force)) return Promise.resolve(false);
+        const targetGen = embyCache.gen;
+        return fetchEmbyTagsCached(requestFn, { force })
+            .then((tags) => {
+                embyTags = tags;
+                embyLoadedGen = targetGen;
+                return true;
+            })
+            .catch(() => false);
+    };
     const addQuickTags = () => {
         const inputEl = doc.getElementById("settings-quick-tag-input");
         const settings = typeof getSettings === "function" ? getSettings() : null;
@@ -278,13 +542,36 @@ export function initTagSettingsUI({ doc = document, getSettings, onDirty, fetchI
             }
         }
         inputEl.value = "";
+        quickAc?.close?.();
         if (changed) {
             if (typeof onDirty === "function") onDirty();
             renderTagSettingsUI({ doc, getSettings, onDirty });
         }
     };
+    const quickInputEl = doc.getElementById("settings-quick-tag-input");
+    const quickListboxEl = doc.getElementById("settings-quick-tag-listbox");
+    if (quickInputEl && quickListboxEl && quickInputEl.dataset?.tagAcBound !== "1") {
+        if (quickInputEl.dataset) quickInputEl.dataset.tagAcBound = "1";
+        quickAc = attachTagAutocomplete({
+            doc,
+            inputEl: quickInputEl,
+            listboxEl: quickListboxEl,
+            listboxId: "settings-quick-tag-listbox",
+            getSources: () => {
+                const settings = typeof getSettings === "function" ? getSettings() : null;
+                return {
+                    embyTags,
+                    quickTags: settings?.quick_tags || [],
+                    profileTags: settings?.tag_profiles || [],
+                    selectedTags: settings?.quick_tags || [],
+                };
+            },
+            onPick: () => { addQuickTags(); },
+            onFocusLoad: () => ensureEmby(false),
+        });
+    }
     bindOnce(doc.getElementById("btn-settings-quick-tag-add"), "click", addQuickTags);
-    bindOnce(doc.getElementById("settings-quick-tag-input"), "keydown", (event) => {
+    bindOnce(quickInputEl, "keydown", (event) => {
         if (event.key === "Enter") { event.preventDefault(); addQuickTags(); }
     });
     bindOnce(doc.getElementById("btn-settings-tag-emby-import"), "click", () => runEmbyTagProfilesImport({ doc, getSettings, onDirty, fetchImpl }));

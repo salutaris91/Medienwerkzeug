@@ -6536,6 +6536,7 @@ body.theme-superfood-light {
 /* ROADMAP #127 E1: Tag-Autocomplete, Als Schnell-Tag merken & #modal-tags-manage (5-Theme WCAG-AA) */
 .mw-tag-ac-wrap{position:relative;flex:1;min-width:0}.mw-tag-ac-wrap>input{width:100%;box-sizing:border-box}
 .mw-tag-ac-list{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:60;max-height:220px;overflow-y:auto;padding:4px;border-radius:var(--radius-sm);border:1px solid var(--tag-chip-border);background:var(--bg-card,var(--bg-surface));color:var(--text-main);box-shadow:0 10px 26px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:2px}
+.mw-tag-ac-list--up{top:auto;bottom:calc(100% + 4px)}
 .mw-tag-ac-list.hidden,.mw-tags-manage-overlay.hidden{display:none}
 .mw-tag-ac-opt{padding:6px 9px;border-radius:var(--radius-sm);cursor:pointer;font-size:.84rem;line-height:1.35;color:var(--text-main);background:transparent;text-align:left}
 .mw-tag-ac-opt:hover,.mw-tag-ac-opt.is-active{background:var(--tag-chip-bg);color:var(--tag-chip-fg);font-weight:600}
@@ -6560,3 +6561,26 @@ body.theme-superfood-light {
 .mw-tb-gbtn:focus-visible,.mw-tb-item-cb:focus-visible{outline:2px solid var(--artwork-focus-ring,var(--primary));outline-offset:2px}
 @media (max-width: 640px){.mw-tb-gap-row,.mw-tb-fgrid{grid-template-columns:1fr}}
 @media (forced-colors: active){.mw-tb-gbtn,.mw-tb-genre-pill,.mw-tb-warn{border:1px solid CanvasText;forced-color-adjust:auto}}
+
+/* ROADMAP #127 UX-Polish: Breites 2-Spalten-Layout, ruhigere Banner & Kinder-Vorausschluss (5-Theme WCAG-AA) */
+#modal-tags-batch-preview .mw-tb-dlg,.mw-modal.mw-tb-dlg{width:min(1120px,95vw);max-width:1120px;max-height:92vh}
+#modal-tags-batch-preview .mw-tb-col-left,#modal-tags-batch-preview .mw-tb-col-right{display:flex;flex-direction:column;gap:10px;min-width:0}
+#modal-tags-batch-preview .mw-tb-note--compact{padding:6px 10px;font-size:.76rem;line-height:1.35}
+#modal-tags-batch-preview .mw-tb-list{min-height:260px;max-height:48vh;overflow-y:auto}
+#modal-tags-batch-preview #tags-batch-hidden-selected-warn:not(.hidden){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#modal-tags-batch-preview .mw-tb-kids-btn.is-active{border-color:var(--tag-status-ok-border);background:var(--tag-status-ok-bg);color:var(--tag-status-ok-fg);font-weight:600}
+#modal-tags-batch-preview .mw-tb-kids-btn:focus-visible,#modal-tags-batch-preview #btn-tags-batch-keep-visible:focus-visible{outline:2px solid var(--artwork-focus-ring,var(--primary));outline-offset:2px}
+@media (min-width: 900px){
+  #modal-tags-batch-preview .mw-tb-body{display:grid;grid-template-columns:minmax(300px,410px) minmax(0,1fr);gap:14px;align-items:stretch;overflow:hidden}
+  #modal-tags-batch-preview .mw-tb-col-left{min-height:0;overflow-y:auto;padding-right:4px}
+  #modal-tags-batch-preview .mw-tb-col-right{min-height:0;overflow-y:auto}
+  #modal-tags-batch-preview .mw-tb-col-right>:not(.mw-tb-list){flex:0 0 auto}
+  #modal-tags-batch-preview .mw-tb-list{flex:1 1 auto;min-height:360px;max-height:none;overflow-y:auto}
+}
+@media (max-width: 640px){
+  #modal-tags-batch-preview .mw-tb-dlg,.mw-modal.mw-tb-dlg{width:100%;max-width:100%;max-height:92vh}
+  #modal-tags-batch-preview .mw-tb-list{min-height:260px;max-height:48vh}
+}
+@media (forced-colors: active){
+  #modal-tags-batch-preview .mw-tb-kids-btn.is-active,#modal-tags-batch-preview #btn-tags-batch-keep-visible{border:1px solid CanvasText;forced-color-adjust:auto}
+}

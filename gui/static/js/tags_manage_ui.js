@@ -1,4 +1,4 @@
-import { renderTagSettingsUI, parseQuickTagInput, normalizeTagProfilesForSave, normalizeQuickTagsForSave, mergeImportedEmbyTagProfiles } from './tags_settings_ui.js?v=163';
+import { renderTagSettingsUI, parseQuickTagInput, normalizeTagProfilesForSave, normalizeQuickTagsForSave, mergeImportedEmbyTagProfiles, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=164';
 
 const MAX_TAG_LEN = 60;
 const VALID_FSK = new Set([0, 6, 12, 16, 18]);
@@ -25,7 +25,7 @@ const DIALOG_HTML = '<div class="mw-tags-manage-dialog" role="dialog" aria-modal
   + '<button id="btn-tags-manage-profile-add" type="button" class="btn btn-secondary btn-sm">+ Profil hinzufügen</button></div></div>'
   + '<div id="tags-manage-profiles-list" class="mw-tag-profiles-list" aria-label="Kinder- und Freigabe-Profile"></div></div>'
   + '<div class="mw-tags-modal-section mw-quick-tags-section"><div class="mw-tags-modal-section-title">Allgemeine Schnell-Tags</div>'
-  + '<div class="mw-quick-tags-input-row"><input id="tags-manage-quick-input" type="text" class="mw-collections-form-input" placeholder="z. B. gast-ok, emilia-ab-14" autocomplete="off" maxlength="60" aria-label="Schnell-Tag eingeben">'
+  + '<div class="mw-quick-tags-input-row"><div class="mw-tag-ac-wrap"><input id="tags-manage-quick-input" type="text" class="mw-collections-form-input" placeholder="z. B. gast-ok, emilia-ab-14" autocomplete="off" maxlength="60" aria-label="Schnell-Tag eingeben"><div id="tags-manage-quick-listbox" class="mw-tag-ac-list mw-tag-ac-list--up hidden" role="listbox" aria-label="Tag-Vorschläge"></div></div>'
   + '<button id="btn-tags-manage-quick-add" type="button" class="btn btn-secondary btn-sm">Hinzufügen</button></div>'
   + '<div id="tags-manage-quick-list" class="mw-quick-tags-list" aria-label="Allgemeine Schnell-Tags"></div></div>'
   + '</div>'
@@ -41,7 +41,7 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
     tag_profiles: Array.isArray(tagProfiles) ? tagProfiles.filter((item) => item && typeof item === 'object').map((item) => ({ id: String(item.id ?? '').trim(), name: String(item.name ?? ''), tag: String(item.tag ?? ''), max_fsk: parseFsk(item.max_fsk) })) : [],
     quick_tags: normalizeQuickTagsForSave(quickTags),
   };
-  let saving = false, importing = false, closed = false;
+  let saving = false, importing = false, closed = false, embyTags = [], embyLoaded = false;
 
   const overlay = doc.createElement('div');
   overlay.id = 'modal-tags-manage';
@@ -52,8 +52,9 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
   const byId = (id) => doc.getElementById(id);
   const dialog = overlay.querySelector('.mw-tags-manage-dialog');
   const statusBox = byId('mw-tags-manage-status'), importBtn = byId('btn-tags-manage-emby-import');
-  const profList = byId('tags-manage-profiles-list'), quickIn = byId('tags-manage-quick-input'), saveBtn = byId('btn-tags-manage-save');
+  const profList = byId('tags-manage-profiles-list'), quickIn = byId('tags-manage-quick-input'), quickLb = byId('tags-manage-quick-listbox'), saveBtn = byId('btn-tags-manage-save');
   importBtn?.classList?.toggle?.('hidden', !embyActive);
+  const ensureEmby = (force = false) => (!fetchFn || (embyLoaded && !force)) ? Promise.resolve(false) : fetchEmbyTagsCached(fetchFn, { force }).then((t) => { embyLoaded = true; embyTags = t; return true; }).catch(() => false);
 
   const renderDraft = () => renderTagSettingsUI({ doc, getSettings: () => draft, profilesListId: 'tags-manage-profiles-list', quickListId: 'tags-manage-quick-list' });
   const showStatus = (summary, { hints = [], kind = 'info' } = {}) => {
@@ -82,6 +83,7 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
     draft.quick_tags = normalizeQuickTagsForSave([...draft.quick_tags, ...parsed]);
     if (quickIn) quickIn.value = '';
     renderDraft();
+    ac.close();
     return true;
   }
 
@@ -142,9 +144,20 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
     }
   }
 
+  const ac = attachTagAutocomplete({
+    doc,
+    inputEl: quickIn,
+    listboxEl: quickLb,
+    listboxId: 'tags-manage-quick-listbox',
+    getSources: () => ({ embyTags, quickTags: draft.quick_tags, profileTags: draft.tag_profiles, selectedTags: draft.quick_tags }),
+    onPick: () => { addQuick(); },
+    onFocusLoad: () => ensureEmby(false),
+  });
+
   function closeDialog({ restoreFocus = true, saved = false } = {}) {
     if (closed) return;
     closed = true;
+    ac.destroy();
     doc.removeEventListener?.('keydown', onKey, true);
     if (overlay.parentNode?.removeChild) overlay.parentNode.removeChild(overlay);
     else if (overlay.remove) overlay.remove();
@@ -152,7 +165,14 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
     if (restoreFocus && retFocus) focusSafe(retFocus);
     onClose?.({ saved });
   }
-  const onKey = (ev) => { if (ev?.key === 'Escape') { ev.preventDefault?.(); ev.stopPropagation?.(); ev.stopImmediatePropagation?.(); closeDialog(); } };
+  const onKey = (ev) => {
+    if (ev?.key !== 'Escape') return;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    ev.stopImmediatePropagation?.();
+    if (ac.isOpen()) ac.close();
+    else closeDialog();
+  };
 
   importBtn?.addEventListener('click', runEmbyImport);
   byId('btn-tags-manage-profile-add')?.addEventListener('click', () => {
@@ -171,8 +191,9 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
   overlay._closeTagsManage = closeDialog;
   renderDraft();
   doc.addEventListener?.('keydown', onKey, true);
+  ensureEmby(false);
   focusSafe(overlay.querySelector?.('input, button') || byId('mw-tags-manage-close'));
-  return { overlay, dialog, close: closeDialog, save: saveChanges, runEmbyImport, getDraft: () => ({ tag_profiles: draft.tag_profiles.map((item) => ({ ...item })), quick_tags: draft.quick_tags.slice() }) };
+  return { overlay, dialog, close: closeDialog, save: saveChanges, runEmbyImport, autocomplete: ac, getDraft: () => ({ tag_profiles: draft.tag_profiles.map((item) => ({ ...item })), quick_tags: draft.quick_tags.slice() }) };
 }
 
 export default { openTagsManageDialog, isTagsManageModalOpen };
