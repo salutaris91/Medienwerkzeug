@@ -2181,7 +2181,7 @@ export function renderCollectionsPicker(container, options = {}) {
     });
     const helpEl = createColEl(doc, "p", {
         id: `${idPrefix}-collections-help`,
-        cls: "mw-collections-hint mw-collections-picker-help",
+        cls: `mw-collections-hint mw-collections-picker-help${options.compact === true ? " hidden" : ""}`,
         text: "Vorhandene Sammlung wählen, nach Namen suchen oder neue anlegen.",
     });
     const input = createColEl(doc, "input", {
@@ -2221,7 +2221,7 @@ export function renderCollectionsPicker(container, options = {}) {
         cls: "mw-collections-listbox hidden",
         attrs: { role: "listbox", "aria-label": "Verfügbare Sammlungen" },
     });
-    const root = createColEl(doc, "div", { cls: "mw-collections-picker", attrs: { "data-collections-picker": idPrefix } }, [
+    const root = createColEl(doc, "div", { cls: `mw-collections-picker${options.compact === true ? " mw-collections-picker--compact" : ""}`, attrs: { "data-collections-picker": idPrefix, ...(options.compact === true ? { "data-compact": "true" } : {}) } }, [
         createColEl(doc, "div", { cls: "mw-collections-header" }, [label, headerActions]),
         suggestionsRow,
         impulsesRow,

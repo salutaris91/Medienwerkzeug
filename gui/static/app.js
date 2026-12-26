@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=161';
-import { cleanSeriesName } from './js/utils.js?v=161';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=161';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=161';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=161';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=161';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=161';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard } from './js/nfo_ui.js?v=161';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=161';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=161';
+import { applyTheme } from './js/theme.js?v=162';
+import { cleanSeriesName } from './js/utils.js?v=162';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=162';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=162';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=162';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=162';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=162';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=162';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=162';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=162';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=161';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=161';
+} from './js/nfo_editor.js?v=162';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=162';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -414,6 +414,14 @@ let currentScannedCodecKnown = false;
 let currentScannedLocalMetadata = null;
 let currentScannedFileDurationSeconds = null;
 let currentScannedDetectedCollectionPrefix = null;
+let currentScannedMetadataTags = [];
+
+function getWizardTagConfig() {
+    return {
+        tag_profiles: Array.isArray(currentSettings?.tag_profiles) ? currentSettings.tag_profiles : [],
+        quick_tags: Array.isArray(currentSettings?.quick_tags) ? currentSettings.quick_tags : [],
+    };
+}
 let currentProjectHasInefficientVideo = false;
 let currentProjectCodecKnown = false;
 let currentShowProfileAutoH265 = null;
@@ -2267,6 +2275,8 @@ function initViews() {
                                 localMetadata: projCtx.localMetadata,
                                 fileDurationSeconds: projCtx.fileDurationSeconds,
                                 detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
+                                metadataTags: projCtx.metadataTags,
+                                getTagConfig: getWizardTagConfig,
                                 smartConversionDefault: isSmartConversionEnabled(),
                                 resolveDefaultDestinationId: (mt) => (
                                     mt === "doku"
@@ -3399,6 +3409,7 @@ async function scanProject(project) {
         currentScannedLocalMetadata = null;
         currentScannedFileDurationSeconds = null;
         currentScannedDetectedCollectionPrefix = null;
+        currentScannedMetadataTags = [];
     }
     updateProjectProcessingStatus(activeProjectsProcessing);
     const title = document.getElementById("current-project-title");
@@ -3494,6 +3505,9 @@ async function scanProject(project) {
         currentScannedDetectedCollectionPrefix = (typeof data.detected_collection_prefix === "string" && data.detected_collection_prefix.trim())
             ? data.detected_collection_prefix.trim()
             : null;
+        currentScannedMetadataTags = Array.isArray(data.metadata_tags)
+            ? data.metadata_tags.map(String).filter(Boolean)
+            : [];
         if (scanCodecKnown) {
             applySmartConversionDefault(currentScannedHasInefficientVideo, { codecKnown: true });
         } else if (hasExplicitScanCodec && data.has_inefficient_video === true) {
@@ -3527,6 +3541,7 @@ async function scanProject(project) {
                     localMetadata: currentScannedLocalMetadata,
                     fileDurationSeconds: currentScannedFileDurationSeconds,
                     detectedCollectionPrefix: currentScannedDetectedCollectionPrefix,
+                    metadataTags: currentScannedMetadataTags.slice(),
                     smartConversionDefault: isSmartConversionEnabled(),
                 });
             }
@@ -3540,6 +3555,7 @@ async function scanProject(project) {
                     files: data.files || [],
                     hasInefficientVideo: currentScannedHasInefficientVideo,
                     codecChecked: scanCodecKnown,
+                    metadataTags: currentScannedMetadataTags.slice(),
                 });
             }
         }
@@ -3820,6 +3836,7 @@ function openMovieOrDokuFromSeriesSearch(targetMediaType, showObj, wizardQuery, 
             hasInefficientCodec: projCtx.hasInefficientCodec, codecChecked: projCtx.codecChecked,
             localMetadata: projCtx.localMetadata, fileDurationSeconds: projCtx.fileDurationSeconds,
             detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
+            metadataTags: projCtx.metadataTags, getTagConfig: getWizardTagConfig,
             smartConversionDefault: isSmartConversionEnabled(),
             resolveDefaultDestinationId: (mt) => (mt === "doku" ? getCatIdBySub("/Dokus/Einzelne Dokus", "3") : getCatIdBySub("/Filme", "1")),
             onMediaTypeChange: handleWizardMediaTypeChange, onSwitchToSeries: switchWizardProjectToSeries,
@@ -6297,6 +6314,7 @@ function initEventListeners() {
         const path = document.getElementById("lib-tools-manual-path")?.value.trim();
         openToolRunnerModal("tool_manual_sync", "Speicherziel-Syncing", "Kopiert den gewählten Ordner auf das NAS-Speicherziel und optional in die pCloud.", false, path || undefined);
     });
+    if (typeof initTagsBatchUI === "function") initTagsBatchUI({ doc: document, fetch: (u, o) => fetch(u, o), getSettings: () => currentSettings, openFolderPicker: (sp, cb) => { if (typeof window.openFolderPicker === "function") { const nr = getPrimaryNasRoot(currentSettings, false) || ""; window.openFolderPicker(sp || nr, "", null, "NAS-Ordner für Stapel-Freigabe wählen", cb, { multiRoot: false, preferredRootPath: nr }); } } });
 
     const connectNasBtn = document.getElementById("btn-connect-nas");
     if (connectNasBtn) {
@@ -7601,6 +7619,8 @@ const SETTINGS_BACKEND_FIELD_MAP = {
     import_sources: "settings-import-sources-container",
     local_download_folders: "settings-local-folders-container",
     sync_categories: "settings-sync-categories-container",
+    tag_profiles: "settings-tag-profiles-block",
+    quick_tags: "settings-quick-tag-input",
     app_theme: "settings-app-theme",
     trash_retention_days: "settings-trash-retention-days"
 };
@@ -7684,7 +7704,7 @@ function openSettingsSection(sectionOrTabId) {
     }
     const targetEl = document.getElementById(rawId);
     const resolvedTab = findSettingsTabForElement(targetEl) || (
-        rawId === "settings-media-server" || rawId.startsWith("settings-emby-") || rawId.includes("tmdb") || rawId.includes("tvdb")
+        rawId === "settings-media-server" || rawId.startsWith("settings-emby-") || rawId.startsWith("settings-tag-") || rawId.includes("tmdb") || rawId.includes("tvdb")
             ? "tab-sync"
             : "tab-paths"
     );
@@ -8639,11 +8659,20 @@ function applySettingsToForm(settingsObj) {
     if (!settingsObj.sync_categories) settingsObj.sync_categories = [];
     if (!settingsObj.local_download_folders) settingsObj.local_download_folders = [];
     if (!settingsObj.storage_targets) settingsObj.storage_targets = [];
+    if (!Array.isArray(settingsObj.tag_profiles)) settingsObj.tag_profiles = [];
+    if (!Array.isArray(settingsObj.quick_tags)) settingsObj.quick_tags = [];
     renderMountedRootsZone();
     renderImportSources();
     renderLocalFolders();
     renderSyncCategories();
     renderStorageTargets();
+    if (typeof renderTagSettingsUI === "function") {
+        renderTagSettingsUI({
+            doc: document,
+            getSettings: () => currentSettings,
+            onDirty: () => setSettingsDirty(true),
+        });
+    }
     updateMediaserverPathZone();
     updateDestinationDropdowns();
 }
@@ -8657,6 +8686,8 @@ async function loadSettings() {
             if (!currentSettings.sync_categories) currentSettings.sync_categories = [];
             if (!currentSettings.local_download_folders) currentSettings.local_download_folders = [];
             if (!currentSettings.storage_targets) currentSettings.storage_targets = [];
+            if (!Array.isArray(currentSettings.tag_profiles)) currentSettings.tag_profiles = [];
+            if (!Array.isArray(currentSettings.quick_tags)) currentSettings.quick_tags = [];
             savedSettingsSnapshot = cloneSettingsData(currentSettings);
 
             applySettingsToForm(currentSettings);
@@ -9819,6 +9850,9 @@ function updateEmbySettingsVisibility() {
         else setDis(el, !on);
     }
     updateEmbyPasswordHint();
+    if (typeof updateTagEmbyImportVisibility === "function") {
+        updateTagEmbyImportVisibility(document);
+    }
     updateMediaserverPathZone();
 }
 
@@ -9969,6 +10003,14 @@ document.addEventListener("DOMContentLoaded", () => {
         setEmbyPathsPanelOpen(Boolean(document.getElementById("settings-emby-paths-panel")?.classList?.contains("hidden")));
     });
     document.getElementById("btn-settings-emby-test")?.addEventListener("click", runEmbyConnectionTest);
+    if (typeof initTagSettingsUI === "function") {
+        initTagSettingsUI({
+            doc: document,
+            getSettings: () => currentSettings,
+            onDirty: () => setSettingsDirty(true),
+            fetchImpl: (u, o) => fetch(u, o),
+        });
+    }
 
     const KEY_FIELD_IDS = [
         "settings-tmdb-key",
@@ -9982,7 +10024,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const IMMEDIATE_SAVE_FIELD_IDS = new Set([
         "settings-app-theme",
         "settings-current-password",
-        "settings-new-password"
+        "settings-new-password",
+        "settings-quick-tag-input"
     ]);
     const markSettingsDirtyFromEvent = (e) => {
         const target = e?.target;
@@ -10077,7 +10120,15 @@ document.addEventListener("DOMContentLoaded", () => {
                 import_sources: (currentSettings.import_sources || []).filter(s => s.trim() !== ""),
                 sync_categories: (currentSettings.sync_categories || []).filter(c => c.id.trim() !== "" && c.name.trim() !== ""),
                 local_download_folders: (currentSettings.local_download_folders || []).filter(f => f.path && f.path.trim() !== ""),
-                storage_targets: (currentSettings.storage_targets || []).filter(t => t.id && t.id.trim() !== "")
+                storage_targets: (currentSettings.storage_targets || []).filter(t => t.id && t.id.trim() !== ""),
+                tag_profiles: (() => {
+                    const norm = typeof normalizeTagProfilesForSave === "function" ? normalizeTagProfilesForSave(currentSettings.tag_profiles) : null;
+                    return Array.isArray(norm) ? norm : (Array.isArray(currentSettings.tag_profiles) ? currentSettings.tag_profiles : []);
+                })(),
+                quick_tags: (() => {
+                    const norm = typeof normalizeQuickTagsForSave === "function" ? normalizeQuickTagsForSave(currentSettings.quick_tags) : null;
+                    return Array.isArray(norm) ? norm : (Array.isArray(currentSettings.quick_tags) ? currentSettings.quick_tags : []);
+                })()
             };
 
             // Atomic single-POST credential updates (only changed fields)
@@ -12627,6 +12678,8 @@ function openSeriesWizardForContext(opts = {}) {
         codecChecked: opts.codecChecked !== undefined ? opts.codecChecked : Boolean(projCtx.codecChecked),
         smartConversionDefault: isSmartConversionEnabled(),
         detectedCollectionPrefix: opts.detectedCollectionPrefix ?? projCtx.detectedCollectionPrefix ?? "",
+        metadataTags: Array.isArray(opts.metadataTags) ? opts.metadataTags : (projCtx.metadataTags || []),
+        getTagConfig: getWizardTagConfig,
         getDestinationOptions: getDestOpts,
         resolveDefaultDestinationId: (sub) => (sub === "doku_series" ? dokuSubId : getCatIdBySub("/Serien", "2")),
         isDokuSeriesDestination: isDokuDest,
@@ -12944,6 +12997,7 @@ function resolveWizardProjectContext(projectName) {
             localMetadata: (projectName && currentScannedProject === projectName) ? currentScannedLocalMetadata : undefined,
             fileDurationSeconds: (projectName && currentScannedProject === projectName) ? currentScannedFileDurationSeconds : undefined,
             detectedCollectionPrefix: matchPrefix,
+            metadataTags: (projectName && currentScannedProject === projectName) ? currentScannedMetadataTags.slice() : [],
         };
     }
     if (projectName && currentScannedProject === projectName) {
@@ -12958,6 +13012,7 @@ function resolveWizardProjectContext(projectName) {
             localMetadata: currentScannedLocalMetadata,
             fileDurationSeconds: currentScannedFileDurationSeconds,
             detectedCollectionPrefix: currentScannedDetectedCollectionPrefix,
+            metadataTags: currentScannedMetadataTags.slice(),
         };
     }
     return {
@@ -12969,6 +13024,7 @@ function resolveWizardProjectContext(projectName) {
         localMetadata: undefined,
         fileDurationSeconds: undefined,
         detectedCollectionPrefix: null,
+        metadataTags: [],
     };
 }
 
@@ -13664,6 +13720,7 @@ function updateBulkActionsBarUI() {
 
                 openFilmWizard({
                     queue: queueItems,
+                    getTagConfig: getWizardTagConfig,
                     smartConversionDefault: isSmartConversionEnabled(),
                     resolveDefaultDestinationId: typeof getCatIdBySub === "function"
                         ? (mt) => (

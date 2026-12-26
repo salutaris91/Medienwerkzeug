@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as nfoMod from '../../gui/static/js/nfo_editor.js';
-import * as colMod from '../../gui/static/js/collections_ui.js?v=161';
+import * as colMod from '../../gui/static/js/collections_ui.js?v=162';
+import * as tagModalMod from '../../gui/static/js/tags_modal_ui.js?v=162';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -47,9 +48,18 @@ const NFO_EXPORTS = [
     'formatProviderLabel',
 ];
 
+const TAG_MODAL_EXPORTS = [
+    'normalizeTagsList',
+    'evaluateTagProfilesForFsk',
+    'renderTagsInlineBar',
+    'openTagsModal',
+    'formatTagsSummary',
+    'isTagsModalOpen',
+];
+
 test('E3-AK1: collections_ui.js extraction preserves named + default export parity, shared cache, <= 1200 lines & ?v=154 sync', () => {
-    // 1. Named & default export parity between collections_ui.js and nfo_editor.js
-    const allExpected = [...NFO_EXPORTS, ...COLLECTION_EXPORTS].sort();
+    // 1. Named & default export parity between collections_ui.js, tags_modal_ui.js and nfo_editor.js
+    const allExpected = [...NFO_EXPORTS, ...COLLECTION_EXPORTS, ...TAG_MODAL_EXPORTS].sort();
     const namedActual = Object.keys(nfoMod).filter((k) => k !== 'default').sort();
     const defaultActual = Object.keys(nfoMod.default || {}).sort();
     assert.deepEqual(namedActual, allExpected, 'nfo_editor.js named exports must match baseline');
@@ -62,6 +72,10 @@ test('E3-AK1: collections_ui.js extraction preserves named + default export pari
     for (const key of COLLECTION_EXPORTS) {
         assert.strictEqual(nfoMod[key], colMod[key], `nfo_editor.js.${key} must re-export collections_ui.js.${key}`);
         assert.strictEqual(nfoMod.default[key], colMod[key], `nfo_editor.js default.${key} must reference collections_ui.js.${key}`);
+    }
+    for (const key of TAG_MODAL_EXPORTS) {
+        assert.strictEqual(nfoMod[key], tagModalMod[key], `nfo_editor.js.${key} must re-export tags_modal_ui.js.${key}`);
+        assert.strictEqual(nfoMod.default[key], tagModalMod[key], `nfo_editor.js default.${key} must reference tags_modal_ui.js.${key}`);
     }
 
     // Shared singleton cache state between direct module import and nfo_editor.js re-export

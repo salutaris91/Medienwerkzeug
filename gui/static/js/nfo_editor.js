@@ -5,7 +5,8 @@ import {
     removeCollectionFromCache, resetCollectionsCache, ensureCollectionsLoaded,
     renderCollectionsPicker, openCollectionsNewDialog, openCollectionsManageDialog,
     openCollectionsKeywordsDialog,
-} from './collections_ui.js?v=161';
+} from './collections_ui.js?v=162';
+import { normalizeTagsList, evaluateTagProfilesForFsk, renderTagsInlineBar, openTagsModal, formatTagsSummary, isTagsModalOpen } from './tags_modal_ui.js?v=162';
 
 const VALID_FSK_VALUES = new Set(["0", "6", "12", "16", "18"]);
 const ALL_FIELDS = ["title", "year", "plot", "fsk", "genres"];
@@ -327,7 +328,7 @@ export function renderNfoEditor(container, initialData = {}, onChangeOrOptions =
     const plotTextarea = doc.createElement("textarea");
     plotTextarea.id = `${prefix}-plot`;
     plotTextarea.className = "mw-wizard-textarea";
-    plotTextarea.rows = 3;
+    plotTextarea.rows = Number(options.plotRows) > 0 ? Number(options.plotRows) : 2;
     plotTextarea.placeholder = "Handlung / Beschreibung...";
     safeSetAttribute(plotTextarea, "data-field", "plot");
 
@@ -1036,7 +1037,7 @@ export {
     fuzzyFilterCollections, getCachedCollections, setCachedCollections,
     upsertCollectionInCache, removeCollectionFromCache, resetCollectionsCache,
     ensureCollectionsLoaded, renderCollectionsPicker, openCollectionsNewDialog,
-    openCollectionsManageDialog, openCollectionsKeywordsDialog,
+    openCollectionsManageDialog, openCollectionsKeywordsDialog, normalizeTagsList, evaluateTagProfilesForFsk, renderTagsInlineBar, openTagsModal, formatTagsSummary, isTagsModalOpen,
 };
 
 export default {
@@ -1065,5 +1066,5 @@ export default {
     renderCollectionsPicker,
     openCollectionsNewDialog,
     openCollectionsManageDialog,
-    openCollectionsKeywordsDialog,
+    openCollectionsKeywordsDialog, normalizeTagsList, evaluateTagProfilesForFsk, renderTagsInlineBar, openTagsModal, formatTagsSummary, isTagsModalOpen,
 };

@@ -237,6 +237,64 @@ def _extract_collections_patch_fields(overrides):
     return fields
 
 
+def _extract_tags_patch_fields(overrides=None, fallback_tags=None, *, extra_tags=None):
+    """Extract normalized additive ``tags_add`` patch dict when any tags are present."""
+    from gui.core.persistence import normalize_quick_tags
+    raw = [*(extra_tags or []), *((overrides or {}).get("tags") or [] if isinstance(overrides, dict) else []), *(fallback_tags or [])]
+    clean = normalize_quick_tags(raw, strict=False)
+    return {"tags_add": clean} if clean else None
+
+
+def _patch_nfo_tags_safe(nfo_path, overrides=None, fallback_tags=None, *, extra_tags=None, create_backup=False, label="NFO", log_fn=None):
+    """Additively write <tag> elements to a movie/tvshow NFO; returns patched tag list."""
+    fields = _extract_tags_patch_fields(overrides, fallback_tags, extra_tags=extra_tags)
+    if not fields or not nfo_path or not os.path.isfile(nfo_path):
+        return []
+    log = log_fn or log_message
+    try:
+        from gui.core.nfo_mutation import patch_nfo_fields
+        ok, msg = patch_nfo_fields(nfo_path, fields, create_backup=create_backup)
+        log(f"{label} Tag-Patch: {msg}" if ok else f"⚠️ {label} Tag-Patch fehlgeschlagen: {msg}")
+    except JobCancelledError:
+        raise
+    except Exception as exc:
+        log(f"⚠️ Fehler beim Tag-Patch in {label}: {exc}")
+    return fields["tags_add"]
+
+
+def _sync_existing_series_tags_with_emby_safe(nas_tvshow_nfo: str, tags: list[str], *, title: str = "", log_fn=None):
+    """Additively sync tags for an existing NAS series via Emby API + Read-back (non-blocking)."""
+    log = log_fn or log_message
+    if not tags:
+        return {"ok": True, "skipped": True}
+    label = title or os.path.basename(os.path.dirname(nas_tvshow_nfo)) or "Serie"
+    try:
+        from gui.core.emby_connector import NullMediaServerConnector, get_media_server_connector, sanitize_emby_error_safe
+        conn = get_media_server_connector(load_settings())
+        if isinstance(conn, NullMediaServerConnector):
+            log(f"ℹ️ [Transfer Thread]: Emby-Tag-Sync für Bestandsserie „{label}“ übersprungen ({conn.reason}); Tags in tvshow.nfo gespeichert.")
+            return {"ok": False, "skipped": True, "reason": conn.reason}
+        emby_id = conn.resolve_item(nas_tvshow_nfo, media_type="tvshow", title=title)
+        if not emby_id:
+            log(f"⚠️ [Transfer Thread]: Emby-Tag-Sync für Bestandsserie „{label}“ nicht ausgeführt (Serie in Emby nicht gefunden); Tags in tvshow.nfo gespeichert.")
+            return {"ok": False, "verified": False, "reason": "not_found"}
+        res = conn.add_item_tags(emby_id, list(tags))
+        if res.get("ok") and res.get("verified"):
+            log(f"[Transfer Thread]: Emby-Tags für Bestandsserie „{label}“ gesetzt und per Read-back bestätigt: {', '.join(tags)}.")
+        else:
+            err = sanitize_emby_error_safe(res.get("error") or "Read-back unvollständig")
+            log(f"⚠️ [Transfer Thread]: Emby-Tag-Sync für Bestandsserie „{label}“ nicht bestätigt (non-blocking, tvshow.nfo aktualisiert): {err}")
+        return res
+    except Exception as exc:
+        try:
+            from gui.core.emby_connector import sanitize_emby_error_safe
+            safe = sanitize_emby_error_safe(str(exc))
+        except Exception:
+            safe = "Verbindungsfehler (Details aus Sicherheitsgründen unterdrückt)"
+        log(f"⚠️ [Transfer Thread]: Emby-Tag-Sync für Bestandsserie „{label}“ fehlgeschlagen (Emby evtl. offline — non-blocking, tvshow.nfo aktualisiert): {safe}")
+        return {"ok": False, "verified": False, "error": safe}
+
+
 def _infer_movie_collection_media_type(params, *, provider=None, rel_sub=""):
     if (
         params.get("is_doku")
@@ -416,6 +474,7 @@ def _handle_transfer_task(
                             log_message(
                                 f"⚠️ [Transfer Thread]: Sammlungs-Patch auf NAS-Film-NFO fehlgeschlagen: {patch_msg}"
                             )
+                    _patch_nfo_tags_safe(nas_nfo_path, movie_overrides_task, task.get("tags"), label="[Transfer Thread]: NAS-Film-NFO", log_fn=log_message)
 
                     if nas_nfo_path and os.path.isfile(nas_nfo_path):
                         if not nas_patch_ok:
@@ -652,6 +711,10 @@ def _handle_transfer_task(
             except Exception as e:
                 nas_patch_ok = False
                 log_message(f"⚠️ [Transfer Thread]: Fehler beim Sammlungs-Patch in NAS-tvshow.nfo: {e}")
+
+        applied_series_tags = _patch_nfo_tags_safe(nas_tvshow_nfo, show_overrides, task.get("tags"), label="[Transfer Thread]: NAS-tvshow.nfo", log_fn=log_message)
+        if nas_nfo_pre and applied_series_tags:
+            _sync_existing_series_tags_with_emby_safe(nas_tvshow_nfo, applied_series_tags, title=show_name_task, log_fn=log_message)
 
         if os.path.isfile(nas_tvshow_nfo):
             if not nas_patch_ok:
@@ -1986,7 +2049,9 @@ def _process_worker_body(params):
                 log_message("Generiere tvshow.nfo und lade Poster/Fanart...")
                 try:
                     from gui.core.health import should_overwrite_nfo
+                    from gui.core.nfo_mutation import extract_nfo_tags, patch_nfo_fields
                     show_nfo_target_path = os.path.join(show_target_dir, "tvshow.nfo")
+                    pre_show_tags = extract_nfo_tags(show_nfo_target_path) if os.path.isfile(show_nfo_target_path) else []
                     should_overwrite_show = should_overwrite_nfo(
                         overwrite_nfo,
                         show_overrides,
@@ -1998,7 +2063,6 @@ def _process_worker_body(params):
                     log_message(f"tvshow.nfo Status: {res}")
                     col_fields_show = _extract_collections_patch_fields(show_overrides)
                     if col_fields_show is not None and os.path.isfile(show_nfo_target_path):
-                        from gui.core.nfo_mutation import patch_nfo_fields
                         patch_ok, patch_msg = patch_nfo_fields(
                             show_nfo_target_path,
                             col_fields_show,
@@ -2008,6 +2072,7 @@ def _process_worker_body(params):
                             log_message(f"⚠️ tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
                         else:
                             log_message(f"tvshow.nfo Sammlungs-Patch: {patch_msg}")
+                    _patch_nfo_tags_safe(show_nfo_target_path, show_overrides, params.get("tags"), extra_tags=pre_show_tags, create_backup=use_outbox_for_show_meta, label="tvshow.nfo")
                 except JobCancelledError:
                     raise
                 except Exception as e:
@@ -2931,6 +2996,7 @@ def _process_worker_body(params):
                             if not patch_ok:
                                 outbox_tvshow_patch_ok = False
                                 log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                        _patch_nfo_tags_safe(outbox_tvshow_nfo, show_overrides, params.get("tags"), label="Output-tvshow.nfo")
                         if outbox_tvshow_patch_ok:
                             _sync_collections_index_safe(
                                 outbox_tvshow_nfo,
@@ -2982,6 +3048,7 @@ def _process_worker_body(params):
                         if not patch_ok:
                             outbox_tvshow_patch_ok = False
                             log_message(f"⚠️ Output-tvshow.nfo Sammlungs-Patch fehlgeschlagen: {patch_msg}")
+                    _patch_nfo_tags_safe(outbox_tvshow_nfo, show_overrides, params.get("tags"), label="Output-tvshow.nfo")
                     if outbox_tvshow_patch_ok:
                         _sync_collections_index_safe(
                             outbox_tvshow_nfo,
@@ -3081,6 +3148,7 @@ def _process_worker_body(params):
                         "source_url": params.get("source_url"),
                         "resolved_topic": params.get("resolved_topic"),
                         "show_overrides": show_overrides,
+                        "tags": params.get("tags"),
                         "artwork_overrides": artwork_overrides,
                         "mapped_seasons": sorted(processed_seasons),
                         "show_name": show_name,
@@ -3431,6 +3499,7 @@ def _process_worker_body(params):
                             "clean_movie_name": clean_movie_name_arg,
                             "outbox_nfo_path": outbox_nfo_path_arg,
                             "movie_overrides": movie_overrides_arg,
+                            "tags": params.get("tags"),
                             "media_type": media_type_arg,
                             "title": title_arg,
                             "allow_clear": allow_clear_arg,
@@ -3579,13 +3648,21 @@ def _process_worker_body(params):
 
                         if is_wizard_overrides:
                             try:
+                                from gui.core.health import find_primary_nfo
                                 from gui.core.nfo_mutation import (
                                     assert_nfo_fingerprint,
+                                    extract_nfo_tags,
                                     make_nfo_fingerprint,
                                     patch_nfo_fields,
                                 )
                                 if "main_nfo_fingerprint" in params:
                                     assert_nfo_fingerprint(generated_nfo_path, params.get("main_nfo_fingerprint"))
+                                existing_movie_src_nfo = (
+                                    generated_nfo_path
+                                    if os.path.isfile(generated_nfo_path)
+                                    else find_primary_nfo(current_dir, is_movie=True)
+                                )
+                                pre_movie_tags = extract_nfo_tags(existing_movie_src_nfo) if existing_movie_src_nfo and os.path.isfile(existing_movie_src_nfo) else []
 
                                 try:
                                     if provider == "ofdb":
@@ -3625,9 +3702,13 @@ def _process_worker_body(params):
                                         )
 
                                     generated_fp = make_nfo_fingerprint(generated_nfo_path)
+                                    movie_patch_payload = dict(movie_overrides or {})
+                                    tags_fields_wiz = _extract_tags_patch_fields(movie_overrides, params.get("tags"), extra_tags=pre_movie_tags)
+                                    if tags_fields_wiz:
+                                        movie_patch_payload["tags_add"] = tags_fields_wiz["tags_add"]
                                     patch_ok, patch_message = patch_nfo_fields(
                                         generated_nfo_path,
-                                        movie_overrides or {},
+                                        movie_patch_payload,
                                         expected_fingerprint=generated_fp if generated_fp is not None else ...,
                                         create_backup=False,
                                         allow_clear=True,
@@ -3666,7 +3747,9 @@ def _process_worker_body(params):
                         else:
                             try:
                                 from gui.core.health import should_overwrite_nfo, find_primary_nfo
+                                from gui.core.nfo_mutation import extract_nfo_tags
                                 nfo_path = find_primary_nfo(current_dir, is_movie=True)
+                                pre_movie_tags = extract_nfo_tags(nfo_path) if nfo_path and os.path.isfile(nfo_path) else []
                                 should_overwrite_movie = should_overwrite_nfo(
                                     overwrite_nfo,
                                     movie_overrides,
@@ -3719,6 +3802,9 @@ def _process_worker_body(params):
                                         else:
                                             log_message(f"Movie NFO Sammlungs-Patch: {patch_msg}")
                                         protected_movie_paths.add(patch_target_nfo)
+                                tag_nfo = generated_nfo_path if os.path.isfile(generated_nfo_path) else (nfo_path if nfo_path and os.path.isfile(nfo_path) else None)
+                                if _patch_nfo_tags_safe(tag_nfo, movie_overrides, params.get("tags"), extra_tags=pre_movie_tags, label="Movie NFO"):
+                                    protected_movie_paths.add(tag_nfo)
                                 if isinstance(res, dict) and res.get("nfo") and os.path.isfile(generated_nfo_path):
                                     protected_movie_paths.add(generated_nfo_path)
                                     retry_state["movie_nfo_generated"] = os.path.basename(generated_nfo_path)
@@ -4049,6 +4135,7 @@ def _process_worker_body(params):
                     else clean_movie_name
                 )
                 if os.path.isfile(outbox_movie_nfo_path):
+                    _patch_nfo_tags_safe(outbox_movie_nfo_path, movie_overrides, params.get("tags"), label="Output Movie-NFO")
                     if movie_collections_patch_ok:
                         _sync_collections_index_safe(
                             outbox_movie_nfo_path,

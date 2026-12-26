@@ -188,7 +188,15 @@ def handle_api_healthz():
 
 @system_api.route('/settings', methods=['GET', 'POST'])
 def handle_api_settings():
-    from gui.core.persistence import update_settings, save_env_keys, load_env_keys, mask_credential, is_masked
+    from gui.core.persistence import (
+        update_settings,
+        save_env_keys,
+        load_env_keys,
+        mask_credential,
+        is_masked,
+        normalize_tag_profiles,
+        normalize_quick_tags,
+    )
     import gui.mw_metadata as mw_metadata
 
     if request.method == 'POST':
@@ -274,6 +282,18 @@ def handle_api_settings():
         )
         if not effective_emby_url or not effective_emby_url.lower().startswith("https://"):
             params["emby_allow_self_signed"] = False
+
+        # Strict validation of tag_profiles & quick_tags when present (partial POSTs preserve existing values)
+        if "tag_profiles" in params:
+            try:
+                params["tag_profiles"] = normalize_tag_profiles(params["tag_profiles"], strict=True)
+            except ValueError as exc:
+                return jsonify({"error": str(exc), "field": "tag_profiles"}), 400
+        if "quick_tags" in params:
+            try:
+                params["quick_tags"] = normalize_quick_tags(params["quick_tags"], strict=True)
+            except ValueError as exc:
+                return jsonify({"error": str(exc), "field": "quick_tags"}), 400
 
         # Reject forbidden system/config/app/persistence roots before persisting .env or settings.json
         forbidden_hit = _find_forbidden_settings_path(params)
@@ -1741,6 +1761,115 @@ def handle_api_collections_emby_sync():
         msg = sanitize_emby_error_safe(exc)
         log_message(f"⚠️ [Emby] Sync fehlgeschlagen: {msg}")
         return jsonify({"status": "error", "error": msg, "message": msg}), 500
+
+
+def _resolve_emby_max_fsk(max_parental_rating, ratings_table) -> tuple[int | None, str | None, str | None]:
+    """Deterministically resolve Emby ``MaxParentalRating`` via ``ParentalRatings`` to FSK."""
+    import re
+    if max_parental_rating is None:
+        return None, None, "Keine Altersgrenze (MaxParentalRating) in Emby gesetzt."
+    if isinstance(max_parental_rating, bool):
+        return None, str(max_parental_rating), "Emby-Altersfreigabe nicht auf FSK zuordbar — bitte manuell wählen."
+    if isinstance(max_parental_rating, int):
+        rating_val = max_parental_rating
+    elif isinstance(max_parental_rating, str) and re.fullmatch(r"-?\d+", max_parental_rating.strip()):
+        rating_val = int(max_parental_rating.strip())
+    else:
+        return None, str(max_parental_rating).strip() or None, "Emby-Altersfreigabe nicht auf FSK zuordbar — bitte manuell wählen."
+
+    ctrl_re, de_re = re.compile(r"[\x00-\x1f\x7f]"), re.compile(r"^(?:DE|FSK)[\s\-_]*(0|6|12|16|18)\+?$", re.IGNORECASE)
+    matched, de_hits = [], []
+    for entry in (ratings_table if isinstance(ratings_table, list) else []):
+        if not isinstance(entry, dict) or isinstance(val := entry.get("Value"), bool) or val is None:
+            continue
+        ev = val if isinstance(val, int) else (int(val.strip()) if isinstance(val, str) and re.fullmatch(r"-?\d+", val.strip()) else None)
+        if ev != rating_val or not (name := ctrl_re.sub("", str(entry.get("Name") or "")).strip()):
+            continue
+        if name not in matched:
+            matched.append(name)
+        if (match := de_re.fullmatch(name)):
+            de_hits.append((int(match.group(1)), name))
+    if de_hits:
+        uniq = {fsk for fsk, _ in de_hits}
+        if len(uniq) == 1:
+            return next(iter(uniq)), next((label for _, label in de_hits if label.upper().startswith("DE")), de_hits[0][1]), None
+        labels = ", ".join(label for _, label in de_hits[:3])
+        return None, labels, f"Emby-Altersfreigabe ({labels}) mehrdeutig — bitte FSK manuell wählen."
+    if matched:
+        return None, matched[0], f"Emby-Altersfreigabe „{matched[0]}“ (Wert {rating_val}) ohne eindeutige FSK — bitte manuell wählen."
+    return None, str(rating_val), f"Emby-Altersfreigabe (Wert {rating_val}) nicht zuordbar — bitte manuell wählen."
+
+
+def _fetch_emby_user_tag_profiles(connector) -> list[dict]:
+    """Strictly read-only fetch of non-admin Emby profiles with parental rating & blacklist protection."""
+    from gui.core.emby_client import EmbyConnectionError, EmbyNotFoundError
+    from gui.core.persistence import normalize_quick_tags
+
+    users = connector.client.request_json("GET", "/emby/Users")
+    if not isinstance(users, list):
+        raise EmbyConnectionError("Ungültige Benutzerliste vom Emby-Server.")
+    try:
+        ratings = connector.client.request_json("GET", "/emby/Localization/ParentalRatings")
+        ratings = ratings if isinstance(ratings, list) else []
+    except EmbyNotFoundError:
+        ratings = []
+
+    profiles = []
+    for user in users:
+        if not isinstance(user, dict):
+            continue
+        policy = user.get("Policy") if isinstance(user.get("Policy"), dict) else {}
+        if bool(policy.get("IsAdministrator", False)):
+            continue
+        uid, name = connector._safe(user.get("Id") or ""), connector._safe(user.get("Name") or "")
+        if not name and not uid:
+            continue
+        whitelist_mode = bool(policy.get("IsTagBlockingModeInclusive", False))
+        raw_unrated = policy.get("BlockUnratedItems")
+        block_unrated = [connector._safe(item) for item in raw_unrated if isinstance(item, str) and connector._safe(item)] if isinstance(raw_unrated, list) else []
+        raw_tags = policy.get("BlockedTags")
+        clean_tags = normalize_quick_tags([connector._safe(tag) for tag in raw_tags if isinstance(tag, str)], strict=False) if isinstance(raw_tags, list) else []
+        bl_warn = None if whitelist_mode else (
+            f"Profil „{name or uid}“ nutzt Blacklist-Modus — Stichwörter nicht als Whitelist übernommen."
+            if clean_tags else f"Profil „{name or uid}“ ohne Whitelist-Modus (IsTagBlockingModeInclusive=false)."
+        )
+        max_fsk, raw_rating, rating_hint = _resolve_emby_max_fsk(policy.get("MaxParentalRating"), ratings)
+        profiles.append({
+            "emby_user_id": uid, "name": name, "max_fsk": max_fsk,
+            "raw_parental_rating": connector._safe(raw_rating) if raw_rating is not None else None,
+            "rating_hint": rating_hint, "whitelist_mode": whitelist_mode, "tags": clean_tags if whitelist_mode else [],
+            "blacklist_warning": bl_warn, "allow_tag_or_rating": bool(policy.get("AllowTagOrRating", False)),
+            "block_unrated_items": block_unrated, "hints": [hint for hint in (bl_warn, rating_hint) if hint],
+        })
+    return profiles
+
+
+@system_api.route('/emby/user-tag-profiles', methods=['GET'])
+def handle_api_emby_user_tag_profiles():
+    """Strictly read-only import of non-admin Emby user tag profiles with rate limit & blacklist protection."""
+    if not _check_emby_rate_limit():
+        msg = "Zu viele Emby-Anfragen. Bitte kurz warten (max. 5 pro Minute)."
+        return jsonify({"status": "error", "error": msg, "message": msg, "profiles": []}), 429
+
+    from gui.core.emby_client import EmbyError, EmbyValidationError
+    from gui.core.emby_connector import EmbyConnector, get_media_server_connector, sanitize_emby_error_safe
+
+    try:
+        connector = get_media_server_connector()
+        if not isinstance(connector, EmbyConnector):
+            return jsonify({"status": "error", "error": connector.reason, "message": connector.reason, "profiles": []}), 400
+        profiles = _fetch_emby_user_tag_profiles(connector)
+        return jsonify({"status": "success", "profiles": profiles}), 200
+    except EmbyValidationError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg, "profiles": []}), 400
+    except EmbyError as exc:
+        msg = sanitize_emby_error_safe(exc)
+        return jsonify({"status": "error", "error": msg, "message": msg, "profiles": []}), 502
+    except Exception as exc:
+        msg = sanitize_emby_error_safe(exc)
+        log_message(f"⚠️ [Emby] Profil-Import fehlgeschlagen: {msg}")
+        return jsonify({"status": "error", "error": msg, "message": msg, "profiles": []}), 502
 
 
 @system_api.route('/collections/<string:collection_id>/resolve', methods=['POST'])

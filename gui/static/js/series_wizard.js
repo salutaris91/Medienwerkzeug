@@ -1,11 +1,12 @@
 import {
     renderNfoEditor, formatProviderLabel, renderCollectionsPicker,
     normalizeCollectionsSelection, collectionsListsEqual, parseGenresInput,
-} from './nfo_editor.js?v=161';
-import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=161';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=161';
-import { cleanSeriesName } from './utils.js?v=161';
-import { formatConversionEstimate } from './format.js?v=161';
+    normalizeTagsList, renderTagsInlineBar, formatTagsSummary, isTagsModalOpen,
+} from './nfo_editor.js?v=162';
+import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=162';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=162';
+import { cleanSeriesName } from './utils.js?v=162';
+import { formatConversionEstimate } from './format.js?v=162';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -230,6 +231,7 @@ function renderWizardShellHtml() {
     <div class="mw-wizard-field"><label for="mw-sw-nas-folder" class="mw-wizard-label">NAS-Serienordner (optionaler Override)</label><input type="text" id="mw-sw-nas-folder" class="mw-wizard-input" placeholder="Leer = Standard-Ordnername aus Serientitel"></div>
     <div id="mw-sw-nfo-editor-container" class="mw-wizard-editor-host"></div>
     <div id="mw-sw-collections-container" class="mw-wizard-collections-host"></div>
+    <div id="mw-sw-tags-container" class="mw-wizard-tags-host"></div>
   </section>
   <section id="mw-sw-step-3" class="mw-wizard-panel hidden" data-step-panel="3">
     <div id="mw-sw-fasttrack-banner" class="mw-sw-fasttrack-banner hidden" role="status" aria-live="polite"><span id="mw-sw-fasttrack-text" class="mw-sw-fasttrack-text"></span><button type="button" id="mw-sw-fasttrack-change-btn" class="btn btn-secondary btn-sm">Ändern</button></div>
@@ -259,6 +261,7 @@ function renderWizardShellHtml() {
     <div id="mw-sw-similar-box" class="mw-wizard-similar-box hidden"><div id="mw-sw-similar-text" class="mw-wizard-similar-text"></div></div>
     <div id="mw-sw-artwork-summary" class="mw-sw-info-banner mw-sw-ep-thumbs-summary"></div>
     <div id="mw-sw-ep-thumbs-summary" class="mw-sw-info-banner mw-sw-ep-thumbs-summary"></div>
+    <div id="mw-sw-tags-summary" class="mw-sw-info-banner mw-sw-tags-summary"></div>
     <div class="mw-wizard-result-summary"><div class="mw-wizard-result-dest-label">Zielpfad</div><div id="mw-sw-preview-destination" class="mw-wizard-result-destination">Wird berechnet...</div></div>
     ${grp("renames", "Umbenennungen")}${grp("subs", "Untertitel &amp; Extras")}${grp("junk", "Junk-Dateien")}
     <div class="mw-wizard-result-group">
@@ -327,6 +330,7 @@ export function createSeriesWizard(initOptions = {}) {
         previewPrefetchKey: "", previewPrefetchPromise: null, previewPrefetchData: null,
         previewData: null, hasInefficientCodec: undefined, codecChecked: false,
         smartConversionDefault: true, userTouchedConvert: false, callbacks: {},
+        selectedTags: [], originalTags: [], userTouchedTags: false,
     };
 
     const nfoEditor = renderNfoEditor($("mw-sw-nfo-editor-container"), {}, {
@@ -340,8 +344,21 @@ export function createSeriesWizard(initOptions = {}) {
         },
     });
     const collectionsPicker = typeof renderCollectionsPicker === "function" && $("mw-sw-collections-container")
-        ? renderCollectionsPicker($("mw-sw-collections-container"), { idPrefix: "mw-sw-col", mediaType: "tvshow", onChange: () => { state.isDirty = true; } })
+        ? renderCollectionsPicker($("mw-sw-collections-container"), { idPrefix: "mw-sw-col", mediaType: "tvshow", compact: true, onChange: () => { state.isDirty = true; } })
         : null;
+    const renderSeriesTagsSummary = () => { const el = $("mw-sw-tags-summary"); if (el) el.textContent = formatTagsSummary(state.selectedTags); };
+    const tagsBar = typeof renderTagsInlineBar === "function" && $("mw-sw-tags-container")
+        ? renderTagsInlineBar($("mw-sw-tags-container"), {
+            idPrefix: "mw-sw", fetch: fetchImpl, getFsk: () => nfoEditor.getValues().fsk,
+            getTagConfig: () => (state.callbacks?.getTagConfig || options.getTagConfig)?.() || null,
+            onChange: (next, meta) => { state.selectedTags = normalizeTagsList(next); if (meta?.reason !== "set") { state.userTouchedTags = true; state.isDirty = true; } renderSeriesTagsSummary(); },
+        }) : null;
+    const applyInitialSeriesTags = (raw) => {
+        const clean = normalizeTagsList(raw);
+        if (!clean.length) return;
+        state.originalTags = normalizeTagsList([...state.originalTags, ...clean]);
+        if (!state.userTouchedTags) { state.selectedTags = normalizeTagsList([...state.selectedTags, ...clean]); tagsBar?.setSelected(state.selectedTags, { silent: true }); renderSeriesTagsSummary(); }
+    };
 
     function resetCollectionsMatchContext() {
         state.matchSuggestions = null;
@@ -1040,6 +1057,7 @@ export function createSeriesWizard(initOptions = {}) {
             else if (isOnline) exOnline++; else scene++;
         }
         el.textContent = `Folgen-Bilder: ${exOnline} vorhanden/Online · ${scene} Video-Szene · ${custom} angepasst`;
+        renderSeriesTagsSummary();
     }
 
     function buildArtworkCandidatesBody(off, seasonParam = null) {
@@ -1682,6 +1700,7 @@ export function createSeriesWizard(initOptions = {}) {
             state.existingSeasons = Array.isArray(d.existing_seasons) ? d.existing_seasons : [];
             if (d.folder_found && d.show_name) { state.nasFolderDetected = d.show_name; if ($("mw-sw-nas-folder")) $("mw-sw-nas-folder").value = d.show_name; }
             if (Array.isArray(d.metadata_collections) && collectionsPicker) { state.originalCollections = normalizeCollectionsSelection(d.metadata_collections); collectionsPicker.setSelected(state.originalCollections); }
+            if (Array.isArray(d.metadata_tags) && d.metadata_tags.length) applyInitialSeriesTags(d.metadata_tags);
             if (d.found && d.provider && d.show_id) {
                 const title = d.title || d.show_name || initialQuery;
                 if ($("mw-sw-detect-banner")) { $("mw-sw-detect-banner").textContent = `Bestandsserie erkannt: ${title} (${formatProviderLabel(d.provider)}).`; $("mw-sw-detect-banner").classList.remove("hidden"); }
@@ -1741,6 +1760,7 @@ export function createSeriesWizard(initOptions = {}) {
                 showOvr.collections_explicit = true;
             }
         }
+        if (state.selectedTags.length) showOvr.tags = state.selectedTags.slice();
         const nasDestId = $("mw-sw-nas-destination")?.value || resolveDestId(state.mediaSubtype);
         const pcloudDestId = $("mw-sw-pcloud-destination")?.value || nasDestId;
         const nasFolder = normStr($("mw-sw-nas-folder")?.value);
@@ -1759,6 +1779,7 @@ export function createSeriesWizard(initOptions = {}) {
         };
         if (state.groupFiles?.length) base.files = [...state.groupFiles];
         if (nasFolder) base.nas_show_folder = nasFolder;
+        if (state.selectedTags.length) base.tags = state.selectedTags.slice();
         return attachMwData(state.selectedShow, base);
     }
 
@@ -1870,6 +1891,8 @@ export function createSeriesWizard(initOptions = {}) {
     function close({ notifyClosed = true } = {}) {
         state.sessionSeq++;
         abortAll(); resetSeriesSizeEstimate({ abortInFlight: true }); hideDirty(); clearError();
+        state.selectedTags = []; state.originalTags = []; state.userTouchedTags = false;
+        tagsBar?.destroy?.(); tagsBar?.clear?.({ silent: true });
         state.isOpen = false; state.isDirty = false;
         overlay.classList.add("hidden");
         if (notifyClosed) state.callbacks.onClosed?.();
@@ -1890,6 +1913,7 @@ export function createSeriesWizard(initOptions = {}) {
             existingNfo: null, existingArtwork: null, existingSeasons: [], nasFolderDetected: "", originalCollections: [],
             loadedProfileAutoH265: null, fasttrackActive: false, fasttrackSeason: null, allSeasons: false, episodes: [], previewData: null,
             mediaServer: initMediaServer, supportsSeasonPosters: initSupportsSp, callbacks: openOptions || {},
+            selectedTags: [], originalTags: [], userTouchedTags: false,
         });
         state.files = state.groupFiles ? [...state.groupFiles] : (Array.isArray(openOptions.files) ? [...openOptions.files] : []);
         const gs = guessSeasonFromFilesAndProject(state.files, state.projectName || state.groupName);
@@ -1918,6 +1942,10 @@ export function createSeriesWizard(initOptions = {}) {
             if (state.showcasePrefix) syncCollectionsMatchContext();
         }
         collectionsPicker?.setSelected([]);
+        tagsBar?.clear?.({ silent: true });
+        const initTags = openOptions.metadataTags ?? openOptions.metadata_tags;
+        if (Array.isArray(initTags) && initTags.length) applyInitialSeriesTags(initTags);
+        renderSeriesTagsSummary();
         nfoEditor.clearProviderComparison();
         nfoEditor.setValues({ title: "", year: "", plot: "", fsk: "", genres: [] }, true);
         const q = normStr(openOptions.query) || cleanSeriesName(state.groupName || state.projectName);
@@ -1931,6 +1959,8 @@ export function createSeriesWizard(initOptions = {}) {
 
     function setProjectContext(ctx = {}) {
         if (!state.isOpen || state.groupFiles || (ctx.projectName && state.projectName && ctx.projectName !== state.projectName)) return;
+        const rawCtxTags = ctx.metadataTags ?? ctx.metadata_tags;
+        if (Array.isArray(rawCtxTags) && rawCtxTags.length) applyInitialSeriesTags(rawCtxTags);
         if (Array.isArray(ctx.files) && ctx.files.length) {
             const curRows = getEffectiveRowFiles(state.files), nextRows = getEffectiveRowFiles(ctx.files);
             const differs = curRows.length !== nextRows.length || curRows.some((f, i) => f !== nextRows[i]);
@@ -1961,6 +1991,7 @@ export function createSeriesWizard(initOptions = {}) {
     function handleKeydown(ev) {
         if (!state.isOpen || !ev) return;
         if (ev.key === "Escape") {
+            if (isTagsModalOpen(doc)) return;
             const dup = doc.getElementById("duplicate-compare-modal");
             if (dup && !dup.classList.contains("hidden")) return;
             ev.preventDefault();
@@ -2169,8 +2200,17 @@ export function createSeriesWizard(initOptions = {}) {
 
     return {
         open, close, goToStep, setProjectContext, buildSeriesPayload,
+        tagsBar,
+        getSelectedTags: () => state.selectedTags.slice(),
+        setSelectedTags: (list, opts = { silent: false }) => {
+            state.selectedTags = normalizeTagsList(list);
+            if (!opts?.silent) { state.userTouchedTags = true; state.isDirty = true; }
+            tagsBar?.setSelected(state.selectedTags, opts);
+            renderSeriesTagsSummary();
+            return state.selectedTags.slice();
+        },
         getState: () => ({ ...state, dirtyFields: computeSeriesDirtyFields(nfoEditor.getValues(), state.existingNfo) }),
-        destroy: () => { abortAll(); resetSeriesSizeEstimate({ abortInFlight: true }); doc.removeEventListener("keydown", handleKeydown); },
+        destroy: () => { abortAll(); tagsBar?.destroy?.(); resetSeriesSizeEstimate({ abortInFlight: true }); doc.removeEventListener("keydown", handleKeydown); },
     };
 }
 

@@ -221,10 +221,10 @@ test('E3-AK3 & E3-AK4: 5-theme WCAG AA (>=4.5:1 / >=3.0:1), <640px CSS, CSS inva
 
   const imp = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
   const appImps = imp(appJs, /from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g), filmImps = imp(filmJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g), swImps = imp(swJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g);
-  assert.match(html, /style\.css\?v=161/); assert.match(html, /app\.js\?v=161/);
-  assert.deepStrictEqual([appImps.length, appImps.every((v) => v === '161'), filmImps.length, filmImps.every((v) => v === '161'), swImps.every((v) => v === '161')], [12, true, 3, true, true]);
-  assert.match(nfoJs, /collections_ui\.js\?v=161/); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
-  assert.match(readRepo('gui/static/js/nfo_ui.js'), /series_wizard\.js\?v=161/); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /collections_ui\.js\?v=161/);
+  assert.match(html, /style\.css\?v=162/); assert.match(html, /app\.js\?v=162/);
+  assert.deepStrictEqual([appImps.length, appImps.every((v) => v === '162'), filmImps.length, filmImps.every((v) => v === '162'), swImps.every((v) => v === '162')], [12, true, 3, true, true]);
+  assert.match(nfoJs, /collections_ui\.js\?v=162/); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
+  assert.match(readRepo('gui/static/js/nfo_ui.js'), /series_wizard\.js\?v=162/); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /collections_ui\.js\?v=162/);
 
   const rm = readRepo('ROADMAP.md'), r93 = rm.slice(rm.indexOf('## 93.'), rm.indexOf('## 94.')), r123 = rm.slice(rm.indexOf('## 123.'));
   assert.match(r93, /Stufe 2 Serien-Assistent \(Serien & Doku-Serien\) — Kette 1 erledigt/);

@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape
 
 SUPPORTED_ROOTS = {"movie", "tvshow", "season", "episodedetails"}
 COLLECTION_ALLOWED_ROOTS = {"movie", "tvshow"}
+TAG_ALLOWED_ROOTS = {"movie", "tvshow"}
 MAX_NFO_BACKUPS = 3
 SINGLE_VALUE_TAGS = {
     "title": "title",
@@ -248,6 +249,62 @@ def extract_nfo_collections(source, *, strict: bool = False) -> list[dict]:
     return normalize_nfo_collections(raw_entries)
 
 
+def normalize_nfo_tags(raw_tags) -> list[str]:
+    """Normalize and deduplicate NFO ``<tag>`` values (case-insensitive, order-preserving)."""
+    if raw_tags is None:
+        return []
+    items = [raw_tags] if isinstance(raw_tags, str) else (list(raw_tags) if isinstance(raw_tags, (list, tuple)) else None)
+    if items is None:
+        raise ValueError("Tags müssen als Liste übergeben werden.")
+    out, seen = [], set()
+    for entry in items:
+        if entry is None:
+            continue
+        if not isinstance(entry, str):
+            raise ValueError("Ungültiger Tag-Eintrag.")
+        clean = _CONTROL_CHARS_RE.sub("", entry).strip()
+        if clean and clean.casefold() not in seen:
+            seen.add(clean.casefold())
+            out.append(clean)
+    return out
+
+
+def extract_nfo_tags(source, *, strict: bool = False) -> list[str]:
+    """Extract normalized direct-child ``<tag>`` values from a movie/tvshow NFO."""
+    if source is None:
+        if strict:
+            raise ValueError("Keine NFO-Quelle angegeben.")
+        return []
+    try:
+        if isinstance(source, ET.Element):
+            root = source
+        elif isinstance(source, (bytes, bytearray)):
+            root = ET.fromstring(bytes(source))
+        elif isinstance(source, str) and source.lstrip().startswith("<"):
+            root = ET.fromstring(source)
+        elif isinstance(source, (str, os.PathLike)):
+            nfo_path = os.fspath(source)
+            if not nfo_path or not os.path.isfile(nfo_path):
+                if strict:
+                    raise FileNotFoundError(f"NFO-Datei nicht gefunden: {nfo_path}")
+                return []
+            with open(nfo_path, "rb") as nfo_file:
+                root = ET.fromstring(nfo_file.read())
+        else:
+            if strict:
+                raise TypeError(f"Nicht unterstützte NFO-Quelle: {type(source).__name__}")
+            return []
+    except (OSError, ET.ParseError):
+        if strict:
+            raise
+        return []
+    if root.tag.split("}")[-1].lower() not in TAG_ALLOWED_ROOTS:
+        if strict:
+            raise ValueError(f"Ungültiges NFO Root-Tag für Tags (<tag>): <{root.tag}>.")
+        return []
+    return normalize_nfo_tags(["".join(child.itertext()).strip() for child in root if child.tag.split("}")[-1].lower() == "tag"])
+
+
 def render_nfo_set_xml(collections) -> str:
     """Render Emby-4.8/4.9-compliant ``<set>`` XML blocks without ``<overview>``."""
     normalized = normalize_nfo_collections(collections)
@@ -354,16 +411,18 @@ def _replace_or_insert_genres(
 def _scan_root_direct_sets(
     content: bytes,
     root_tag: str,
+    target_tag: bytes = b"set",
 ) -> tuple[list[tuple[int, int, bool]], int | None]:
-    """Locate direct-child ``<set>`` byte spans and the root closing tag offset.
+    """Locate direct-child ``<target_tag>`` byte spans and the root closing tag offset.
 
     Skips XML comments, CDATA sections, processing instructions, DOCTYPE
-    declarations, and nested ``<set>`` elements inside other child nodes.
+    declarations, and nested elements inside other child nodes.
     """
     length = len(content)
     pos = 0
     depth = 0
     root_tag_lower = root_tag.encode("ascii").lower()
+    target_lower = target_tag.lower()
     spans: list[tuple[int, int, bool]] = []
     active_set_start: int | None = None
     root_close_start: int | None = None
@@ -422,7 +481,7 @@ def _scan_root_direct_sets(
             if gt == -1:
                 break
             tag_name = content[lt + 2:gt].strip().lower()
-            if depth == 2 and active_set_start is not None and tag_name == b"set":
+            if depth == 2 and active_set_start is not None and tag_name == target_lower:
                 spans.append((active_set_start, gt + 1, False))
                 active_set_start = None
             if depth == 1 and tag_name == root_tag_lower and root_close_start is None:
@@ -457,7 +516,7 @@ def _scan_root_direct_sets(
             if not is_self_closing:
                 depth = 1
         elif depth == 1:
-            if tag_name == b"set":
+            if tag_name == target_lower:
                 if is_self_closing:
                     spans.append((lt, gt + 1, True))
                 else:
@@ -570,6 +629,46 @@ def _replace_or_insert_sets(
     if prefix and not prefix.endswith((b"\n", b"\r")):
         replacement = b"\n" + replacement
     return prefix + replacement + content[root_close_start:]
+
+
+def _insert_tags_additive(
+    content: bytes,
+    root_tag: str,
+    tags_add,
+    encoding: str,
+) -> bytes:
+    """Insert missing direct-child ``<tag>`` elements byte-accurately (strictly add-only)."""
+    if root_tag not in TAG_ALLOWED_ROOTS:
+        raise ValueError(f"Tags (<tag>) sind nur für movie/tvshow-NFOs erlaubt, nicht für <{root_tag}>.")
+    candidates = normalize_nfo_tags(tags_add)
+    if not candidates:
+        return content
+    existing_cf = {tag.casefold() for tag in extract_nfo_tags(content, strict=True)}
+    to_add = [tag for tag in candidates if tag.casefold() not in existing_cf]
+    if not to_add:
+        return content
+
+    eol = b"\r\n" if b"\r\n" in content else b"\n"
+    addition = b"".join(b"  <tag>" + _encode_xml_text(tag, encoding) + b"</tag>" + eol for tag in to_add)
+    spans, root_close_start = _scan_root_direct_sets(content, root_tag, target_tag=b"tag")
+    if spans:
+        insert_pos = spans[-1][1]
+        while insert_pos < len(content) and content[insert_pos] in (0x20, 0x09):
+            insert_pos += 1
+        if content[insert_pos:insert_pos + 2] == b"\r\n":
+            insert_pos += 2
+        elif content[insert_pos:insert_pos + 1] in (b"\n", b"\r"):
+            insert_pos += 1
+        else:
+            addition = eol + addition
+        return content[:insert_pos] + addition + content[insert_pos:]
+
+    if root_close_start is None:
+        raise ValueError(f"NFO-Datei ist unvollständig (End-Tag </{root_tag}> fehlt).")
+    prefix = content[:root_close_start]
+    if prefix and not prefix.endswith((b"\n", b"\r")):
+        addition = eol + addition
+    return prefix + addition + content[root_close_start:]
 
 
 def _backup_sort_key(backup_name: str, prefix: str) -> tuple[str, int]:
@@ -711,6 +810,18 @@ def patch_nfo_fields(
                 selected["collections"] = collection_values
             elif allow_clear or collections_explicit:
                 cleared.add("collections")
+        elif field == "tags_add":
+            try:
+                tag_values = normalize_nfo_tags(value)
+            except ValueError as error:
+                return False, f"NFO-Patch abgebrochen: {error}"
+            if root_tag not in TAG_ALLOWED_ROOTS:
+                return (
+                    False,
+                    f"Tags (<tag>) sind nur für Film- und Serien-NFOs (movie/tvshow) erlaubt, nicht für <{root_tag}>.",
+                )
+            if tag_values:
+                selected["tags_add"] = tag_values
         elif field in SINGLE_VALUE_TAGS:
             text_val = str(value).strip()
             if text_val:
@@ -748,6 +859,10 @@ def patch_nfo_fields(
         elif "collections" in cleared:
             updated = _replace_or_insert_sets(
                 updated, root_tag, [], xml_encoding, allow_clear=True
+            )
+        if "tags_add" in selected:
+            updated = _insert_tags_additive(
+                updated, root_tag, selected["tags_add"], xml_encoding
             )
         ET.fromstring(updated)
     except (ValueError, ET.ParseError) as error:

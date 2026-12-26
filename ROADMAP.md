@@ -3069,3 +3069,18 @@ Klein bis mittel (Vorauswahl-Logik, Multi-Backdrop-NAS-Kacheln + Schritt-5-Statu
 
 ### Aufwand (grob)
 Klein bis mittel (Stream-Mapping + mehrteilige Schätzlogik in `gui/core/media.py` & `gui/workers/processor.py`, Vorzeichen-/Warnhinweis in `film_wizard.js` + Prognose-Anzeige in `series_wizard.js` inkl. Backend- und Frontend-Regressionstests).
+
+---
+
+## 126. Kinder-/Freigabe-Profile, gestraffter Wizard-Schritt 2 mit Tag-Modal & Emby-Bulk-Tagging
+
+- [x] **Status:** erledigt (2026-12-26 — **E1** Profile `tag_profiles`/`quick_tags`, read-only Emby-Import mit Blacklist-Schutz, additives NFO-`<tag>` & Emby-Tag-Service mit Read-back; **E2** gestraffter Wizard-Schritt 2, Auswahl-Modal `#mw-tags-modal` mit FSK-Vorschlägen & Vormerken, Schritt-4/5-Zusammenfassung & Transfer-Pipeline; **E3** Trockenlauf-Bulk-Werkzeug unter *Bibliothek → Werkzeuge* mit `POST /api/nas/tags-batch/preview` & `/apply`, Pfad-Confinement, Rate-Limiting, `MAX_BATCH_ITEMS = 200`, Sammlungs-Mitglieder-Auflösung, idempotentem add-only Apply ohne `FullRefresh`, `movie.nfo`-Schonung & `tvshow.nfo`-Spiegelung, 5-Theme-WCAG-AA-UI)
+
+**Spätere Ausbaustufen (bewusst nicht im MVP):**
+1. **KI-Vorschläge im Auswahl-Modal:** Optionale, rein vorschlagsbasierte Tag-/Freigabe-Hinweise ohne Auto-Anhaken.
+2. **Kategorie-/Sammlungs-Regelautomatik:** Regelbasierte Tag-Vergabe nach Kategorie/Sammlung erst nach Praxistest & Ownership-Modell.
+3. **Entfernen mit Ownership-Register:** Persistentes Ownership-Register pro Medium/Tag, um fremde/manuelle Emby-Tags vor versehentlicher Löschung zu schützen.
+4. **Read-only Sichtbarkeits-Check (*„Was sieht Kind X live in Emby?“*):** Rein lesende Prüf-Ansicht inkl. fehlender FSK und Episoden-FSK.
+
+**Offener Folgepunkt (`scout.md`):**
+- Bestehender Endpunkt `/api/nas/fsk-batch/*` schreibt Altersfreigaben bislang nur in lokale `.nfo`-Dateien ohne Emby-API-Abgleich (Emby `4.9.x` ignoriert reine NFO-Änderungen bei Bestandsmedien); eigene Nachrüstung auf Emby-API-Pfad vormerken.

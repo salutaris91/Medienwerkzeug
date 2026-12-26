@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=161">
+    <link rel="stylesheet" href="style.css?v=162">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1191,6 +1191,9 @@
                         </div>
                     </div>
 
+                    <!-- ROADMAP #126 E3: Kinder-Freigaben & Tags (Stapel) -->
+                    <div class="card mw-tb-card" id="widget-tags-batch"><div class="card-hero-header mw-tb-row"><div class="mw-tb-wrap"><span class="card-icon" aria-hidden="true">🏷️</span><h3 class="mw-tb-h">Kinder-Freigaben &amp; Tags (Stapel)</h3></div><button class="btn btn-primary btn-sm" id="btn-open-tags-batch" type="button">Stapel-Vorschau öffnen…</button></div><p class="mw-tb-desc">Vergibt Kinder-Freigabe-Tags per Trockenlauf additiv in Emby für Sammlungen (einzelne Filme &amp; Serien), Kategorien oder Unterordner — ohne bestehende Tags zu entfernen.</p></div>
+
                     <!-- Sektion: Medienpflege-Werkzeuge -->
                     <div class="card" style="margin-bottom: 24px;">
                         <div class="card-hero-header">
@@ -1479,6 +1482,28 @@
       </div>
       <div id="settings-emby-paths-live-preview" class="mw-emby-paths-live-preview" aria-live="polite"></div>
     </div>
+  </div>
+</div>
+
+<!-- Kinder-Freigaben & Tags (ROADMAP #126) -->
+<div id="settings-tag-profiles-block" class="mw-tag-settings-block">
+  <div class="mw-tag-settings-header">
+    <span class="form-label-style">Kinder-Freigaben &amp; Tags</span>
+    <div class="mw-tag-settings-header-actions">
+      <button type="button" id="btn-settings-tag-emby-import" class="btn btn-secondary btn-sm hidden">Aus Emby übernehmen</button>
+      <button type="button" id="btn-settings-tag-profile-add" class="btn btn-secondary btn-sm">+ Profil hinzufügen</button>
+    </div>
+  </div>
+  <p class="mw-tag-settings-hint">Pflege Kinder- und Freigabe-Profile mit Emby-Stichwort und FSK-Obergrenze sowie optionale Schnell-Tags (z.&nbsp;B. <code>gast-ok</code>, <code>weihnachten</code>).</p>
+  <div id="settings-tag-emby-import-status" class="mw-tag-import-status hidden" role="status" aria-live="polite"></div>
+  <div id="settings-tag-profiles-list" class="mw-tag-profiles-list" aria-label="Kinder- und Freigabe-Profile"></div>
+  <div class="mw-quick-tags-section">
+    <label for="settings-quick-tag-input" class="mw-collections-form-label">Allgemeine Schnell-Tags (optional):</label>
+    <div class="mw-quick-tags-input-row">
+      <input type="text" id="settings-quick-tag-input" class="mw-collections-form-input" placeholder="z. B. gast-ok, weihnachten" autocomplete="off" maxlength="60">
+      <button type="button" id="btn-settings-quick-tag-add" class="btn btn-secondary btn-sm">Hinzufügen</button>
+    </div>
+    <div id="settings-quick-tags-list" class="mw-quick-tags-list" aria-label="Allgemeine Schnell-Tags"></div>
   </div>
 </div>
 
@@ -2396,7 +2421,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=161"></script>
+    <script type="module" src="app.js?v=162"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -2653,6 +2678,9 @@ group_add:
             </div>
         </div>
     </div>
+
+    <!-- Modal: Kinder-Freigaben & Tags (Stapel, ROADMAP #126 E3) -->
+    <div id="modal-tags-batch-preview" class="mw-modal-overlay mw-tb-ov hidden"><div class="mw-modal mw-tb-dlg" role="dialog" aria-modal="true" aria-labelledby="tags-batch-modal-title"><div class="mw-tb-hd"><h3 id="tags-batch-modal-title" class="mw-tb-h">Kinder-Freigaben &amp; Tags (Stapel)</h3><button type="button" class="close-modal mw-tb-x" id="close-modal-tags-batch-preview" aria-label="Schließen">&times;</button></div><div class="mw-tb-body"><div class="mw-tb-box mw-tb-ctrl"><div class="mw-tb-fld"><label for="tags-batch-scope-select" class="mw-tb-lbl">Bereich</label><select id="tags-batch-scope-select" class="form-select form-select-sm mw-tb-in"><option value="collection">Sammlung (Filme &amp; Serien)</option><option value="category">Kategorie (NAS)</option><option value="folder">Ordner (NAS)</option></select></div><div id="tags-batch-target-collection-wrap" class="mw-tb-fld mw-tb-fld2"><label for="tags-batch-collection-select" class="mw-tb-lbl">Sammlung</label><select id="tags-batch-collection-select" class="form-select form-select-sm mw-tb-in"></select></div><div id="tags-batch-target-category-wrap" class="mw-tb-fld mw-tb-fld2 hidden"><label for="tags-batch-category-select" class="mw-tb-lbl">Kategorie</label><select id="tags-batch-category-select" class="form-select form-select-sm mw-tb-in"></select></div><div id="tags-batch-target-folder-wrap" class="mw-tb-fld mw-tb-fld2 hidden"><label for="tags-batch-folder-input" class="mw-tb-lbl">NAS-Ordner</label><div class="mw-tb-wrap mw-tb-frow"><input type="text" id="tags-batch-folder-input" class="mw-tb-in" placeholder="/volume1/video/Filme/Kinder"><button type="button" id="btn-tags-batch-browse" class="btn btn-secondary btn-sm">Ordner wählen</button></div></div></div><div id="tags-batch-tags-section" class="mw-tb-box mw-tb-col"><div class="mw-tb-lbl">Profile &amp; Tags (additiv)</div><div id="tags-batch-profiles-list" class="mw-tb-wrap"></div><div id="tags-batch-quick-list" class="mw-tags-quick-list hidden"></div><div class="mw-tags-free-row"><input type="text" id="tags-batch-free-input" class="mw-tb-in mw-tags-free-input" placeholder="Eigenes Tag…" aria-label="Eigenes Tag hinzufügen" maxlength="60"><button type="button" id="btn-tags-batch-free-add" class="btn btn-secondary btn-sm">Hinzufügen</button></div><div id="tags-batch-custom-chips" class="mw-tags-custom-chips"></div><div id="tags-batch-selected-summary" class="mw-tb-mut" role="status" aria-live="polite">Noch keine Tags ausgewählt.</div></div><div id="tags-batch-asymmetry-note" class="mw-tb-note"><strong>Hinweis (additiv · NFO-Saver):</strong> Filme speichert Emby selbst in <code>movie.nfo</code>; Serien spiegelt Medienwerkzeug additiv in <code>tvshow.nfo</code> (ohne Staffel-/Episoden-NFOs).</div><div id="tags-batch-error-inline" class="mw-tb-note mw-tb-err hidden" role="alert"></div><div id="tags-batch-counters" class="mw-tb-wrap" role="status" aria-live="polite"><span id="tags-batch-count-will-add" class="mw-tb-badge is-will-add">Werden ergänzt: 0</span><span id="tags-batch-count-already" class="mw-tb-badge is-already">Bereits vorhanden: 0</span><span id="tags-batch-count-not-in-emby" class="mw-tb-badge is-missing">Nicht in Emby: 0</span><span id="tags-batch-count-error" class="mw-tb-badge is-error">Fehler: 0</span></div><div id="tags-batch-report" class="mw-tb-note mw-tb-rep hidden" role="status"></div><div id="tags-batch-loader" class="mw-tb-empty hidden" role="status" aria-live="polite">Emby-Daten werden geprüft…</div><div id="tags-batch-list" class="mw-tb-box mw-tb-list" role="region" aria-label="Vorschau- und Ergebnisliste"><div class="mw-tb-empty">Bereich &amp; Tags wählen und „Vorschau berechnen“ klicken.</div></div></div><div class="mw-modal-actions mw-tb-ft"><button class="mw-modal-btn mw-modal-btn-cancel" id="btn-tags-batch-cancel" type="button">Schließen</button><button class="btn btn-secondary btn-sm" id="btn-tags-batch-preview" type="button">Vorschau berechnen</button><button class="btn btn-primary btn-sm" id="btn-tags-batch-apply" type="button" disabled>Tags jetzt anwenden</button></div></div></div>
 
     <!-- Modal: Health-Hinweise bereichsbezogen ignorieren -->
     <div id="modal-health-ignore" class="mw-modal-overlay hidden" style="z-index: 1000006;">
@@ -3063,6 +3091,7 @@ group_add:
                         <button type="button" id="mw-wizard-tmdb-collection-apply-btn" class="btn btn-secondary btn-xs mw-wizard-tmdb-collection-apply-btn">Übernehmen</button>
                     </div>
                     <div id="mw-wizard-collections-container" class="mw-wizard-collections-host"></div>
+                    <div id="mw-wizard-tags-container" class="mw-wizard-tags-host"></div>
                 </section>
 
                 <section id="mw-wizard-step-3" class="mw-wizard-panel hidden" data-step-panel="3">
@@ -3134,6 +3163,7 @@ group_add:
                             </div>
                         </div>
                         <div id="mw-wizard-summary" class="mw-wizard-summary"></div>
+                        <div id="mw-wizard-tags-summary" class="mw-wizard-summary-row mw-wizard-tags-summary"></div>
                     </div>
 
                     <div id="mw-wizard-group-renames" class="mw-wizard-result-group">
