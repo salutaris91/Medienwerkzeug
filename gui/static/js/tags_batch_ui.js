@@ -15,6 +15,24 @@ const D = () => (typeof document !== 'undefined' ? document : null);
 const elOpen = (d) => { const m = d?.getElementById?.('modal-tags-batch-preview'); return Boolean(m && !m.classList?.contains?.('hidden')); };
 export const isTagsBatchModalOpen = (d = D()) => elOpen(d);
 
+/** Zweisprachige (DE/EN) Standard-Ausschlussliste typischer Nicht-Kinder-Genres fuer den Familien-Check. */
+export const KIDS_DEFAULT_EXCLUDED_GENRES = Object.freeze([
+  'horror', 'thriller', 'krimi', 'crime', 'krieg', 'kriegsfilm',
+  'war', 'war & politics', 'mystery', 'drama', 'action', 'western',
+]);
+const KIDS_EXCLUDED_SET = new Set(KIDS_DEFAULT_EXCLUDED_GENRES);
+
+/** Ermittelt case-insensitiv alle Nicht-Kinder-Genres aus den verfuegbaren Genres. */
+export function computeKidsExcludedGenres(availableGenres) {
+  if (!availableGenres || typeof availableGenres === 'string' || typeof availableGenres[Symbol.iterator] !== 'function') return [];
+  const seen = new Set(), out = [];
+  for (const g of availableGenres) {
+    const c = cln(g), k = c.toLowerCase();
+    if (c && KIDS_EXCLUDED_SET.has(k) && !seen.has(k)) { seen.add(k); out.push(c); }
+  }
+  return out;
+}
+
 const toGSet = (v) => { const s = new Set(); if (v && typeof v !== 'string' && typeof v[Symbol.iterator] === 'function') for (const x of v) { const c = cln(x).toLowerCase(); if (c) s.add(c); } return s; };
 export function filterBatchPreviewItems(items, filters = {}) {
   if (!Array.isArray(items)) return [];
@@ -80,18 +98,19 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const $ = (id) => d.getElementById(id), tb = (s) => $(`tags-batch-${s}`);
   const [trg, prevBtn, appBtn] = ['btn-open-tags-batch', 'btn-tags-batch-preview', 'btn-tags-batch-apply'].map($);
   const [scSel, colSel, catSel, fldIn, profList, qList, freeIn, freeLb, remCb, cChips, selSum, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'error-inline', 'loader', 'report', 'list'].map(tb);
-  const [gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, selBar, selCnt, hidWarn, pagerBox, pagerInfo] = ['gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'selection-bar', 'selection-count', 'hidden-selected-warn', 'pager', 'pager-info'].map(tb);
-  const [btnPrevPg, btnNextPg] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page'].map($);
+  const [gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, selBar, selCnt, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo] = ['gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'selection-bar', 'selection-count', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info'].map(tb);
+  const [btnPrevPg, btnNextPg, btnKidsPreset, btnKeepVis] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible'].map($);
   let sel = [], profs = [], quick = [], embyTags = [], embyLoaded = false, embyActive = false, lastPl = null, lastRes = null, mode = 'idle', selIds = new Set(), curOff = 0, retFocus = null, busy = false, flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', includeGenres: new Set(), excludeGenres: new Set() };
 
   const has = (t) => sel.some((x) => x.toLowerCase() === t.toLowerCase());
   const setTag = (t, on) => { const c = cln(t); if (!c || c.length > MAX) return; const ex = has(c), add = on === undefined ? !ex : Boolean(on); if (add && !ex) sel.push(c); else if (!add && ex) sel = sel.filter((x) => x.toLowerCase() !== c.toLowerCase()); };
   const setErr = (m) => { if (errBox) { const t = String(m || '').trim(); errBox.textContent = t; errBox.classList?.toggle?.('hidden', !t); } };
+  const setLimitInfo = (m) => { if (limitInfoBox) { const t = String(m || '').trim(); limitInfoBox.textContent = t; limitInfoBox.classList?.toggle?.('hidden', !t); } };
   const canApply = () => Boolean(!busy && mode === 'preview' && lastPl && lastRes?.emby_available && selIds.size > 0);
   const resetFlt = () => { flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', includeGenres: new Set(), excludeGenres: new Set() }; if (fltSt) fltSt.value = 'all'; if (fltMt) fltMt.value = 'all'; if (fltFsk) fltFsk.value = 'all'; if (fltQ) fltQ.value = ''; };
-  const hideChrome = () => [fltBox, selBar, hidWarn, pagerBox, gapExcl].forEach((e) => e?.classList?.add?.('hidden'));
+  const hideChrome = () => [fltBox, selBar, hidWarn, limitInfoBox, pagerBox, gapExcl].forEach((e) => e?.classList?.add?.('hidden'));
   const setBusy = (on) => { busy = Boolean(on); loader?.classList?.toggle?.('hidden', !busy); if (prevBtn) prevBtn.disabled = busy; if (appBtn) appBtn.disabled = !canApply(); syncPager(); };
-  const inv = (keepF = false) => { lastPl = null; lastRes = null; mode = 'idle'; selIds = new Set(); curOff = 0; if (!keepF) resetFlt(); if (appBtn) appBtn.disabled = true; repBox?.classList?.add?.('hidden'); hideChrome(); };
+  const inv = (keepF = false) => { lastPl = null; lastRes = null; mode = 'idle'; selIds = new Set(); curOff = 0; setLimitInfo(''); if (!keepF) resetFlt(); if (appBtn) appBtn.disabled = true; repBox?.classList?.add?.('hidden'); hideChrome(); };
   const syncScope = () => { const s = scSel?.value || 'collection'; [['collection', 'collection'], ['category', 'category'], ['folder', 'folder'], ['profile_gap', 'profile-gap']].forEach(([v, k]) => tb(`target-${k}-wrap`)?.classList?.toggle?.('hidden', s !== v)); tagsSec?.classList?.toggle?.('hidden', s === 'profile_gap'); };
   const setCounts = (s = {}) => {
     [['will-add', `Werden ergänzt: ${s?.will_add ?? s?.applied ?? 0}`], ['already', `Bereits vorhanden: ${s?.already_present ?? 0}`], ['not-in-emby', `Nicht in Emby: ${s?.not_in_emby ?? 0}`], ['error', `Fehler: ${(s?.error ?? 0) + (s?.applied_nfo_warning ?? 0)}`]].forEach(([k, v]) => { const e = tb(`count-${k}`); if (e) e.textContent = v; });
@@ -108,13 +127,26 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (btnPrevPg) { btnPrevPg.disabled = busy || curOff <= 0; btnPrevPg.textContent = curOff > 0 ? `Vorheriger Block (${Math.max(0, curOff - ps) + 1}–${curOff})` : 'Vorheriger Block'; }
     if (btnNextPg) { btnNextPg.disabled = busy || !hm; btnNextPg.textContent = hm ? `Nächster Block (${curOff + ps + 1}–${Math.min(tot, curOff + ps * 2)})` : 'Nächster Block'; }
   };
+  const getResultGenres = (res = lastRes) => {
+    const gm = new Map(), items = Array.isArray(res?.items) ? res.items : [];
+    [...(res?.summary?.available_genres || []), ...items.flatMap((i) => i?.genres || [])].forEach((g) => { const c = cln(g); if (c && !gm.has(c.toLowerCase())) gm.set(c.toLowerCase(), c); });
+    return [...gm.values()];
+  };
   const renderView = () => {
     if (mode !== 'preview' || !lastRes) return;
     const all = Array.isArray(lastRes.items) ? lastRes.items : [], vis = filterBatchPreviewItems(all, flt), allS = selIdsOf(all), visSet = new Set(selIdsOf(vis)), hid = [...selIds].filter((id) => !visSet.has(id)).length;
     const isF = vis.length < all.length || flt.status !== 'all' || flt.mediaType !== 'all' || flt.fsk !== 'all' || Boolean(cln(flt.query)) || flt.includeGenres.size > 0 || flt.excludeGenres.size > 0;
     fltBox?.classList?.toggle?.('hidden', !all.length);
+    const resGenres = getResultGenres();
+    if (btnKidsPreset) {
+      const kidsKeys = computeKidsExcludedGenres(resGenres).map((g) => g.toLowerCase());
+      const allKidsExcluded = kidsKeys.length > 0 && kidsKeys.every((k) => flt.excludeGenres.has(k));
+      btnKidsPreset.setAttribute('aria-pressed', String(allKidsExcluded));
+      btnKidsPreset.classList?.toggle?.('is-active', allKidsExcluded);
+      btnKidsPreset.disabled = kidsKeys.length === 0;
+    }
     if (fltGenBox && fltGenWrap) {
-      const gm = new Map(); [...(lastRes.summary?.available_genres || []), ...all.flatMap((i) => i?.genres || []), ...flt.includeGenres, ...flt.excludeGenres].forEach((g) => { const c = cln(g); if (c && !gm.has(c.toLowerCase())) gm.set(c.toLowerCase(), c); });
+      const gm = new Map(); [...resGenres, ...flt.includeGenres, ...flt.excludeGenres].forEach((g) => { const c = cln(g); if (c && !gm.has(c.toLowerCase())) gm.set(c.toLowerCase(), c); });
       const gs = [...gm.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
       fltGenBox.innerHTML = ''; fltGenWrap.classList?.toggle?.('hidden', !gs.length);
       gs.forEach((g) => { const k = g.toLowerCase(), st = flt.includeGenres.has(k) ? 'include' : (flt.excludeGenres.has(k) ? 'exclude' : 'off'), b = mk(d, 'button', { type: 'button', cls: `mw-tb-gbtn${st === 'off' ? '' : ` is-${st}`}`, text: `${st === 'include' ? '+ ' : (st === 'exclude' ? '− ' : '')}${g}`, attrs: { 'aria-pressed': String(st !== 'off'), 'data-genre-mode': st } }); b.addEventListener('click', () => { st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); renderView(); }); fltGenBox.appendChild(b); });
@@ -122,7 +154,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (selBar) {
       selBar.classList?.toggle?.('hidden', !allS.length);
       if (selCnt) selCnt.textContent = `${selIds.size} von ${allS.length} ausgewählt${isF ? ` (${vis.length} von ${all.length} sichtbar)` : ''}`;
-      if (hidWarn) { hidWarn.textContent = hid > 0 ? `Achtung: ${hid} ausgewählte Titel ausgefiltert.` : ''; hidWarn.classList?.toggle?.('hidden', hid <= 0); }
+      if (hidWarn) { const msg = hid > 0 ? `Achtung: ${hid} ausgewählte Titel ausgefiltert.` : ''; if (hidWarnText) hidWarnText.textContent = msg; else hidWarn.textContent = msg; hidWarn.classList?.toggle?.('hidden', hid <= 0); }
     }
     syncPager(); if (appBtn) appBtn.disabled = !canApply();
     renderTagsBatchPreview(listBox, { ...lastRes, items: vis }, d, { selectable: Boolean(lastRes.emby_available), selectedIds: selIds, emptyText: all.length && !vis.length ? 'Keine Treffer für die Filter.' : 'Keine Filme oder Serien gefunden.', onToggle: (id, on) => { on ? selIds.add(id) : selIds.delete(id); renderView(); } });
@@ -203,17 +235,24 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       if (!v) { inv(); setErr(`Bitte ${lbl} wählen.`); return null; }
       base = { scope, tags, [k]: v };
     }
-    setErr(''); inv(off > 0); setBusy(true);
+    setErr(''); setLimitInfo(''); inv(off > 0); setBusy(true);
     try {
       const { r, j } = await post('/api/nas/tags-batch/preview', off > 0 ? { ...base, offset: off } : { ...base });
-      if (!r?.ok || !j?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); setCounts(j?.summary); renderTagsBatchPreview(listBox, j, d); return j; }
-      setErr([j.emby_error, j.limit_warning].filter(Boolean).join(' · ')); setCounts(j.summary);
-      curOff = Number.isInteger(j.summary?.offset) ? j.summary.offset : off; lastRes = j; lastPl = base; mode = 'preview'; selIds = new Set(j.emby_available ? selIdsOf(j.items || []) : []); renderView(); return j;
-    } catch (e) { setErr(`Vorschau: ${e?.message || e}`); return null; } finally { setBusy(false); }
+      if (!r?.ok || !j?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); setLimitInfo(''); setCounts(j?.summary); renderTagsBatchPreview(listBox, j, d); return j; }
+      setErr(j.emby_error || ''); setLimitInfo(j.limit_warning || ''); setCounts(j.summary);
+      curOff = Number.isInteger(j.summary?.offset) ? j.summary.offset : off; lastRes = j; lastPl = base; mode = 'preview';
+      if (scope === 'profile_gap') {
+        if (off === 0) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
+        selIds = new Set(j.emby_available ? selIdsOf(filterBatchPreviewItems(j.items || [], flt)) : []);
+      } else {
+        selIds = new Set(j.emby_available ? selIdsOf(j.items || []) : []);
+      }
+      renderView(); return j;
+    } catch (e) { setErr(`Vorschau: ${e?.message || e}`); setLimitInfo(''); return null; } finally { setBusy(false); }
   }
   async function runApply() {
     if (!canApply() || !fetchFn) return null;
-    const send = { ...lastPl, emby_ids: [...selIds] }; setErr(''); setBusy(true);
+    const send = { ...lastPl, emby_ids: [...selIds] }; setErr(''); setLimitInfo(''); setBusy(true);
     try {
       const { r, j } = await post('/api/nas/tags-batch/apply', send); inv(); mode = 'apply';
       if (!r?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); return j; }
@@ -225,7 +264,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   async function open({ triggerEl = null, initialScope = null, initialPath = null } = {}) {
     retFocus = triggerEl || d.activeElement || trg || null;
     if (initialScope && scSel) scSel.value = initialScope; if (initialPath && fldIn) fldIn.value = initialPath;
-    inv(); setErr(''); setCounts(); ac.close();
+    inv(); setErr(''); setLimitInfo(''); setCounts(); ac.close();
     if (listBox) { listBox.innerHTML = ''; listBox.appendChild(mk(d, 'div', { cls: 'mw-tb-empty', text: 'Bereich & Tags wählen und „Vorschau berechnen“ klicken.' })); }
     syncScope(); modal.classList?.remove?.('hidden'); d.addEventListener?.('keydown', onKey, true); foc(scSel || $('close-modal-tags-batch-preview'));
     ensureEmby(false);
@@ -248,10 +287,20 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   [gapProfSel, gapCatSel].forEach((e) => e?.addEventListener('change', inv));
   [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change'], [fltFsk, 'fsk', 'change'], [fltQ, 'query', 'input']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { flt[k] = el.value || (k === 'query' ? '' : 'all'); renderView(); }));
   $('btn-tags-batch-filter-reset')?.addEventListener('click', () => { resetFlt(); renderView(); });
-  [['select-visible', 'add'], ['deselect-visible', 'del'], ['select-only-visible', 'only']].forEach(([id, op]) => $(`btn-tags-batch-${id}`)?.addEventListener('click', () => { if (mode !== 'preview' || !lastRes) return; const ids = selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt)); if (op === 'only') selIds = new Set(ids); else ids.forEach((x) => (op === 'add' ? selIds.add(x) : selIds.delete(x))); renderView(); }));
+  btnKidsPreset?.addEventListener('click', () => {
+    if (mode !== 'preview' || !lastRes) return;
+    const kidsKeys = computeKidsExcludedGenres(getResultGenres()).map((g) => g.toLowerCase());
+    if (!kidsKeys.length) return;
+    const allOn = kidsKeys.every((k) => flt.excludeGenres.has(k));
+    kidsKeys.forEach((k) => { if (allOn) flt.excludeGenres.delete(k); else { flt.includeGenres.delete(k); flt.excludeGenres.add(k); } });
+    renderView();
+  });
+  const keepOnlyVisible = () => { if (mode !== 'preview' || !lastRes) return; selIds = new Set(selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt))); renderView(); };
+  btnKeepVis?.addEventListener('click', keepOnlyVisible);
+  [['select-visible', 'add'], ['deselect-visible', 'del'], ['select-only-visible', 'only']].forEach(([id, op]) => $(`btn-tags-batch-${id}`)?.addEventListener('click', () => { if (op === 'only') return keepOnlyVisible(); if (mode !== 'preview' || !lastRes) return; selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt)).forEach((x) => (op === 'add' ? selIds.add(x) : selIds.delete(x))); renderView(); }));
   [[-1, btnPrevPg], [1, btnNextPg]].forEach(([dir, b]) => b?.addEventListener('click', () => { const ps = Number(lastRes?.summary?.max_batch_items || 200); if (dir < 0 ? curOff > 0 : lastRes?.summary?.has_more) runPreview({ offset: Math.max(0, curOff + dir * ps) }); }));
   const ctrl = { open, close, runPreview, runApply, openManage, autocomplete: ac, invalidatePreview: inv, getSelectedTags: () => sel.slice(), setSelectedTags: (t) => { sel = normalizeTagsList(t); inv(); renderTags(); }, getSelectedItemIds: () => [...selIds] };
   return (modal._tagsBatchCtrl = activeCtrl = ctrl);
 }
 
-export default { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport, filterBatchPreviewItems };
+export default { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport, filterBatchPreviewItems, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres };
