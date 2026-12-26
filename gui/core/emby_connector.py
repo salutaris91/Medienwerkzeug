@@ -13,7 +13,7 @@ from gui.core.helpers import log_message
 from gui.core.persistence import load_env_keys, load_settings, normalize_quick_tags
 
 _EMBY_DTO_LIST_FIELDS = ("Genres", "Tags", "TagItems", "LockedFields", "Studios", "People")
-_EMBY_TAG_ITEM_FIELDS = "Path,ProviderIds,ProductionYear,Tags,TagItems,OfficialRating"
+_EMBY_TAG_ITEM_FIELDS = "Path,ProviderIds,ProductionYear,Tags,TagItems,OfficialRating,Genres"
 _EMBY_TAG_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _UNSANITIZABLE_EMBY_ERROR = "Emby-Vorgang fehlgeschlagen (Details aus Sicherheitsgründen unterdrückt)."
 
