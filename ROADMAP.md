@@ -3089,7 +3089,7 @@ Klein bis mittel (Stream-Mapping + mehrteilige Schätzlogik in `gui/core/media.p
 
 ## 127. Nachzug zu `#126` (Chancen-Rückkanal & Handtest): Verständlicher Emby-Import-Hinweis, UX-Brücke („Profile & Schnell-Tags verwalten…“), Bulk-Filtertrichter & „Familien-Check / Profil-Lücke“
 
-- [ ] **Status:** geplant (aufgenommen 2026-12-26 aus Chancen-Rückkanal `docs/sessions/2026-12-26-kinder-tags-regeln-beratung/chancen/` und Alex' Live-Handtest von PR `#218`; am 2026-12-26 ergänzt um Option A UX-Brücke & Bestands-Filtertrichter)
+- [x] **Status:** erledigt (2026-12-26 — E1: Klartext-Import, Additiv-Hinweis, `GET /api/emby/tags` + Autocomplete, Schnell-Tag-Merken & `#modal-tags-manage`; E2: Emby-`Genres` + NFO-Fallback, Emby-only-Confinement, `offset`-Paging, `emby_ids`-Bindung + Checkbox-Abwahl, Filtertrichter, Blockwechsel & `profile_gap` Familien-Check; Tests: `test_roadmap_127_e1_tags_ux.py`, `roadmap_127_e1_tags_ux.test.js`, `test_roadmap_127_e2_filter_and_gap.py`, `roadmap_127_e2_filter_and_gap.test.js`)
 
 **Ausgangslage & Ziel:**
 Nach dem Live-Rollout von `ROADMAP #126` (`v162`) bündelt dieses Folge-Item die direkten Alltagshilfen aus dem Handtest und dem Chancen-Rückkanal — insbesondere eine 1-Klick-Verwaltungsbrücke ohne Umweg über die Einstellungen sowie Alex' Wunsch, bestehende gemischte Bibliotheken ohne KI nach klaren, nachvollziehbaren Filtern gezielt zu taggen, ohne eine komplexe Regelsprache oder automatisches Entfernen (Radarr-Falle) einzuführen:

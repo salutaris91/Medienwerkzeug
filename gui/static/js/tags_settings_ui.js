@@ -81,14 +81,14 @@ function renderImportStatus(doc, { summary, hints = [], kind = "info" }) {
     }
 }
 
-export function renderTagSettingsUI({ doc = document, getSettings, onDirty } = {}) {
+export function renderTagSettingsUI({ doc = document, getSettings, onDirty, profilesListId = "settings-tag-profiles-list", quickListId = "settings-quick-tags-list" } = {}) {
     const settings = typeof getSettings === "function" ? getSettings() : null;
     if (!settings || typeof settings !== "object") return;
     if (!Array.isArray(settings.tag_profiles)) settings.tag_profiles = [];
     if (!Array.isArray(settings.quick_tags)) settings.quick_tags = [];
     const markDirty = () => { if (typeof onDirty === "function") onDirty(); };
 
-    const profilesListEl = doc.getElementById("settings-tag-profiles-list");
+    const profilesListEl = doc.getElementById(profilesListId);
     if (profilesListEl) {
         profilesListEl.innerHTML = "";
         if (!settings.tag_profiles.length) {
@@ -141,7 +141,7 @@ export function renderTagSettingsUI({ doc = document, getSettings, onDirty } = {
                 deleteBtn.addEventListener("click", () => {
                     settings.tag_profiles.splice(index, 1);
                     markDirty();
-                    renderTagSettingsUI({ doc, getSettings, onDirty });
+                    renderTagSettingsUI({ doc, getSettings, onDirty, profilesListId, quickListId });
                 });
 
                 row.appendChild(buildTextInput("mw-tag-profile-name-input", "Profilname (z. B. Leon)", profile.name, `Profilname ${index + 1}`, "name"));
@@ -153,7 +153,7 @@ export function renderTagSettingsUI({ doc = document, getSettings, onDirty } = {
         }
     }
 
-    const quickListEl = doc.getElementById("settings-quick-tags-list");
+    const quickListEl = doc.getElementById(quickListId);
     if (quickListEl) {
         quickListEl.innerHTML = "";
         if (!settings.quick_tags.length) {
@@ -176,7 +176,7 @@ export function renderTagSettingsUI({ doc = document, getSettings, onDirty } = {
                 removeBtn.addEventListener("click", () => {
                     settings.quick_tags.splice(index, 1);
                     markDirty();
-                    renderTagSettingsUI({ doc, getSettings, onDirty });
+                    renderTagSettingsUI({ doc, getSettings, onDirty, profilesListId, quickListId });
                 });
                 chip.appendChild(labelEl);
                 chip.appendChild(removeBtn);
@@ -184,7 +184,32 @@ export function renderTagSettingsUI({ doc = document, getSettings, onDirty } = {
             });
         }
     }
-    updateTagEmbyImportVisibility(doc);
+    if (profilesListId === "settings-tag-profiles-list") updateTagEmbyImportVisibility(doc);
+}
+
+export function mergeImportedEmbyTagProfiles(existingProfiles, remoteProfiles) {
+    const profiles = Array.isArray(existingProfiles) ? existingProfiles.map((p) => ({ ...p })) : [];
+    const remotes = Array.isArray(remoteProfiles) ? remoteProfiles : [];
+    if (!remotes.length) return { profiles, addedCount: 0, skippedCount: 0, hints: [], summary: "Keine Nicht-Admin-Profile in Emby gefunden.", kind: "info" };
+    const existingTags = new Set(profiles.map((p) => cleanTagText(p?.tag).toLowerCase()).filter(Boolean));
+    let addedCount = 0, skippedCount = 0; const hints = [];
+    for (const remote of remotes) {
+        if (!remote || typeof remote !== "object") continue;
+        const name = cleanTagText(remote.name) || cleanTagText(remote.emby_user_id) || "Emby-Profil";
+        if (remote.whitelist_mode !== true) { hints.push(remote.blacklist_warning || `Profil „${name}“ nutzt Blacklist-Modus — nicht als Whitelist übernommen.`); continue; }
+        if (remote.rating_hint) hints.push(`${name}: ${remote.rating_hint}`);
+        const tags = Array.isArray(remote.tags) ? remote.tags.map(cleanTagText).filter(Boolean) : [];
+        if (!tags.length) { hints.push(`Profil „${name}“ hat in Emby keine Whitelist-Stichwörter.`); continue; }
+        const maxFsk = parseMaxFsk(remote.max_fsk);
+        for (const tag of tags) {
+            if (existingTags.has(tag.toLowerCase())) { skippedCount += 1; continue; }
+            existingTags.add(tag.toLowerCase());
+            profiles.push({ id: "", name: tags.length === 1 ? name : `${name} (${tag})`, tag, max_fsk: maxFsk });
+            addedCount += 1;
+        }
+    }
+    const summary = addedCount > 0 ? `${addedCount === 1 ? "1 Profil" : `${addedCount} Profile`} aus Emby übernommen (noch nicht gespeichert).${skippedCount ? ` ${skippedCount} bereits vorhanden.` : ""}` : (skippedCount > 0 ? "Alle Whitelist-Profile aus Emby sind bereits vorhanden." : "Keine Whitelist-Profile aus Emby übernommen.");
+    return { profiles, addedCount, skippedCount, hints, summary, kind: hints.length ? "warning" : (addedCount > 0 ? "success" : "info") };
 }
 
 export async function runEmbyTagProfilesImport({ doc = document, getSettings, onDirty, fetchImpl } = {}) {
@@ -204,50 +229,13 @@ export async function runEmbyTagProfilesImport({ doc = document, getSettings, on
             renderImportStatus(doc, { summary: payload?.error || payload?.message || `Abruf fehlgeschlagen (HTTP ${response?.status ?? "Fehler"}).`, kind: "error" });
             return;
         }
-        const remoteProfiles = Array.isArray(payload.profiles) ? payload.profiles : [];
-        if (!remoteProfiles.length) {
-            renderImportStatus(doc, { summary: "Keine Nicht-Admin-Profile in Emby gefunden.", kind: "info" });
-            return;
-        }
-        if (!Array.isArray(settings.tag_profiles)) settings.tag_profiles = [];
-        const existingTags = new Set(settings.tag_profiles.map((item) => cleanTagText(item?.tag).toLowerCase()).filter(Boolean));
-        let addedCount = 0;
-        let skippedCount = 0;
-        const hints = [];
-
-        for (const remote of remoteProfiles) {
-            if (!remote || typeof remote !== "object") continue;
-            const profileName = cleanTagText(remote.name) || cleanTagText(remote.emby_user_id) || "Emby-Profil";
-            // Blacklist protection: never import tags unless whitelist_mode is explicitly true
-            if (remote.whitelist_mode !== true) {
-                hints.push(remote.blacklist_warning || `Profil „${profileName}“ nutzt Blacklist-Modus — nicht als Whitelist übernommen.`);
-                continue;
-            }
-            if (remote.rating_hint) hints.push(`${profileName}: ${remote.rating_hint}`);
-            const tags = Array.isArray(remote.tags) ? remote.tags.map(cleanTagText).filter(Boolean) : [];
-            if (!tags.length) {
-                hints.push(`Profil „${profileName}“ hat in Emby keine Whitelist-Stichwörter.`);
-                continue;
-            }
-            const maxFsk = parseMaxFsk(remote.max_fsk);
-            for (const tag of tags) {
-                if (existingTags.has(tag.toLowerCase())) {
-                    skippedCount += 1;
-                    continue;
-                }
-                existingTags.add(tag.toLowerCase());
-                settings.tag_profiles.push({ id: "", name: tags.length === 1 ? profileName : `${profileName} (${tag})`, tag, max_fsk: maxFsk });
-                addedCount += 1;
-            }
-        }
-        if (addedCount > 0) {
+        const merged = mergeImportedEmbyTagProfiles(settings.tag_profiles, payload.profiles);
+        if (merged.addedCount > 0) {
+            settings.tag_profiles = merged.profiles;
             if (typeof onDirty === "function") onDirty();
             renderTagSettingsUI({ doc, getSettings, onDirty });
         }
-        const summary = addedCount > 0
-            ? `${addedCount === 1 ? "1 Profil" : `${addedCount} Profile`} aus Emby übernommen (noch nicht gespeichert).${skippedCount ? ` ${skippedCount} bereits vorhanden.` : ""}`
-            : (skippedCount > 0 ? "Alle Whitelist-Profile aus Emby sind bereits vorhanden." : "Keine Whitelist-Profile aus Emby übernommen.");
-        renderImportStatus(doc, { summary, hints, kind: hints.length ? "warning" : (addedCount > 0 ? "success" : "info") });
+        renderImportStatus(doc, { summary: merged.summary, hints: merged.hints, kind: merged.kind });
     } catch (err) {
         renderImportStatus(doc, { summary: err?.message || "Netzwerkfehler beim Abruf der Emby-Profile.", kind: "error" });
     } finally {

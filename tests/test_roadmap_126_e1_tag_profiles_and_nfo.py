@@ -150,7 +150,7 @@ class TestE1AK4EmbyTagService(unittest.TestCase):
             client.request_json.side_effect = err
             with self.assertRaises(type(err)): conn.add_item_tags("16743", ["k"])
 
-        flds = "Path,ProviderIds,ProductionYear,Tags,TagItems,OfficialRating"
+        flds = "Path,ProviderIds,ProductionYear,Tags,TagItems,OfficialRating,Genres"
         def rd(m, ep, *, params=None, json_body=None):
             if ep == "/emby/Items":
                 self.assertEqual(params["Fields"], flds)
