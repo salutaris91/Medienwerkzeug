@@ -1,4 +1,4 @@
-import { renderTagSettingsUI, parseQuickTagInput, normalizeTagProfilesForSave, normalizeQuickTagsForSave, mergeImportedEmbyTagProfiles, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=164';
+import { renderTagSettingsUI, parseQuickTagInput, normalizeTagProfilesForSave, normalizeQuickTagsForSave, mergeImportedEmbyTagProfiles, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=165';
 
 const MAX_TAG_LEN = 60;
 const VALID_FSK = new Set([0, 6, 12, 16, 18]);
@@ -16,7 +16,7 @@ export const isTagsManageModalOpen = (doc = typeof document !== 'undefined' ? do
 };
 
 const DIALOG_HTML = '<div class="mw-tags-manage-dialog" role="dialog" aria-modal="true" aria-labelledby="mw-tags-manage-title">'
-  + '<div class="mw-tags-modal-header"><h3 id="mw-tags-manage-title" class="mw-tags-modal-title">Profile &amp; Schnell-Tags verwalten</h3>'
+  + '<div class="mw-tags-modal-header"><h3 id="mw-tags-manage-title" class="mw-tags-modal-title">Profile &amp; Favoriten-Tags verwalten</h3>'
   + '<button id="mw-tags-manage-close" type="button" class="close-modal mw-tags-modal-close" aria-label="Schließen">×</button></div>'
   + '<div class="mw-tags-modal-body">'
   + '<div id="mw-tags-manage-status" class="mw-tag-import-status hidden" role="status" aria-live="polite"></div>'
@@ -24,10 +24,11 @@ const DIALOG_HTML = '<div class="mw-tags-manage-dialog" role="dialog" aria-modal
   + '<div class="mw-tag-settings-header-actions"><button id="btn-tags-manage-emby-import" type="button" class="btn btn-secondary btn-sm hidden">Aus Emby übernehmen</button>'
   + '<button id="btn-tags-manage-profile-add" type="button" class="btn btn-secondary btn-sm">+ Profil hinzufügen</button></div></div>'
   + '<div id="tags-manage-profiles-list" class="mw-tag-profiles-list" aria-label="Kinder- und Freigabe-Profile"></div></div>'
-  + '<div class="mw-tags-modal-section mw-quick-tags-section"><div class="mw-tags-modal-section-title">Allgemeine Schnell-Tags</div>'
-  + '<div class="mw-quick-tags-input-row"><div class="mw-tag-ac-wrap"><input id="tags-manage-quick-input" type="text" class="mw-collections-form-input" placeholder="z. B. gast-ok, emilia-ab-14" autocomplete="off" maxlength="60" aria-label="Schnell-Tag eingeben"><div id="tags-manage-quick-listbox" class="mw-tag-ac-list mw-tag-ac-list--up hidden" role="listbox" aria-label="Tag-Vorschläge"></div></div>'
+  + '<div class="mw-tags-modal-section mw-quick-tags-section"><div class="mw-tags-modal-section-title">Favoriten-Tags (1-Klick-Knöpfe)</div>'
+  + '<div class="mw-tag-settings-hint mw-tag-fav-hint">Häufig genutzte Tags erscheinen als 1-Klick-Knöpfe in den Tag-Dialogen.</div>'
+  + '<div class="mw-quick-tags-input-row"><div class="mw-tag-ac-wrap"><input id="tags-manage-quick-input" type="text" class="mw-collections-form-input" placeholder="z. B. gast-ok, emilia-ab-14" autocomplete="off" maxlength="60" aria-label="Favoriten-Tag eingeben"><div id="tags-manage-quick-listbox" class="mw-tag-ac-list mw-tag-ac-list--up hidden" role="listbox" aria-label="Tag-Vorschläge"></div></div>'
   + '<button id="btn-tags-manage-quick-add" type="button" class="btn btn-secondary btn-sm">Hinzufügen</button></div>'
-  + '<div id="tags-manage-quick-list" class="mw-quick-tags-list" aria-label="Allgemeine Schnell-Tags"></div></div>'
+  + '<div id="tags-manage-quick-list" class="mw-quick-tags-list" aria-label="Favoriten-Tags (1-Klick-Knöpfe)"></div></div>'
   + '</div>'
   + '<div class="mw-tags-modal-footer"><button id="btn-tags-manage-cancel" type="button" class="btn btn-secondary btn-sm">Abbrechen</button>'
   + '<button id="btn-tags-manage-save" type="button" class="btn btn-primary btn-sm">Speichern</button></div></div>';
@@ -79,7 +80,7 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
   function addQuick() {
     const parsed = parseQuickTagInput(quickIn?.value);
     if (!parsed.length) return true;
-    if (parsed.some((tag) => tag.length > MAX_TAG_LEN)) { showStatus(`Schnell-Tags dürfen max. ${MAX_TAG_LEN} Zeichen lang sein.`, { kind: 'error' }); return false; }
+    if (parsed.some((tag) => tag.length > MAX_TAG_LEN)) { showStatus(`Favoriten-Tags dürfen max. ${MAX_TAG_LEN} Zeichen lang sein.`, { kind: 'error' }); return false; }
     draft.quick_tags = normalizeQuickTagsForSave([...draft.quick_tags, ...parsed]);
     if (quickIn) quickIn.value = '';
     renderDraft();
@@ -117,7 +118,7 @@ export function openTagsManageDialog({ doc = typeof document !== 'undefined' ? d
     if (typeof fetchFn !== 'function') { showStatus('Speichern derzeit nicht verfügbar.', { kind: 'error' }); return false; }
     saving = true;
     if (saveBtn) saveBtn.disabled = true;
-    showStatus('Speichere Profile & Schnell-Tags…', { kind: 'info' });
+    showStatus('Speichere Profile & Favoriten-Tags…', { kind: 'info' });
     try {
       const resp = await fetchFn('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag_profiles: normProfiles, quick_tags: normQuick }) });
       const payload = await resp?.json?.().catch(() => null);

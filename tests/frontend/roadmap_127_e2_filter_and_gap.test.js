@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=164';
+import { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=165';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'), rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8'), VOID = new Set(['img', 'input', 'br', 'hr']), ok = (d) => ({ ok: true, status: 200, json: async () => d }), tick = () => new Promise((r) => setTimeout(r, 10));
 
@@ -59,19 +59,27 @@ test('E2-AK3 & E2-AK4: Filters, checkboxes, emby_ids, paging, Familien-Check, CS
   $('tags-batch-filter-genres').children[0].dispatchEvent('click'); assert.equal($('tags-batch-filter-genres').children[0].getAttribute('data-genre-mode'), 'exclude');
   $('btn-tags-batch-filter-reset').dispatchEvent('click'); assert.equal($('tags-batch-filter-genres').children[0].getAttribute('data-genre-mode'), 'off');
   $('tags-batch-filter-fsk').value = '6'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  assert.deepEqual([ctrl.getSelectedItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [['m1'], true]);
+  assert.match($('tags-batch-selection-count').textContent, /1 von 2 im Block ausgewählt.*Auto.*1 von 3 sichtbar/);
+  $('btn-tags-batch-filter-reset').dispatchEvent('click');
+  $('btn-tags-batch-select-visible').dispatchEvent('click');
+  $('tags-batch-filter-fsk').value = '6'; $('tags-batch-filter-fsk').dispatchEvent('change');
   assert.equal($('tags-batch-hidden-selected-warn').classList.contains('hidden'), false);
-  assert.match($('tags-batch-selection-count').textContent, /2 von 2 ausgewählt.*1 von 3 sichtbar/);
+  assert.match($('tags-batch-selection-count').textContent, /2 von 2 im Block ausgewählt.*Manuell.*1 von 3 sichtbar.*1 ausgefiltert/);
   $('btn-tags-batch-select-only-visible').dispatchEvent('click');
   assert.deepEqual([ctrl.getSelectedItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [['m1'], true]);
   $('btn-tags-batch-deselect-visible').dispatchEvent('click'); assert.equal($('btn-tags-batch-apply').disabled, true);
   $('btn-tags-batch-select-visible').dispatchEvent('click'); assert.equal($('btn-tags-batch-apply').disabled, false);
   assert.match($('btn-tags-batch-next-page').textContent, /Nächster Block \(201–400\)/);
+  const reqCountBeforePage = reqs.length;
   $('btn-tags-batch-next-page').dispatchEvent('click'); await tick();
-  assert.deepEqual([reqs.at(-1).b.offset, ctrl.getSelectedItemIds(), $('tags-batch-count-prebooked').classList.contains('hidden')], [200, ['m201'], true]);
+  assert.deepEqual([reqs.length, $('tags-batch-pager-confirm').classList.contains('hidden')], [reqCountBeforePage, false]);
+  $('btn-tags-batch-pager-confirm-yes').dispatchEvent('click'); await tick();
+  assert.deepEqual([reqs.at(-1).b.offset, ctrl.getSelectedItemIds(), $('tags-batch-count-prebooked').classList.contains('hidden'), $('tags-batch-pager-confirm').classList.contains('hidden')], [200, ['m201'], true, true]);
   await ctrl.runApply();
   assert.deepEqual([reqs.at(-1).u, reqs.at(-1).b.emby_ids, reqs.at(-1).b.offset], ['/api/nas/tags-batch/apply', ['m201'], undefined]);
 
-  assert.match($('btn-open-tags-family-check').textContent, /Familien-Check starten/);
+  assert.match($('btn-open-tags-family-check').textContent, /Familien-Check…/);
   $('btn-open-tags-family-check').dispatchEvent('click'); await tick();
   assert.deepEqual([isTagsBatchModalOpen(doc), $('tags-batch-scope-select').value, $('tags-batch-tags-section').classList.contains('hidden'), $('tags-batch-gap-profile-select').children.map((o) => o.value)], [true, 'profile_gap', true, ['leon']]);
   $('tags-batch-gap-category-select').value = 'cf'; $('tags-batch-gap-category-select').dispatchEvent('change');

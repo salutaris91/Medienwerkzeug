@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=164';
+import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=165';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -78,13 +78,13 @@ test('127-UX: profile_gap auto-excludes non-kids genres & selIds, collection sta
     },
   });
 
-  // 1. profile_gap: auto kids preset + only visible selIds + calm limit_warning
+  // 1. profile_gap: auto kids preset + only visible selIds + consolidated block banner (no duplicate limit-info)
   await ctrl.open({ triggerEl: $('btn-open-tags-family-check'), initialScope: 'profile_gap' });
   await ctrl.runPreview();
   const kidsBtn = $('btn-tags-batch-kids-preset');
   assert.deepEqual([ctrl.getSelectedItemIds(), kidsBtn.getAttribute('aria-pressed'), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [['m1'], 'true', true]);
-  assert.deepEqual([$('tags-batch-limit-info').classList.contains('hidden'), $('tags-batch-limit-info').classList.contains('mw-tb-err'), $('tags-batch-error-inline').classList.contains('hidden')], [false, false, true]);
-  assert.match($('tags-batch-limit-info').textContent, /280/);
+  assert.deepEqual([$('tags-batch-limit-info').classList.contains('hidden'), $('tags-batch-pager').classList.contains('hidden'), $('tags-batch-error-inline').classList.contains('hidden')], [true, false, true]);
+  assert.match($('tags-batch-pager-info').textContent, /Block 1.*280/);
   assert.equal($('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') !== null).length, 1);
 
   // Toggle individual genre chips freely & toggle preset off/on
@@ -104,11 +104,16 @@ test('127-UX: profile_gap auto-excludes non-kids genres & selIds, collection sta
   await ctrl.runApply();
   assert.deepEqual(reqs.at(-1).b.emby_ids, ['m1']);
 
-  // 2. collection: kids preset off by default, both m1 & m2 selected, keep-visible in warning banner works, emby_error separated from limit_warning
+  // 2. collection: kids preset off by default, auto filter adapts selIds without warning; manual action protects selIds & shows keep-visible warning; emby_error separated from pager
   $('tags-batch-scope-select').value = 'collection'; $('tags-batch-scope-select').dispatchEvent('change');
   ctrl.setSelectedTags(['kind-leon']);
   await ctrl.runPreview();
-  assert.deepEqual([ctrl.getSelectedItemIds(), kidsBtn.getAttribute('aria-pressed'), $('tags-batch-limit-info').textContent, $('tags-batch-error-inline').textContent], [['m1', 'm2'], 'false', 'Zeige 1–200 von 280 Titeln.', 'Emby-Hinweis']);
+  assert.deepEqual([ctrl.getSelectedItemIds(), kidsBtn.getAttribute('aria-pressed'), $('tags-batch-limit-info').classList.contains('hidden'), $('tags-batch-error-inline').textContent], [['m1', 'm2'], 'false', true, 'Emby-Hinweis']);
+  assert.match($('tags-batch-pager-info').textContent, /Block 1.*280/);
+  kidsBtn.dispatchEvent('click');
+  assert.deepEqual([ctrl.getSelectedItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [['m1'], true]);
+  kidsBtn.dispatchEvent('click');
+  $('btn-tags-batch-select-visible').dispatchEvent('click');
   kidsBtn.dispatchEvent('click');
   assert.deepEqual([$('tags-batch-hidden-selected-warn').classList.contains('hidden'), $('tags-batch-hidden-selected-text').textContent.includes('1 ausgewählte')], [false, true]);
   $('btn-tags-batch-keep-visible').dispatchEvent('click');
@@ -126,5 +131,5 @@ test('127-UX: 2-column CSS overrides utilities.css, preserves compact NFO note &
   assert.match(uxCss, /@media\s*\(forced-colors:\s*active\)/);
   assert.match(uxCss, /:focus-visible/);
   assert.equal(/\bin\s+oklch\b|color-mix\s*\(|color\s*:\s*var\(--accent\)/i.test(uxCss), false);
-  assert.match(h, /id="tags-batch-asymmetry-note"[^>]*mw-tb-note--compact[^>]*>[\s\S]*additiv[\s\S]*movie\.nfo[\s\S]*tvshow\.nfo/);
+  assert.match(h, /<details[^>]*id="tags-batch-asymmetry-details"[^>]*>[\s\S]*<summary[^>]*>ⓘ Details zu Emby &amp; NFO<\/summary>[\s\S]*id="tags-batch-asymmetry-note"[^>]*mw-tb-note--compact[^>]*>[\s\S]*additiv[\s\S]*movie\.nfo[\s\S]*tvshow\.nfo[\s\S]*<\/details>/);
 });

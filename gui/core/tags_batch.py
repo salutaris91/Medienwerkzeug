@@ -147,6 +147,11 @@ def _parse_offset(p: dict) -> int:
     if isinstance(r, bool) or not isinstance(r, int) or r < 0: raise TagsBatchValidationError("'offset' >= 0 (int) erwartet.")
     return r
 
+def _parse_only_missing(p: dict) -> bool:
+    if (r := p.get("only_missing")) is None: return False
+    if not isinstance(r, bool): raise TagsBatchValidationError("'only_missing' muss ein Wahrheitswert (bool) sein.")
+    return r
+
 def _validate_eids(p: dict) -> list[str] | None:
     if (raw := p.get("emby_ids")) is None: return None
     if not isinstance(raw, list) or not raw or len(raw) > MAX_BATCH_ITEMS * 4: raise TagsBatchValidationError(f"'emby_ids' ungültig (1–{MAX_BATCH_ITEMS}).")
@@ -213,7 +218,7 @@ def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", 
     return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "status": st, "fsk": fsk, "raw_rating": erat or (ns or {}).get("raw_rating"), "missing_fsk": fsk is None, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
 
 
-def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], profs: list[dict], *, offset: int = 0, gap_prof: dict | None = None) -> dict:
+def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], profs: list[dict], *, offset: int = 0, gap_prof: dict | None = None, only_missing: bool = False) -> dict:
     if scope not in VALID_SCOPES: raise TagsBatchValidationError(f"Ungültiger Bereich: '{scope}'.")
     is_emby = isinstance(conn, EmbyConnector)
     avail, err = is_emby, (None if is_emby else str(getattr(conn, "reason", "Emby deaktiviert.")))
@@ -296,11 +301,15 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
             if eid and eid not in seen_e and ep and _emby_confined(mp := conn.map_emby_to_local_path(ep), sreal, nr, nreal):
                 seen_e.add(eid); items.append(_emby_only(it, conn, mp, tags, profs, nreal, nr))
 
+    hidden_already_present = 0
+    if only_missing and scope != "profile_gap":
+        hidden_already_present = sum(1 for i in items if i["status"] == "already_present")
+        items = [i for i in items if i["status"] != "already_present"]
     items.sort(key=lambda i: (i["title"].casefold(), i["media_type"], i["relative_path"], i["emby_id"] or ""))
     tot, page = len(items), items[offset : offset + MAX_BATCH_ITEMS]
     hm, trunc = (offset + len(page)) < tot, (tot > MAX_BATCH_ITEMS or offset > 0)
     lw = (f"Zeige {offset + 1}–{offset + len(page)} von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block)." if page else f"Zeige 0 von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block).") if trunc else None
-    return {"scope": scope, "scope_label": label, "nas_real": nreal, "emby_available": avail, "emby_error": err, "target_tags": tags, "items": page, "all_items": items, "total_found": tot, "truncated": trunc, "limit_warning": lw, "page_meta": {"offset": offset, "has_more": hm, **extra_sum}}
+    return {"scope": scope, "scope_label": label, "nas_real": nreal, "emby_available": avail, "emby_error": err, "target_tags": tags, "items": page, "all_items": items, "total_found": tot, "truncated": trunc, "limit_warning": lw, "page_meta": {"offset": offset, "has_more": hm, "hidden_already_present": hidden_already_present, **extra_sum}}
 
 
 def _env(res: dict, ok: bool, summary: dict, items: list[dict], extra=None) -> dict:
@@ -310,9 +319,9 @@ def _env(res: dict, ok: bool, summary: dict, items: list[dict], extra=None) -> d
 def preview_tags_batch(params: dict, *, settings: dict | None = None, connector=None) -> dict:
     cfg, pl = (settings if isinstance(settings, dict) else load_settings()), (params or {})
     if not isinstance(pl, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
-    sc, off = str(pl.get("scope") or "").strip().lower(), _parse_offset(pl)
+    sc, off, om = str(pl.get("scope") or "").strip().lower(), _parse_offset(pl), _parse_only_missing(pl)
     tags, profs, gp = _resolve_gap(pl, cfg) if sc == "profile_gap" else (*_resolve_tags(pl, cfg), None)
-    res = _resolve_scope(sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg), tags, profs, offset=off, gap_prof=gp)
+    res = _resolve_scope(sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg), tags, profs, offset=off, gap_prof=gp, only_missing=om)
     its = res["items"]
     return _env(res, True, {**res["page_meta"], **{k: sum(1 for i in its if i["status"] == k) for k in ("will_add", "already_present", "not_in_emby", "error")}, "prebooked": sum(1 for i in its if i.get("prebooked")), "missing_fsk": sum(1 for i in its if i.get("missing_fsk")), "available_genres": _avail_genres(its)}, its)
 

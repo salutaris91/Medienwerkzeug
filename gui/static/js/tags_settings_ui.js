@@ -408,7 +408,7 @@ export function renderTagSettingsUI({ doc = document, getSettings, onDirty, prof
         if (!settings.quick_tags.length) {
             const emptyEl = doc.createElement("span");
             emptyEl.className = "mw-tag-settings-empty";
-            emptyEl.textContent = "Keine Schnell-Tags hinterlegt.";
+            emptyEl.textContent = "Keine Favoriten-Tags hinterlegt.";
             quickListEl.appendChild(emptyEl);
         } else {
             settings.quick_tags.forEach((tag, index) => {
@@ -421,7 +421,7 @@ export function renderTagSettingsUI({ doc = document, getSettings, onDirty, prof
                 removeBtn.type = "button";
                 removeBtn.className = "mw-quick-tag-chip-remove";
                 removeBtn.textContent = "×";
-                removeBtn.setAttribute("aria-label", `Schnell-Tag ${tag} entfernen`);
+                removeBtn.setAttribute("aria-label", `Favoriten-Tag ${tag} entfernen`);
                 removeBtn.addEventListener("click", () => {
                     settings.quick_tags.splice(index, 1);
                     markDirty();
