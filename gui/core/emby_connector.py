@@ -425,7 +425,7 @@ class EmbyConnector:
         if not clean_tags: return {"ok": True, "skipped": True, "verified": True, "emby_id": clean_id, op_k: [], fail_k: [], "tags": []}
         self.client.request_json("POST", f"/emby/Items/{clean_id}/Tags/{'Delete' if remove else 'Add'}", json_body={"Tags": [{"Name": t} for t in clean_tags]})
         dto = self.client.request_json("GET", f"/emby/Users/{self._get_admin_user_id()}/Items/{clean_id}")
-        if not isinstance(dto, dict): return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, fail_k: clean_tags, "tags": [], "error": "Emby lieferte beim Read-back keine gültige Item-Antwort."}
+        if not isinstance(dto, dict) or (remove and (str(dto.get("Id") or "").strip() != clean_id or not isinstance(dto.get("TagItems"), list))): return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, fail_k: clean_tags, "tags": [], "error": "Emby lieferte beim Read-back keine gültige Item-Antwort."}
         confirmed = _extract_emby_tag_items(dto); confirmed_cf = {x.casefold() for x in confirmed}
         failed = [t for t in clean_tags if (t.casefold() in confirmed_cf) == remove]
         if failed: return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, fail_k: failed, "tags": confirmed, "error": f"Emby hat im Read-back nicht alle Tags {'aus TagItems entfernt' if remove else 'in TagItems bestätigt'}: {', '.join(failed)}"}

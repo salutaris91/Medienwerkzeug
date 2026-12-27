@@ -238,9 +238,9 @@ def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", 
     em = emby if isinstance(emby, dict) else {}
     eid, erat = str(em.get("Id") or "").strip(), str(em.get("OfficialRating") or "").strip()
     cur = _extract_emby_tag_items(em, include_tags_fallback=True) if em else []
-    cur_cf = {x.casefold() for x in cur}
-    add = [t for t in tags if t.casefold() not in cur_cf]
-    rem = [t for t in tags if t.casefold() in cur_cf] if (eid and not err) else []
+    cur_map = {x.casefold(): x for x in cur}
+    add = [t for t in tags if t.casefold() not in cur_map]
+    rem = [cur_map[t.casefold()] for t in tags if t.casefold() in cur_map] if (eid and not err) else []
     ef, nf = parse_fsk_number(erat), (ns or {}).get("fsk")
     fsk, genres = (ef if ef is not None else nf), (_norm_genres(em.get("Genres")) or _norm_genres((ns or {}).get("genres")))
     st = "error" if err else ("not_in_emby" if not eid else ("already_present" if not add else "will_add"))
@@ -391,18 +391,19 @@ def preview_tags_batch(params: dict, *, settings: dict | None = None, connector=
 
 def _mirror_tvshow_nfo(p: str | None, tag_vals: list[str], *, nreal: str, remove: bool = False) -> dict:
     r = lambda ok, st, msg=None, err=None: {"nfo_ok": ok, "nfo_status": st, "nfo_message": msg, "nfo_error": err}
-    if not _confined_nfo(p, nreal, tv=True): return r(False, "missing", err="In Emby gespeichert, aber tvshow.nfo fehlt.")
+    verb = "entfernt" if remove else "gespeichert"
+    if not _confined_nfo(p, nreal, tv=True): return r(False, "missing", err=f"In Emby {verb}, aber tvshow.nfo fehlt.")
     patch_field = "tags_remove" if remove else "tags_add"
     for a in range(2):
         try:
-            if (fp := make_nfo_fingerprint(p)) is None: return r(False, "missing", err="In Emby gespeichert, aber tvshow.nfo fehlt.")
+            if (fp := make_nfo_fingerprint(p)) is None: return r(False, "missing", err=f"In Emby {verb}, aber tvshow.nfo fehlt.")
             ok_p, m = patch_nfo_fields(p, {patch_field: tag_vals}, expected_fingerprint=fp, create_backup=True, allow_clear=False)
-            return r(ok_p, "synced" if ok_p else "error", m if ok_p else None, None if ok_p else f"In Emby gespeichert, aber tvshow.nfo: {m}")
+            return r(ok_p, "synced" if ok_p else "error", m if ok_p else None, None if ok_p else f"In Emby {verb}, aber tvshow.nfo: {m}")
         except NfoConflictError as e:
             if a == 0: continue
-            return r(False, "error", err=f"In Emby gespeichert, aber tvshow.nfo-Konflikt: {e}")
-        except OSError as e: return r(False, "error", err=f"In Emby gespeichert, aber tvshow.nfo: {e}")
-    return r(False, "error", err="In Emby gespeichert, aber tvshow.nfo fehlgeschlagen.")
+            return r(False, "error", err=f"In Emby {verb}, aber tvshow.nfo-Konflikt: {e}")
+        except OSError as e: return r(False, "error", err=f"In Emby {verb}, aber tvshow.nfo: {e}")
+    return r(False, "error", err=f"In Emby {verb}, aber tvshow.nfo fehlgeschlagen.")
 
 
 def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=None) -> dict:

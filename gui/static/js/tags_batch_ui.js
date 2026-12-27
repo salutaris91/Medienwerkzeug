@@ -132,10 +132,10 @@ export function renderTagsBatchApplyReport(box, data, d = D()) {
   box.setAttribute('role', w ? 'alert' : 'status'); box.classList?.remove?.('hidden');
   const parts = [];
   const already = s.already_present || 0, notPres = s.not_present || 0, notEmby = s.not_in_emby || 0, errs = s.error || 0;
-  if (addedTotal > 0 || removedTotal === 0) {
+  if (addedTotal > 0 || (removedTotal === 0 && notPres === 0)) {
     parts.push(addWarn > 0 ? `${addedTotal} in Emby ergänzt (${addWarn} mit NFO-Hinweis)` : `${addedTotal} ergänzt`);
   }
-  if (removedTotal > 0) {
+  if (removedTotal > 0 || (addedTotal === 0 && notPres > 0)) {
     parts.push(remWarn > 0 ? `${removedTotal} in Emby entfernt (${remWarn} mit NFO-Hinweis)` : `${removedTotal} entfernt`);
   }
   if (already > 0) parts.push(`${already} bereits vorhanden`);
@@ -175,6 +175,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const clearPagerConfirm = () => { pendingPagerOffset = null; lastPagerBtn = null; if (pagerConfirmText) pagerConfirmText.textContent = ''; pagerConfirmBox?.classList?.add?.('hidden'); };
   const dismissPagerConfirm = ({ restoreFocus = false } = {}) => { const b = lastPagerBtn; clearPagerConfirm(); if (restoreFocus) foc(b || btnNextPg || btnPrevPg); };
   const clearRemoveConfirm = () => { pendingRemoveConfirm = false; if (remConfirmText) remConfirmText.textContent = ''; remConfirmBox?.classList?.add?.('hidden'); };
+  const clearConfirms = () => { clearPagerConfirm(); clearRemoveConfirm(); };
   const dismissRemoveConfirm = ({ restoreFocus = false } = {}) => { clearRemoveConfirm(); if (restoreFocus) foc(appBtn); };
   const getPagerMeta = () => {
     const s = lastRes?.summary || {}, tot = Number(s.total_found ?? (lastRes?.items?.length || 0)), ps = Number(s.max_batch_items || 200), hm = Boolean(s.has_more);
@@ -283,7 +284,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       b.setAttribute('aria-pressed', String(on));
       b.classList?.toggle?.('is-active', on);
       if (p === 'present') b.textContent = multi ? 'Mit gewählten Tags' : 'Nur mit diesem Tag';
-      else if (p === 'missing') b.textContent = multi ? 'Ohne alle gewählten Tags' : 'Nur ohne dieses Tag';
+      else if (p === 'missing') b.textContent = multi ? 'Noch nicht alle gewählten Tags' : 'Nur ohne dieses Tag';
     });
   };
   const setPresenceFilter = (val, { invalidate = true } = {}) => {
@@ -349,7 +350,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       gs.forEach((g) => {
         const k = g.toLowerCase(), st = flt.includeGenres.has(k) ? 'include' : (flt.excludeGenres.has(k) ? 'exclude' : 'off');
         const b = mk(d, 'button', { type: 'button', cls: `mw-tb-gbtn${st === 'off' ? '' : ` is-${st}`}`, text: `${st === 'include' ? '+ ' : (st === 'exclude' ? '− ' : '')}${g}`, attrs: { 'aria-pressed': String(st !== 'off'), 'data-genre-mode': st } });
-        b.addEventListener('click', () => { clearRemoveConfirm(); st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); syncAutoSelection(); renderView(); });
+        b.addEventListener('click', () => { clearConfirms(); st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); syncAutoSelection(); renderView(); });
         fltGenBox.appendChild(b);
       });
     }
@@ -390,19 +391,24 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         let msg = '';
         if (showAddWarn && showRemWarn) msg = `Achtung: ${hid} zum Ergänzen und ${hidR} zum Entfernen markierte Titel sind ausgeblendet — werden beim Anwenden aber trotzdem bearbeitet.`;
         else if (showAddWarn) msg = hid === 1 ? 'Achtung: 1 ausgewählter Titel ist durch den Filter ausgeblendet — wird beim Anwenden aber trotzdem getaggt.' : `Achtung: ${hid} ausgewählte Titel sind durch den Filter ausgeblendet — werden beim Anwenden aber trotzdem getaggt.`;
-        else if (showRemWarn) msg = hidR === 1 ? 'Achtung: 1 zum Entfernen markierter Titel ist durch den Filter ausgeblendet — wird beim Anwenden aber trotzdem entfernt.' : `Achtung: ${hidR} zum Entfernen markierte Titel sind durch den Filter ausgeblendet — werden beim Anwenden aber trotzdem entfernt.`;
+        else if (showRemWarn) msg = hidR === 1 ? 'Achtung: 1 zum Entfernen markierter Titel ist durch den Filter ausgeblendet — das Tag wird bei diesem Titel beim Anwenden trotzdem entfernt.' : `Achtung: ${hidR} zum Entfernen markierte Titel sind durch den Filter ausgeblendet — das Tag wird bei diesen Titeln beim Anwenden trotzdem entfernt.`;
         if (hidWarnText) hidWarnText.textContent = msg; else hidWarn.textContent = msg;
         btnKeepVis?.classList?.toggle?.('hidden', !showWarn);
         hidWarn.classList?.toggle?.('hidden', !showWarn);
       }
     }
     syncPager(); syncActionButtons();
+    const multi = sel.length >= 2;
     const emptyText = all.length && !vis.length
       ? 'Keine Treffer für die Filter.'
       : (!all.length && hiddenMissing > 0
-        ? 'Kein Titel in diesem Bereich trägt dieses Tag. Zum Hinzufügen oben auf „Nur ohne dieses Tag“ oder „Alle“ umschalten und die Vorschau neu berechnen.'
+        ? (multi
+          ? 'Kein Titel in diesem Bereich trägt alle gewählten Tags. Zum Hinzufügen unter ‚Welche Titel anzeigen?‘ auf „Noch nicht alle gewählten Tags“ oder „Alle“ umschalten und die Vorschau neu berechnen.'
+          : 'Kein Titel in diesem Bereich trägt dieses Tag. Zum Hinzufügen unter ‚Welche Titel anzeigen?‘ auf „Nur ohne dieses Tag“ oder „Alle“ umschalten und die Vorschau neu berechnen.')
         : (!all.length && hiddenAlready > 0
-          ? `${hiddenAlready === 1 ? '1 Titel besitzt dieses Tag bereits.' : `Alle ${hiddenAlready} Titel besitzen dieses Tag bereits.`} Zum Entfernen oben auf „Nur mit diesem Tag“ oder „Alle“ umschalten und die Vorschau neu berechnen.`
+          ? (multi
+            ? `${hiddenAlready === 1 ? '1 Titel besitzt bereits alle gewählten Tags.' : `Alle ${hiddenAlready} Titel besitzen bereits alle gewählten Tags.`} Zur Anzeige unter ‚Welche Titel anzeigen?‘ auf „Mit gewählten Tags“ oder „Alle“ umschalten und die Vorschau neu berechnen.`
+            : `${hiddenAlready === 1 ? '1 Titel besitzt dieses Tag bereits.' : `Alle ${hiddenAlready} Titel besitzen dieses Tag bereits.`} Zum Entfernen unter ‚Welche Titel anzeigen?‘ auf „Nur mit diesem Tag“ oder „Alle“ umschalten und die Vorschau neu berechnen.`)
           : 'Keine Filme oder Serien gefunden.'));
     renderTagsBatchPreview(listBox, { ...lastRes, items: vis }, d, {
       selectable: Boolean(lastRes.emby_available),
@@ -410,8 +416,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       removeIds,
       allowRemove: allowRem,
       emptyText,
-      onToggle: (id, on) => { clearRemoveConfirm(); selectionManual = true; on ? selIds.add(id) : selIds.delete(id); renderView(); },
-      onToggleRemove: (id, on) => { clearRemoveConfirm(); on ? removeIds.add(id) : removeIds.delete(id); renderView(); },
+      onToggle: (id, on) => { clearConfirms(); selectionManual = true; on ? selIds.add(id) : selIds.delete(id); renderView(); },
+      onToggleRemove: (id, on) => { clearConfirms(); on ? removeIds.add(id) : removeIds.delete(id); renderView(); },
     });
   };
   const renderGapProfs = () => {
@@ -491,7 +497,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   }
   async function openManage(triggerEl) {
     ac.close(); await resolveCfg();
-    return openTagsManageDialog({ doc: d, triggerEl, tagProfiles: profs, quickTags: quick, embyActive, fetch: fetchFn, onSaved: ({ tag_profiles, quick_tags }) => { profs = Array.isArray(tag_profiles) ? tag_profiles.map((p) => ({ ...p })) : profs; quick = Array.isArray(quick_tags) ? normalizeTagsList(quick_tags) : quick; invalidateEmbyTagsCache(); embyLoaded = false; onTagSettingsUpdated?.({ tag_profiles: profs, quick_tags: quick }); inv(); renderTags(); ac.refresh(); } });
+    return openTagsManageDialog({ doc: d, triggerEl, tagProfiles: profs, quickTags: quick, embyActive, fetch: fetchFn, onSaved: ({ tag_profiles, quick_tags }) => { profs = Array.isArray(tag_profiles) ? tag_profiles.map((p) => ({ ...p })) : profs; quick = Array.isArray(quick_tags) ? normalizeTagsList(quick_tags) : quick; invalidateEmbyTagsCache(); embyLoaded = false; if (embyDetails?.open) ensureEmby(true); onTagSettingsUpdated?.({ tag_profiles: profs, quick_tags: quick }); inv(); renderTags(); ac.refresh(); } });
   }
   async function populate() {
     const c = await resolveCfg();
@@ -558,6 +564,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   async function runApply({ confirmed = false } = {}) {
     if (!canApply() || !fetchFn) return null;
     if (removeIds.size > 0 && !confirmed) {
+      clearPagerConfirm();
       const tagName = (lastRes?.target_tags?.[0] || lastPl?.tags?.[0] || sel[0] || '');
       const nRem = removeIds.size, nAdd = selIds.size;
       const vis = filterBatchPreviewItems(Array.isArray(lastRes?.items) ? lastRes.items : [], flt);
@@ -567,7 +574,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       const addPart = nAdd > 0 ? ` (zusätzlich +${nAdd} ergänzen)` : '';
       const hidPart = hidR > 0 ? ` (davon ${hidR} aktuell durch Filter ausgeblendet)` : '';
       pendingRemoveConfirm = true;
-      if (remConfirmText) remConfirmText.textContent = `Tag ‚${tagName}‘ bei ${remPart} wirklich entfernen?${addPart}${hidPart} Fremde Tags bleiben unberührt.`;
+      if (remConfirmText) remConfirmText.textContent = `Tag ‚${tagName}‘ bei ${remPart}${hidPart} wirklich entfernen?${addPart} Fremde Tags bleiben unberührt.`;
       if (btnRemConfirmYes) btnRemConfirmYes.textContent = nAdd > 0 ? 'Ja, Änderungen anwenden' : 'Ja, Tag entfernen';
       remConfirmBox?.classList?.remove?.('hidden');
       foc(btnRemConfirmNo);
@@ -613,21 +620,21 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   $('btn-tags-batch-gap-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-gap-manage')));
   gapProfSel?.addEventListener('change', () => { updateGapHint(); inv(); });
   gapCatSel?.addEventListener('change', () => inv());
-  [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change'], [fltFsk, 'fsk', 'change']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { clearRemoveConfirm(); flt[k] = el.value || 'all'; syncAutoSelection(); renderView(); }));
-  fltQ?.addEventListener('input', () => { clearRemoveConfirm(); flt.query = fltQ.value || ''; renderView(); });
-  $('btn-tags-batch-filter-reset')?.addEventListener('click', () => { clearRemoveConfirm(); resetFlt(); syncAutoSelection(); renderView(); });
+  [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change'], [fltFsk, 'fsk', 'change']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { clearConfirms(); flt[k] = el.value || 'all'; syncAutoSelection(); renderView(); }));
+  fltQ?.addEventListener('input', () => { clearConfirms(); flt.query = fltQ.value || ''; renderView(); });
+  $('btn-tags-batch-filter-reset')?.addEventListener('click', () => { clearConfirms(); resetFlt(); syncAutoSelection(); renderView(); });
   btnKidsPreset?.addEventListener('click', () => {
     if (mode !== 'preview' || !lastRes) return;
     const kidsKeys = computeKidsExcludedGenres(getResultGenres()).map((g) => g.toLowerCase());
     if (!kidsKeys.length) return;
-    clearRemoveConfirm();
+    clearConfirms();
     const allOn = kidsKeys.every((k) => flt.excludeGenres.has(k));
     kidsKeys.forEach((k) => { if (allOn) flt.excludeGenres.delete(k); else { flt.includeGenres.delete(k); flt.excludeGenres.add(k); } });
     syncAutoSelection(); renderView();
   });
   const keepOnlyVisible = () => {
     if (mode !== 'preview' || !lastRes) return;
-    clearRemoveConfirm();
+    clearConfirms();
     const vis = filterBatchPreviewItems(lastRes.items || [], flt);
     const visAdd = new Set(selIdsOf(vis)), visRem = new Set(remIdsOf(vis));
     if (selIds.size > 0 || selectionManual) selectionManual = true;
@@ -638,7 +645,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   btnKeepVis?.addEventListener('click', keepOnlyVisible);
   [['select-visible', 'add'], ['deselect-visible', 'del'], ['select-only-visible', 'only']].forEach(([id, op]) => $(`btn-tags-batch-${id}`)?.addEventListener('click', () => {
     if (mode !== 'preview' || !lastRes) return;
-    clearRemoveConfirm(); selectionManual = true;
+    clearConfirms(); selectionManual = true;
     const visAdd = selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt));
     if (op === 'only') selIds = new Set(visAdd);
     else visAdd.forEach((x) => (op === 'add' ? selIds.add(x) : selIds.delete(x)));
@@ -646,19 +653,20 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   }));
   btnMarkRemVis?.addEventListener('click', () => {
     if (mode !== 'preview' || !lastRes || !isRemoveAllowed(lastRes)) return;
-    clearRemoveConfirm();
+    clearConfirms();
     remIdsOf(filterBatchPreviewItems(lastRes.items || [], flt)).forEach((id) => removeIds.add(id));
     renderView();
   });
   btnClearRem?.addEventListener('click', () => {
     if (mode !== 'preview' || !lastRes) return;
-    clearRemoveConfirm();
+    clearConfirms();
     removeIds.clear();
     renderView();
   });
   [[-1, btnPrevPg], [1, btnNextPg]].forEach(([dir, b]) => b?.addEventListener('click', () => {
     const { ps, hm, blockNum } = getPagerMeta();
     if (busy || (dir < 0 ? curOff <= 0 : !hm)) return;
+    clearRemoveConfirm();
     const nextOff = Math.max(0, curOff + dir * ps);
     if (selectionManual || removeIds.size > 0) {
       pendingPagerOffset = nextOff;

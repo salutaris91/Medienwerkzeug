@@ -558,9 +558,93 @@ class TestE3AK3BackendEverydayLanguage(_TagsBatch128Base):
                 patch.object(tb, "log_message", side_effect=logs.append):
             res = self._post("apply", {"scope": "all_categories", "tags": ["kind-leon"], "remove_emby_ids": ["s-miss", "s-rb"]}).get_json()
         by_id = {r["emby_id"]: r for r in res["items"]}
-        self.assertEqual(by_id["s-miss"]["nfo_error"], "In Emby gespeichert, aber tvshow.nfo fehlt.")
+        self.assertEqual(by_id["s-miss"]["nfo_error"], "In Emby entfernt, aber tvshow.nfo fehlt.")
         self.assertEqual(by_id["s-rb"]["error"], "Änderung konnte in Emby nicht bestätigt werden.")
         self.assertTrue(any(m.startswith("🏷️ [Stapel-Tagging]") and "entfernt" in m and "Fehler" in m for m in logs))
+
+
+class TestE4AK1AndAK3BackendFixes(_TagsBatch128Base):
+    def test_strict_remove_readback_rejects_incomplete_dtos_and_protects_tvshow_nfo(self):
+        client = MagicMock(spec=ec.EmbyClient)
+        client.api_key, client.url_info = "k-128", {"host": "127.0.0.1"}
+        conn = ek.EmbyConnector("http://127.0.0.1:8096", "k-128", client=client)
+
+        for bad_dto in ({}, {"Id": "42"}, {"Id": "42", "TagItems": None}, {"Id": "99", "TagItems": []}):
+            def _req(method, ep, *, params=None, json_body=None, _dto=bad_dto):
+                if method == "POST":
+                    return None
+                if ep == "/emby/Users":
+                    return [{"Id": "adm", "Policy": {"IsAdministrator": True}}]
+                return _dto
+
+            client.request_json.side_effect = _req
+            res = conn.remove_item_tags("42", ["kind-leon"])
+            self.assertEqual(
+                (res["ok"], res["verified"], res["remaining"], res["tags"]),
+                (False, False, ["kind-leon"], []),
+                f"Expected rejection for DTO {bad_dto}",
+            )
+            self.assertTrue(res["error"])
+
+        # End-to-end via apply_tags_batch: incomplete read-back DTO must NOT mutate tvshow.nfo
+        tv_dir = f"{self.serien}/Bluey"
+        raw_nfo = b"<tvshow><title>Bluey</title><tag>kind-leon</tag></tvshow>\n"
+        tv_nfo = _wb(f"{tv_dir}/tvshow.nfo", raw_nfo)
+
+        def fake_req(method, ep, **kw):
+            if ep == "/emby/Users":
+                return [{"Id": "adm", "Policy": {"IsAdministrator": True}}]
+            if ep == "/emby/Items":
+                return {"Items": [_em("s1", "Series", "Bluey", tv_dir, "DE-0", ["kind-leon"])]}
+            if method == "POST" and ep.endswith("/Tags/Delete"):
+                return None
+            if method == "GET" and ep == "/emby/Users/adm/Items/s1":
+                return {"Id": "s1"}  # missing TagItems!
+            raise AssertionError(f"Unexpected {method} {ep}")
+
+        with patch.object(ec.EmbyClient, "request_json", side_effect=fake_req):
+            resp = self._post("apply", {"scope": "all_categories", "tags": ["kind-leon"], "remove_emby_ids": ["s1"]})
+        data = resp.get_json()
+        self.assertEqual((data["ok"], data["summary"]["error"]), (False, 1))
+        self.assertEqual(_rb(tv_nfo), raw_nfo)
+        self.assertEqual([f for f in os.listdir(tv_dir) if ".bak." in f], [])
+
+    def test_exact_emby_tag_casing_and_mirror_tvshow_nfo_remove_messages(self):
+        tv_dir = f"{self.serien}/Peppa"
+        tv_nfo = _wb(f"{tv_dir}/tvshow.nfo", b"<tvshow><title>Peppa</title><tag>Kind-Leon</tag></tvshow>\n")
+        deleted_bodies = []
+
+        def fake_req(method, ep, **kw):
+            if ep == "/emby/Users":
+                return [{"Id": "adm", "Policy": {"IsAdministrator": True}}]
+            if ep == "/emby/Items":
+                return {"Items": [_em("s1", "Series", "Peppa", tv_dir, "DE-0", ["Kind-Leon"])]}
+            if method == "POST" and ep.endswith("/Tags/Delete"):
+                deleted_bodies.append(kw.get("json_body"))
+                return None
+            if method == "GET" and ep == "/emby/Users/adm/Items/s1":
+                return {"Id": "s1", "TagItems": []}
+            raise AssertionError(f"Unexpected {method} {ep}")
+
+        with patch.object(ec.EmbyClient, "request_json", side_effect=fake_req):
+            prev = self._post("preview", {"scope": "all_categories", "tags": ["kind-leon"]}).get_json()
+            self.assertEqual(prev["items"][0]["tags_to_remove"], ["Kind-Leon"])
+            app = self._post("apply", {"scope": "all_categories", "tags": ["kind-leon"], "remove_emby_ids": ["s1"]}).get_json()
+
+        self.assertEqual(deleted_bodies, [{"Tags": [{"Name": "Kind-Leon"}]}])
+        self.assertEqual((app["ok"], app["items"][0]["removed_tags"], nm.extract_nfo_tags(tv_nfo)), (True, ["Kind-Leon"], []))
+
+        # _mirror_tvshow_nfo wording for remove=True vs remove=False
+        miss_rem = tb._mirror_tvshow_nfo(f"{self.serien}/Missing/tvshow.nfo", ["kind-leon"], nreal=self.nas, remove=True)
+        miss_add = tb._mirror_tvshow_nfo(f"{self.serien}/Missing/tvshow.nfo", ["kind-leon"], nreal=self.nas, remove=False)
+        self.assertTrue(miss_rem["nfo_error"].startswith("In Emby entfernt, aber tvshow.nfo"))
+        self.assertTrue(miss_add["nfo_error"].startswith("In Emby gespeichert, aber tvshow.nfo"))
+        with patch.object(tb, "patch_nfo_fields", side_effect=nm.NfoConflictError("busy")):
+            conf_rem = tb._mirror_tvshow_nfo(tv_nfo, ["kind-leon"], nreal=self.nas, remove=True)
+        self.assertIn("In Emby entfernt, aber tvshow.nfo-Konflikt", conf_rem["nfo_error"])
+        with patch.object(tb, "patch_nfo_fields", side_effect=OSError("ro")):
+            os_rem = tb._mirror_tvshow_nfo(tv_nfo, ["kind-leon"], nreal=self.nas, remove=True)
+        self.assertIn("In Emby entfernt, aber tvshow.nfo:", os_rem["nfo_error"])
 
 
 if __name__ == "__main__":
