@@ -3108,7 +3108,7 @@ Nach dem Live-Rollout von `ROADMAP #126` (`v162`) bündelt dieses Folge-Item die
 4. **„Familien-Check / Profil-Lücke“ für Bestandsbibliotheken („Profil = Regel“):**
    - Statt eines allgemeinen AND/OR-Regel-Builders nutzt die erste Ausbaustufe direkt das Kinderprofil `{tag, max_fsk}` als Regel: Alle pfad-konfinierten Bestandstitel mit **FSK ≤ Profilgrenze, denen das Profil-Tag noch fehlt**, übersichtlich auflisten (nur für Profile mit gesetzter FSK-Grenze; Live-Prüfung vorab, was `OfficialRating` auf Serien-Ebene in Emby `4.9.5.0` liefert) und per 1 Klick in die bestätigte Bulk-Vorschau mit Checkbox-Abwahl übergeben.
    - **Spätere Ausbaustufen (erst nach Praxistest der Profil-Lücke):**
-     - Optionaler lokaler Merker *„Für Profil X nicht mehr vorschlagen“*, damit bewusst abgewählte Titel in Folgedurchläufen ausgeblendet bleiben und die offene Liste sauber auf 0 schrumpft.
+     - Optionaler lokaler Merker *„Für Profil X nicht mehr vorschlagen“* bzw. *„bewusst beim letzten Mal nicht ausgewählt“* (Ausblenden oder optional nach unten sortieren), damit bewusst abgewählte Titel in Folgedurchläufen nicht erneut oben stehen und die offene Liste sauber auf 0 schrumpft.
      - Optionale **KI-Vorschlagsrunde** nur für den unklaren Rest (Titel + Handlung + Genre → begründeter 1-Satz-Vorschlag als eigene Spalte, niemals Auto-Apply; Entscheidung lokal vs. Cloud liegt bei Alex).
 
 ### Aufwand (grob)
