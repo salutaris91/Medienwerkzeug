@@ -6,10 +6,10 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import * as nfoMod from '../../gui/static/js/nfo_editor.js';
 import * as nfoUiMod from '../../gui/static/js/nfo_ui.js';
-import { mergeImportedEmbyTagProfiles, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave } from '../../gui/static/js/tags_settings_ui.js?v=165';
-import { openTagsManageDialog, isTagsManageModalOpen } from '../../gui/static/js/tags_manage_ui.js?v=165';
-import { openTagsModal, isTagsModalOpen, filterTagSuggestions, fetchEmbyTagsCached, invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=165';
-import { initTagsBatchUI, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=165';
+import { mergeImportedEmbyTagProfiles, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave } from '../../gui/static/js/tags_settings_ui.js?v=166';
+import { openTagsManageDialog, isTagsManageModalOpen } from '../../gui/static/js/tags_manage_ui.js?v=166';
+import { openTagsModal, isTagsModalOpen, filterTagSuggestions, fetchEmbyTagsCached, invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=166';
+import { initTagsBatchUI, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=166';
 import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from '../../gui/static/js/masked_input.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'), rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8'), flush = () => new Promise((r) => setTimeout(r, 10)), VOID = new Set(['img', 'input', 'br', 'hr', 'source', 'meta', 'link']), jr = (d, s = 200) => ({ ok: s >= 200 && s < 300, status: s, statusText: 'OK', json: async () => d });
@@ -65,7 +65,7 @@ test('E1-AK1 & E1-AK3: Batch note, addFree length-error, filterTagSuggestions, 6
   const html = rd('gui/static/index.html');
   const doc = mockDom(html.slice(html.indexOf('<div id="library-tab-tools"'), html.indexOf('<div id="view-settings"')) + html.slice(html.indexOf('<div id="modal-tags-batch-preview"'), html.indexOf('<!-- Modal: Health-Hinweise')));
   const $ = (id) => doc.getElementById(id), note = $('tags-batch-asymmetry-note').textContent;
-  assert.ok(/additiv.*Emby/i.test(note) && /movie\.nfo.*tvshow\.nfo/s.test(note));
+  assert.ok(/Emby/i.test(note) && /movie\.nfo.*tvshow\.nfo/s.test(note) && !/additiv/i.test(note));
   assert.equal(filterTagSuggestions('', { embyTags: Array.from({ length: 45 }, (_, i) => `t-${i}`) }).length, 30);
   assert.deepEqual(filterTagSuggestions('leo', { embyTags: ['kind-leon', 'leon-x'], quickTags: ['KIND-LEON'], profileTags: [{ tag: 'leon-p' }], selectedTags: ['kind-leon'] }), ['leon-p', 'leon-x']);
 
@@ -85,7 +85,7 @@ test('E1-AK1 & E1-AK3: Batch note, addFree length-error, filterTagSuggestions, 6
   await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
   $('tags-batch-free-input').value = 'a'.repeat(61); await ctrl.runPreview();
   assert.deepEqual([prevCalls, $('tags-batch-error-inline').classList.contains('hidden')], [0, false]);
-  assert.match($('tags-batch-error-inline').textContent, /Max\. 60 Zeichen/);
+  assert.match($('tags-batch-error-inline').textContent, /höchstens 60 Zeichen/);
 
   const bfIn = $('tags-batch-free-input'), bfLb = $('tags-batch-free-listbox');
   bfIn.value = ''; bfIn.focus(); await flush();
@@ -181,8 +181,8 @@ test('E1-AK4: app.js syncPersistedTagSettings snapshot+currentSettings sync, DAG
   } finally { globalThis.document = prev; }
 
   const ts = rd('gui/static/js/tags_settings_ui.js'), tm = rd('gui/static/js/tags_manage_ui.js'), tmod = rd('gui/static/js/tags_modal_ui.js'), tb = rd('gui/static/js/tags_batch_ui.js'), css = rd('gui/static/style.css'), api = rd('API.md');
-  assert.ok(!/^\s*import\s+/m.test(ts) && /tags_settings_ui\.js\?v=165/.test(tm) && !/tags_modal_ui|tags_batch_ui/.test(tm) && /tags_manage_ui\.js\?v=165/.test(tmod) && !/tags_batch_ui/.test(tmod) && /tags_modal_ui\.js\?v=165/.test(tb));
-  assert.deepEqual([nfoUiMod.openTagsManageDialog === openTagsManageDialog, nfoUiMod.isTagsManageModalOpen === isTagsManageModalOpen, Object.keys(nfoMod).filter((k) => k !== 'default').length, [...raw.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=165['"]/g)].length], [true, true, 32, 12]);
+  assert.ok(!/^\s*import\s+/m.test(ts) && /tags_settings_ui\.js\?v=166/.test(tm) && !/tags_modal_ui|tags_batch_ui/.test(tm) && /tags_manage_ui\.js\?v=166/.test(tmod) && !/tags_batch_ui/.test(tmod) && /tags_modal_ui\.js\?v=166/.test(tb));
+  assert.deepEqual([nfoUiMod.openTagsManageDialog === openTagsManageDialog, nfoUiMod.isTagsManageModalOpen === isTagsManageModalOpen, Object.keys(nfoMod).filter((k) => k !== 'default').length, [...raw.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=166['"]/g)].length], [true, true, 32, 12]);
   assert.ok(html.includes('id="btn-tags-batch-card-manage"') && html.includes('id="btn-tags-batch-manage"') && /GET \/api\/emby\/tags/.test(api) && /POST \/api\/settings[\s\S]*tag_profiles/.test(api));
   assert.equal(mergeImportedEmbyTagProfiles([], [{ emby_user_id: 'u1', name: 'BL', whitelist_mode: false, tags: ['secret'] }]).addedCount, 0);
   const sec = css.slice(css.indexOf('ROADMAP #127 E1:')), zB = Number((css.match(/\.mw-tb-ov\{z-index:(\d+)/) || [])[1] || 0), zM = Number((css.match(/\.mw-tags-modal-overlay\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0), zG = Number((sec.match(/\.mw-tags-manage-overlay\{z-index:(\d+)/) || sec.match(/\.mw-tags-manage-overlay\{[^}]*z-index:(\d+)/) || [])[1] || 0);

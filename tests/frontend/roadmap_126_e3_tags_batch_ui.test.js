@@ -46,8 +46,8 @@ function mockDom(html = '') {
 test('E3-AK3 & E3-AK4: Facade/CSS/A11y, dry-run->apply, partial failures, Esc/focus & docs', async () => {
   const h = rd('gui/static/index.html'), app = rd('gui/static/app.js'), css = rd('gui/static/style.css');
   const imps = [...app.matchAll(/from\s+['"](\.\/js\/[^'"]+)['"]/g)].map((m) => m[1]);
-  assert.deepEqual([imps.length, imps.every((i) => i.endsWith('?v=165')), !app.includes('tags_batch_ui.js')], [12, true, true]);
-  assert.match(rd('gui/static/js/nfo_ui.js'), /from\s+['"]\.\/tags_batch_ui\.js\?v=165['"]/);
+  assert.deepEqual([imps.length, imps.every((i) => i.endsWith('?v=166')), !app.includes('tags_batch_ui.js')], [12, true, true]);
+  assert.match(rd('gui/static/js/nfo_ui.js'), /from\s+['"]\.\/tags_batch_ui\.js\?v=166['"]/);
   const e3Css = css.slice(css.indexOf('ROADMAP #126 E3'));
   assert.ok(e3Css.length > 500 && !/in\s+oklch|color-mix\s*\(|color\s*:\s*var\(--accent\)/i.test(e3Css) && /@media\s*\(max-width:\s*640px\)/.test(e3Css) && /@media\s*\(forced-colors:\s*active\)/.test(e3Css) && /:focus-visible/.test(e3Css));
   assert.ok(/\.mw-tb-ov:not\(\.hidden\)\s*\{[^}]*opacity:\s*1[^}]*pointer-events:\s*auto/.test(e3Css) && /\.mw-tb-dlg\s*\{[^}]*max-width:\s*820px/.test(e3Css));
@@ -73,10 +73,11 @@ test('E3-AK3 & E3-AK4: Facade/CSS/A11y, dry-run->apply, partial failures, Esc/fo
   sc.value = 'folder'; sc.dispatchEvent('change');
   assert.deepEqual([$('tags-batch-target-folder-wrap').classList.contains('hidden'), $('tags-batch-target-collection-wrap').classList.contains('hidden')], [false, true]);
   sc.value = 'collection'; sc.dispatchEvent('change');
+  ctrl.setPresenceFilter('missing');
   const cb = $('tags-batch-profiles-list').querySelector('input'); cb.checked = true; cb.dispatchEvent('change');
   await ctrl.runPreview();
   assert.deepEqual([reqs.at(-1).u, reqs.at(-1).body.tags, appBtn.disabled], ['/api/nas/tags-batch/preview', ['kind-leon'], false]);
-  assert.match($('tags-batch-count-will-add').textContent, /Werden ergänzt: 2/);
+  assert.match($('tags-batch-count-will-add').textContent, /Ohne Tag: 2/);
   assert.match($('tags-batch-list').textContent, /Status: Wird ergänzt.*Vorgemerkt \(Leon\).*Serienebene/s);
   sc.value = 'category'; sc.dispatchEvent('change'); assert.equal(appBtn.disabled, true);
   sc.value = 'collection'; sc.dispatchEvent('change');

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=165';
-import { openTagsModal } from '../../gui/static/js/tags_modal_ui.js?v=165';
-import { openTagsManageDialog } from '../../gui/static/js/tags_manage_ui.js?v=165';
-import { renderTagSettingsUI } from '../../gui/static/js/tags_settings_ui.js?v=165';
+import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=166';
+import { openTagsModal } from '../../gui/static/js/tags_modal_ui.js?v=166';
+import { openTagsManageDialog } from '../../gui/static/js/tags_manage_ui.js?v=166';
+import { renderTagSettingsUI } from '../../gui/static/js/tags_settings_ui.js?v=166';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -70,19 +70,19 @@ test('E2-AK1: Card hierarchy, 2-step wizard, dynamic gap hint, single preview CT
 
   const ftBtns = doc.querySelector('.mw-tb-ft')._all((e) => e.tagName === 'BUTTON').map((b) => b.id);
   assert.deepEqual(ftBtns, ['btn-tags-batch-cancel', 'btn-tags-batch-apply']);
-  assert.equal($('tags-batch-only-missing').checked, true);
+  assert.equal($('btn-tags-batch-presence-present').getAttribute('aria-pressed'), 'true');
   assert.equal($('tags-batch-asymmetry-details').getAttribute('open'), null);
   assert.ok($('tags-batch-asymmetry-details')._all((e) => e.tagName === 'SUMMARY')[0].textContent.includes('ⓘ Details zu Emby & NFO'));
-  assert.ok($('tags-batch-core-hint').textContent.includes('Bestehende Tags bleiben erhalten'));
+  assert.ok($('tags-batch-core-hint').textContent.includes('Bestehende fremde Tags bleiben immer erhalten'));
 
   const ctrl = initTagsBatchUI({ doc, getSettings: () => baseCfg, fetch: async (u) => ok(u === '/api/collections' ? { collections: [{ id: 'c1', name: 'Fam', items: [{}] }] } : mkRes([mkItem('Pad', 'movie', 'm1', 'will_add', 0)])) });
   await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
   assert.ok($('tags-batch-list').querySelector('.mw-tb-guide') && /noch nichts geändert/i.test($('tags-batch-list').textContent));
-  assert.deepEqual([$('tags-batch-step2-title').textContent, $('tags-batch-only-missing-wrap').classList.contains('hidden'), $('btn-tags-batch-preview').classList.contains('btn-primary'), $('tags-batch-counters').classList.contains('hidden')], ['2. Welches Tag ergänzen?', false, true, true]);
+  assert.deepEqual([$('tags-batch-step1-title').textContent, $('tags-batch-step2-title').textContent, $('tags-batch-presence-wrap').classList.contains('hidden'), $('btn-tags-batch-preview').classList.contains('btn-primary'), $('tags-batch-counters').classList.contains('hidden')], ['1. Welches Tag (oder Profil) bearbeiten?', '2. Wo schauen?', false, true, true]);
 
   $('tags-batch-scope-select').value = 'profile_gap';
   $('tags-batch-scope-select').dispatchEvent('change');
-  assert.deepEqual([$('tags-batch-step2-title').textContent, $('tags-batch-tags-section').classList.contains('hidden'), $('tags-batch-only-missing-wrap').classList.contains('hidden')], ['2. Welches Kinder-Profil prüfen?', true, true]);
+  assert.deepEqual([$('tags-batch-step1-title').textContent, $('tags-batch-tags-section').classList.contains('hidden'), $('tags-batch-presence-wrap').classList.contains('hidden')], ['1. Welches Kinder-Profil prüfen?', true, true]);
   assert.match($('tags-batch-gap-hint').textContent, /FSK ≤ 6.*kind-leon/);
   $('tags-batch-gap-profile-select').value = 'emilia';
   $('tags-batch-gap-profile-select').dispatchEvent('change');
@@ -110,9 +110,11 @@ test('E2-AK2 & E2-AK3: only_missing, smart auto/manual selection, protected quer
   });
 
   await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  $('tags-batch-scope-select').value = 'collection'; $('tags-batch-scope-select').dispatchEvent('change');
+  $('btn-tags-batch-presence-missing').dispatchEvent('click');
   ctrl.setSelectedTags(['kind-leon']);
   await ctrl.runPreview();
-  assert.deepEqual([reqs.at(-1).b.only_missing, $('tags-batch-limit-info').classList.contains('hidden')], [true, true]);
+  assert.deepEqual([reqs.at(-1).b.presence_filter, $('tags-batch-limit-info').classList.contains('hidden')], ['missing', true]);
   assert.match($('tags-batch-pager-info').textContent, /Block 1 \(Titel 1–3 von 250\).*200er-Block/);
   assert.equal($('btn-tags-batch-apply').textContent, '2 Titel aus Block 1 jetzt taggen');
   assert.deepEqual([$('tags-batch-counters').classList.contains('hidden'), $('tags-batch-count-will-add').classList.contains('hidden'), $('tags-batch-count-hidden-already').classList.contains('hidden'), $('tags-batch-count-error').classList.contains('hidden')], [false, false, false, true]);
@@ -123,7 +125,7 @@ test('E2-AK2 & E2-AK3: only_missing, smart auto/manual selection, protected quer
   $('tags-batch-filter-query').value = 'Alpha';
   $('tags-batch-filter-query').dispatchEvent('input');
   assert.deepEqual([reqs.length, ctrl.getSelectedItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [reqsBeforeQuery, ['m1', 'm2'], true]);
-  assert.match($('tags-batch-selection-count').textContent, /2 von 2 im Block ausgewählt \(Auto · 1 von 3 sichtbar · 1 ausgefiltert\)/);
+  assert.match($('tags-batch-selection-count').textContent, /Geplant: \+2 von 2 im Block zum Ergänzen gewählt \(1 von 3 sichtbar · 1 ausgefiltert\)/);
   $('tags-batch-filter-query').value = '';
   $('tags-batch-filter-query').dispatchEvent('input');
 
@@ -137,8 +139,8 @@ test('E2-AK2 & E2-AK3: only_missing, smart auto/manual selection, protected quer
   // Manual toggle -> manual mode (even with 0 selected!), pager requires inline confirm
   const cb = $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm201')[0];
   cb.checked = false; cb.dispatchEvent('change');
-  assert.deepEqual([ctrl.getSelectedItemIds(), $('btn-tags-batch-apply').disabled, $('btn-tags-batch-apply').textContent], [[], true, 'Tags jetzt anwenden']);
-  assert.match($('tags-batch-selection-count').textContent, /Manuell/);
+  assert.deepEqual([ctrl.getSelectedItemIds(), $('btn-tags-batch-apply').disabled, $('btn-tags-batch-apply').textContent], [[], true, 'Änderungen anwenden']);
+  assert.match($('tags-batch-selection-count').textContent, /0 von 2 im Block zum Ergänzen gewählt/);
   const reqsBeforePrev = reqs.length;
   $('btn-tags-batch-prev-page').dispatchEvent('click'); await tick();
   assert.deepEqual([reqs.length, $('tags-batch-pager-confirm').classList.contains('hidden')], [reqsBeforePrev, false]);
@@ -157,20 +159,19 @@ test('E2-AK2 & E2-AK3: only_missing, smart auto/manual selection, protected quer
   assert.equal($('tags-batch-pager-confirm').classList.contains('hidden'), false);
   $('btn-tags-batch-pager-confirm-yes').dispatchEvent('click'); await tick();
   assert.equal(reqs.at(-1).b.offset, undefined);
-  $('tags-batch-only-missing').checked = false;
-  $('tags-batch-only-missing').dispatchEvent('change');
+  $('btn-tags-batch-presence-all').dispatchEvent('click');
   assert.deepEqual([$('btn-tags-batch-apply').disabled, $('tags-batch-filter-fsk').value, $('tags-batch-counters').classList.contains('hidden')], [true, 'all', true]);
 
-  // Preview with only_missing: false, then apply omits only_missing
+  // Preview with presence_filter: 'all', then apply omits presence_filter
   await ctrl.runPreview();
-  assert.equal(reqs.at(-1).b.only_missing, false);
+  assert.equal(reqs.at(-1).b.presence_filter, 'all');
+  $('btn-tags-batch-select-visible').dispatchEvent('click');
   await ctrl.runApply();
-  assert.equal('only_missing' in reqs.at(-1).b, false);
+  assert.equal('presence_filter' in reqs.at(-1).b, false);
 
-  // Honest empty state when all items are hidden by only_missing
+  // Honest empty state when all items are hidden by presence_filter: 'missing'
   modeRes = 'empty';
-  $('tags-batch-only-missing').checked = true;
-  $('tags-batch-only-missing').dispatchEvent('change');
+  $('btn-tags-batch-presence-missing').dispatchEvent('click');
   await ctrl.runPreview();
   assert.match($('tags-batch-list').textContent, /Alle 7 Titel besitzen dieses Tag bereits/);
   assert.deepEqual([$('tags-batch-counters').classList.contains('hidden'), $('tags-batch-count-hidden-already').classList.contains('hidden'), $('tags-batch-count-will-add').classList.contains('hidden')], [false, false, true]);

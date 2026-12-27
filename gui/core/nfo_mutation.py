@@ -671,6 +671,50 @@ def _insert_tags_additive(
     return prefix + addition + content[root_close_start:]
 
 
+def _remove_tags_targeted(
+    content: bytes,
+    root_tag: str,
+    tags_remove,
+    encoding: str,
+) -> bytes:
+    """Remove matching direct-child ``<tag>`` elements byte-accurately while preserving unrelated bytes."""
+    if root_tag not in TAG_ALLOWED_ROOTS:
+        raise ValueError(f"Tags (<tag>) sind nur für movie/tvshow-NFOs erlaubt, nicht für <{root_tag}>.")
+    targets = normalize_nfo_tags(tags_remove)
+    if not targets:
+        return content
+    target_cf = {tag.casefold() for tag in targets}
+    raw_spans, _ = _scan_root_direct_sets(content, root_tag, target_tag=b"tag")
+    if not raw_spans:
+        return content
+
+    remove_spans: list[tuple[int, int]] = []
+    for start, end, is_self_closing in raw_spans:
+        if is_self_closing:
+            continue
+        raw_elem = content[start:end]
+        try:
+            elem = ET.fromstring(raw_elem.decode(encoding))
+        except (LookupError, UnicodeDecodeError, ET.ParseError) as error:
+            raise ValueError(f"<tag>-Element konnte nicht dekodiert werden: {error}") from error
+        tag_text = _CONTROL_CHARS_RE.sub("", "".join(elem.itertext())).strip()
+        if tag_text and tag_text.casefold() in target_cf:
+            remove_spans.append(_expand_set_span(content, start, end))
+
+    if not remove_spans:
+        return content
+
+    parts: list[bytes] = []
+    last_pos = 0
+    for start, end in remove_spans:
+        if start < last_pos:
+            start = last_pos
+        parts.append(content[last_pos:start])
+        last_pos = max(last_pos, end)
+    parts.append(content[last_pos:])
+    return b"".join(parts)
+
+
 def _backup_sort_key(backup_name: str, prefix: str) -> tuple[str, int]:
     """Parse ``<nfo>.bak.<YYYYMMDD_HHMMSS>[_<n>]`` suffix for deterministic ordering."""
     tail = backup_name[len(prefix):]
@@ -810,7 +854,7 @@ def patch_nfo_fields(
                 selected["collections"] = collection_values
             elif allow_clear or collections_explicit:
                 cleared.add("collections")
-        elif field == "tags_add":
+        elif field in ("tags_add", "tags_remove"):
             try:
                 tag_values = normalize_nfo_tags(value)
             except ValueError as error:
@@ -821,13 +865,21 @@ def patch_nfo_fields(
                     f"Tags (<tag>) sind nur für Film- und Serien-NFOs (movie/tvshow) erlaubt, nicht für <{root_tag}>.",
                 )
             if tag_values:
-                selected["tags_add"] = tag_values
+                selected[field] = tag_values
         elif field in SINGLE_VALUE_TAGS:
             text_val = str(value).strip()
             if text_val:
                 selected[field] = text_val
             elif allow_clear:
                 cleared.add(field)
+    if "tags_add" in selected and "tags_remove" in selected:
+        add_cf = {tag.casefold() for tag in selected["tags_add"]}
+        overlap = [tag for tag in selected["tags_remove"] if tag.casefold() in add_cf]
+        if overlap:
+            return (
+                False,
+                f"NFO-Patch abgebrochen: Tag(s) können nicht gleichzeitig hinzugefügt und entfernt werden: {', '.join(overlap)}.",
+            )
     if not selected and not cleared:
         return True, "Keine ausgewählten Metadaten geändert."
 
@@ -859,6 +911,10 @@ def patch_nfo_fields(
         elif "collections" in cleared:
             updated = _replace_or_insert_sets(
                 updated, root_tag, [], xml_encoding, allow_clear=True
+            )
+        if "tags_remove" in selected:
+            updated = _remove_tags_targeted(
+                updated, root_tag, selected["tags_remove"], xml_encoding
             )
         if "tags_add" in selected:
             updated = _insert_tags_additive(

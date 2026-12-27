@@ -6632,3 +6632,66 @@ body.theme-superfood-light {
   #modal-tags-batch-preview .mw-tb-pager-confirm,
   #modal-tags-batch-preview .mw-tb-idle-guide{border:1px solid CanvasText;forced-color-adjust:auto}
 }
+
+/* ROADMAP #128 Tag im Mittelpunkt & Entfernen (5-Theme WCAG-AA) */
+#modal-tags-batch-preview .mw-tb-emby-tags-list{margin-top:8px;max-height:140px;overflow-y:auto;gap:6px}
+#modal-tags-batch-preview .mw-tb-emby-tag-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid var(--border-light);background:var(--bg-input);color:var(--text-main);font-size:.78rem;cursor:pointer}
+#modal-tags-batch-preview .mw-tb-emby-tag-chip.is-active{border-color:var(--tag-chip-border);background:var(--tag-chip-bg);color:var(--tag-chip-fg);font-weight:600}
+#modal-tags-batch-preview .mw-tb-presence-wrap{gap:5px}
+#modal-tags-batch-preview .mw-tb-presence-group{display:flex;flex-wrap:wrap;gap:6px}
+#modal-tags-batch-preview .mw-tb-presence-btn{flex:1 1 auto;padding:5px 9px;border-radius:var(--radius-sm);border:1px solid var(--border-light);background:var(--bg-input);color:var(--text-main);font-size:.78rem;font-weight:500;cursor:pointer;text-align:center;line-height:1.3}
+#modal-tags-batch-preview .mw-tb-presence-btn:hover{border-color:var(--tag-chip-border);color:var(--text-main)}
+#modal-tags-batch-preview .mw-tb-presence-btn.is-active{border-color:var(--tag-chip-border);background:var(--tag-chip-bg);color:var(--tag-chip-fg);font-weight:700}
+#modal-tags-batch-preview .mw-tb-ih-right{gap:6px;justify-content:flex-end}
+#modal-tags-batch-preview .mw-tb-rem-btn{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:var(--radius-sm);border:1px solid var(--border-light);background:var(--bg-input);color:var(--text-main);font-size:.76rem;font-weight:600;cursor:pointer;white-space:nowrap}
+#modal-tags-batch-preview .mw-tb-rem-btn:hover{border-color:var(--tag-status-err-border);background:var(--tag-status-err-bg);color:var(--tag-status-err-fg)}
+#modal-tags-batch-preview .mw-tb-rem-btn.is-marked{border-color:var(--tag-status-err-border);background:var(--tag-status-err-bg);color:var(--tag-status-err-fg);font-weight:700}
+#modal-tags-batch-preview .mw-tb-badge.is-will-remove,
+#modal-tags-batch-preview .mw-tb-badge.is-removed{border-color:var(--tag-status-err-border);background:var(--tag-status-err-bg);color:var(--tag-status-err-fg)}
+#modal-tags-batch-preview .mw-tb-li.is-will-remove{border-color:var(--tag-status-err-border)}
+#modal-tags-batch-preview .mw-tb-stat.is-removed{color:var(--tag-status-err-fg)}
+#modal-tags-batch-preview .mw-tb-remove-bulk-btn:hover:not(:disabled){border-color:var(--tag-status-err-border);background:var(--tag-status-err-bg);color:var(--tag-status-err-fg)}
+#modal-tags-batch-preview #tags-batch-remove-confirm:not(.hidden){display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px}
+#modal-tags-batch-preview .mw-tb-remove-confirm-yes{border:1px solid var(--tag-status-err-border);background:var(--tag-status-err-bg);color:var(--tag-status-err-fg);font-weight:700;background-image:none;box-shadow:none}
+#modal-tags-batch-preview .mw-tb-wrap.hidden{display:none}
+#modal-tags-batch-preview .mw-tb-presence-btn:focus-visible,
+#modal-tags-batch-preview .mw-tb-emby-tag-chip:focus-visible,
+#modal-tags-batch-preview .mw-tb-rem-btn:focus-visible,
+#modal-tags-batch-preview #btn-tags-batch-mark-remove-visible:focus-visible,
+#modal-tags-batch-preview #btn-tags-batch-clear-remove:focus-visible,
+#modal-tags-batch-preview #btn-tags-batch-remove-confirm-yes:focus-visible,
+#modal-tags-batch-preview #btn-tags-batch-remove-confirm-no:focus-visible{outline:2px solid var(--artwork-focus-ring,var(--primary));outline-offset:2px}
+@media (max-width: 640px){
+  #modal-tags-batch-preview .mw-tb-presence-group{flex-direction:column;align-items:stretch}
+  #modal-tags-batch-preview #tags-batch-remove-confirm:not(.hidden){flex-direction:column;align-items:stretch}
+}
+@media (forced-colors: active){
+  #modal-tags-batch-preview .mw-tb-presence-btn,
+  #modal-tags-batch-preview .mw-tb-emby-tag-chip,
+  #modal-tags-batch-preview .mw-tb-rem-btn,
+  #modal-tags-batch-preview .mw-tb-badge.is-will-remove,
+  #modal-tags-batch-preview .mw-tb-badge.is-removed,
+  #modal-tags-batch-preview .mw-tb-remove-confirm,
+  #modal-tags-batch-preview .mw-tb-remove-confirm-yes{border:1px solid CanvasText;forced-color-adjust:auto}
+}
+
+/* ROADMAP #128 UX-Feinschliff E3 (5-Theme WCAG-AA) */
+#modal-tags-batch-preview .mw-tb-info-toggle::before{content:'▸ ';display:inline-block;margin-right:4px}
+#modal-tags-batch-preview .mw-tb-info-disclosure[open] .mw-tb-info-toggle::before{content:'▾ '}
+#modal-tags-batch-preview #btn-tags-batch-mark-remove-visible{border-color:var(--tag-status-err-border)}
+#modal-tags-batch-preview #btn-tags-batch-mark-remove-visible:disabled{border-color:var(--border-light);opacity:.6;cursor:not-allowed}
+#modal-tags-batch-preview #btn-tags-batch-apply.is-remove-only:not(:disabled){background:var(--tag-status-err-bg);background-image:none;color:var(--tag-status-err-fg);border:1px solid var(--tag-status-err-border);box-shadow:none}
+#modal-tags-batch-preview #btn-tags-batch-apply.is-remove-only:hover:not(:disabled){background:#b91c1c;color:#ffffff;border-color:#991b1b}
+#modal-tags-batch-preview .mw-tb-remove-confirm-yes{background:#b91c1c;color:#ffffff;border:1px solid #991b1b;font-weight:700;background-image:none;box-shadow:none}
+#modal-tags-batch-preview .mw-tb-remove-confirm-yes:hover{background:#991b1b;color:#ffffff;border-color:#7f1d1d}
+#modal-tags-batch-preview #btn-tags-batch-apply.is-remove-only:focus-visible,
+#modal-tags-batch-preview .mw-tb-remove-confirm-yes:focus-visible{outline:2px solid var(--artwork-focus-ring,var(--primary));outline-offset:2px}
+@media (max-width: 640px){
+  #modal-tags-batch-preview .mw-tb-rem-btn,
+  #modal-tags-batch-preview .mw-tb-emby-tag-chip{min-height:36px;padding:7px 12px}
+}
+@media (forced-colors: active){
+  #modal-tags-batch-preview #btn-tags-batch-mark-remove-visible,
+  #modal-tags-batch-preview #btn-tags-batch-apply.is-remove-only:not(:disabled),
+  #modal-tags-batch-preview .mw-tb-remove-confirm-yes{background:ButtonFace;color:ButtonText;border:1px solid CanvasText;forced-color-adjust:auto}
+}

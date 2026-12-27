@@ -1,4 +1,4 @@
-"""Dry-run preview and idempotent add-only Emby bulk tagging (ROADMAP #126 E3)."""
+"""Dry-run preview and idempotent Emby bulk tagging & targeted removal (ROADMAP #126–#128)."""
 from __future__ import annotations
 import os, re, xml.etree.ElementTree as ET
 from gui.core.collections import CollectionNotFoundError, CollectionValidationError, get_collection, validate_collection_id
@@ -11,8 +11,10 @@ from gui.core.helpers import is_path_allowed, log_message
 from gui.core.nfo_mutation import NfoConflictError, make_nfo_fingerprint, patch_nfo_fields
 from gui.core.persistence import load_settings, normalize_quick_tags, normalize_tag_profiles
 
-MAX_BATCH_ITEMS, VALID_SCOPES = 200, ("collection", "category", "folder", "profile_gap")
-NFO_ASYMMETRY_NOTE = "Additiv: Filme speichert Emby selbst in movie.nfo; Serien spiegelt Medienwerkzeug additiv in tvshow.nfo (ohne Staffel-/Episoden-NFOs)."
+MAX_BATCH_ITEMS = 200
+VALID_SCOPES = ("collection", "category", "folder", "profile_gap", "all_categories")
+VALID_PRESENCE_FILTERS = ("all", "missing", "present")
+NFO_ASYMMETRY_NOTE = "Bestehende fremde Tags bleiben unberührt. Filme speichert Emby selbst in movie.nfo; bei Serien aktualisiert Medienwerkzeug die tvshow.nfo mit (mit .bak-Sicherungskopie, ohne Staffel-/Episoden-NFOs)."
 SERIES_NFO_FSK_HINT, _CTRL_RE = "FSK aus lokaler tvshow.nfo gelesen — in Emby ggf. prüfen.", re.compile(r"[\x00-\x1f\x7f]")
 _FSK_RE, _FSK_PRE, _FSK_OK = re.compile(r"(?:(?:DE|GER|FSK)\s*[-:]?\s*)?(0|6|12|16|18)\+?", re.I), re.compile(r"(?:DE|FSK)\s*[-:]?\s*(0|6|12|16|18)\b", re.I), frozenset({0, 6, 12, 16, 18})
 
@@ -147,20 +149,45 @@ def _parse_offset(p: dict) -> int:
     if isinstance(r, bool) or not isinstance(r, int) or r < 0: raise TagsBatchValidationError("'offset' >= 0 (int) erwartet.")
     return r
 
-def _parse_only_missing(p: dict) -> bool:
-    if (r := p.get("only_missing")) is None: return False
-    if not isinstance(r, bool): raise TagsBatchValidationError("'only_missing' muss ein Wahrheitswert (bool) sein.")
-    return r
+def _parse_presence_filter(p: dict) -> str:
+    raw_om = p.get("only_missing")
+    if raw_om is not None and not isinstance(raw_om, bool):
+        raise TagsBatchValidationError("'only_missing' muss ein Wahrheitswert (bool) sein.")
+    raw_pf = p.get("presence_filter")
+    if raw_pf is None:
+        return "missing" if raw_om is True else "all"
+    if not isinstance(raw_pf, str) or (pf := raw_pf.strip().lower()) not in VALID_PRESENCE_FILTERS:
+        raise TagsBatchValidationError("'presence_filter' ungültig ('all', 'missing' oder 'present' erwartet).")
+    if (raw_om is True and pf != "missing") or (raw_om is False and pf == "missing"):
+        raise TagsBatchValidationError("Widersprüchliche Kombination aus 'presence_filter' und 'only_missing'.")
+    return pf
 
-def _validate_eids(p: dict) -> list[str] | None:
-    if (raw := p.get("emby_ids")) is None: return None
-    if not isinstance(raw, list) or not raw or len(raw) > MAX_BATCH_ITEMS * 4: raise TagsBatchValidationError(f"'emby_ids' ungültig (1–{MAX_BATCH_ITEMS}).")
+def _validate_id_list(raw, field: str, *, allow_empty: bool = False) -> list[str]:
+    if not isinstance(raw, list) or len(raw) > MAX_BATCH_ITEMS * 4 or (not raw and not allow_empty):
+        raise TagsBatchValidationError(f"'{field}' ungültig (1–{MAX_BATCH_ITEMS}).")
     out, seen = [], set()
     for x in raw:
-        if not isinstance(x, str) or not (c := x.strip()): raise TagsBatchValidationError("'emby_ids' erfordert nicht-leere Strings.")
+        if not isinstance(x, str) or not (c := x.strip()):
+            raise TagsBatchValidationError(f"'{field}' erfordert nicht-leere Strings.")
         if c not in seen: seen.add(c); out.append(c)
-    if len(out) > MAX_BATCH_ITEMS: raise TagsBatchValidationError(f"'emby_ids' Limit ({MAX_BATCH_ITEMS}) überschritten.")
+    if len(out) > MAX_BATCH_ITEMS: raise TagsBatchValidationError(f"'{field}' Limit ({MAX_BATCH_ITEMS}) überschritten.")
     return out
+
+def _validate_apply_ids(p: dict, scope: str, tags: list[str]) -> tuple[list[str] | None, list[str] | None]:
+    raw_add, raw_rem = p.get("emby_ids"), p.get("remove_emby_ids")
+    if raw_rem is None:
+        return (_validate_id_list(raw_add, "emby_ids") if raw_add is not None else None), None
+    if scope == "profile_gap":
+        raise TagsBatchValidationError("Entfernen ist im Familien-Check nicht erlaubt.")
+    if len(tags) != 1:
+        raise TagsBatchValidationError("Gezieltes Entfernen ist nur bei genau einem gewählten Tag erlaubt.")
+    rem_ids = _validate_id_list(raw_rem, "remove_emby_ids")
+    add_ids = [] if raw_add is None else _validate_id_list(raw_add, "emby_ids", allow_empty=True)
+    if set(add_ids) & set(rem_ids):
+        raise TagsBatchValidationError("'emby_ids' und 'remove_emby_ids' dürfen sich nicht überschneiden.")
+    if len(add_ids) + len(rem_ids) > MAX_BATCH_ITEMS:
+        raise TagsBatchValidationError(f"Gesamtlimit ({MAX_BATCH_ITEMS}) für 'emby_ids' + 'remove_emby_ids' überschritten.")
+    return add_ids, rem_ids
 
 def _resolve_gap(p: dict, cfg: dict) -> tuple[list[str], list[dict], dict]:
     if not isinstance(p, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
@@ -187,26 +214,33 @@ def _emby_only(it: dict, conn: EmbyConnector, mp: str, tags: list[str], profs: l
     mn = next((os.path.realpath(c) for n in (f"{st}.nfo", "movie.nfo") if mt == "movie" and n.lower() not in (".nfo", "tvshow.nfo", "season.nfo") and _confined_nfo(c := os.path.join(dn, n), nreal)), None)
     return _item(str(it.get("Name") or os.path.basename(mp)).strip(), mt, tags, profs, emby=it, nfo=tv, ns=_read_nfo(tv or mn) if (tv or mn) else None, nreal=nreal)
 
-def _gap_dirs(p: dict, cfg: dict) -> tuple[list[tuple[str, dict]], str, str, str]:
-    if p.get("path") not in (None, ""): raise TagsBatchValidationError("'path' im Familien-Check nicht zulässig.")
+def _all_category_dirs(cfg: dict) -> tuple[list[tuple[str, dict]], str, str]:
     nr, tid, nreal = _nas_root(cfg)
-    if (rc := p.get("category_id")) not in (None, ""):
-        if not isinstance(rc, str) or not rc.strip(): raise TagsBatchValidationError("'category_id' ungültig.")
-        sr, nreal, cat = _category_dir({"category_id": rc.strip()}, cfg)
-        return [(sr, cat)], nr, nreal, f" · {cat.get('name') or os.path.basename(sr)}"
     out, seen, blk = [], set(), 0
     for c in (cfg.get("sync_categories") or []):
         if not isinstance(c, dict) or c.get("enabled") is False or not (sub := _cat_sub(c, tid)): continue
         if _has_symlink(rcp := os.path.join(nr, sub), nr, nreal) or not _under(nreal, (cr := os.path.realpath(rcp))) or cr == nreal or not is_path_allowed(cr): blk += 1; continue
         if os.path.isdir(cr) and cr not in seen: seen.add(cr); out.append((cr, c))
     if not out: raise (TagsBatchForbiddenError("Kategorien blockiert.") if blk else TagsBatchValidationError("Keine NAS-Kategorien."))
+    return out, nr, nreal
+
+def _gap_dirs(p: dict, cfg: dict) -> tuple[list[tuple[str, dict]], str, str, str]:
+    if p.get("path") not in (None, ""): raise TagsBatchValidationError("'path' im Familien-Check nicht zulässig.")
+    if (rc := p.get("category_id")) not in (None, ""):
+        if not isinstance(rc, str) or not rc.strip(): raise TagsBatchValidationError("'category_id' ungültig.")
+        nr, _, _ = _nas_root(cfg)
+        sr, nreal, cat = _category_dir({"category_id": rc.strip()}, cfg)
+        return [(sr, cat)], nr, nreal, f" · {cat.get('name') or os.path.basename(sr)}"
+    out, nr, nreal = _all_category_dirs(cfg)
     return out, nr, nreal, ""
 
 def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", err=None) -> dict:
     em = emby if isinstance(emby, dict) else {}
     eid, erat = str(em.get("Id") or "").strip(), str(em.get("OfficialRating") or "").strip()
     cur = _extract_emby_tag_items(em, include_tags_fallback=True) if em else []
-    add = [t for t in tags if t.casefold() not in {x.casefold() for x in cur}]
+    cur_map = {x.casefold(): x for x in cur}
+    add = [t for t in tags if t.casefold() not in cur_map]
+    rem = [cur_map[t.casefold()] for t in tags if t.casefold() in cur_map] if (eid and not err) else []
     ef, nf = parse_fsk_number(erat), (ns or {}).get("fsk")
     fsk, genres = (ef if ef is not None else nf), (_norm_genres(em.get("Genres")) or _norm_genres((ns or {}).get("genres")))
     st = "error" if err else ("not_in_emby" if not eid else ("already_present" if not add else "will_add"))
@@ -214,11 +248,11 @@ def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", 
     hints = ["Ohne FSK blockt Emby diesen Titel trotz Tag."] if fsk is None else [f"Vorgemerkt ({p['name']}): FSK {fsk} > FSK {p['max_fsk']} — erst ab FSK {fsk} sichtbar." for p in profs if p.get("max_fsk") is not None and fsk > p["max_fsk"]]
     pre = fsk is not None and bool(hints)
     if mt == "tvshow" and ef is None and nf is not None: hints.append(SERIES_NFO_FSK_HINT)
-    if mt == "tvshow": hints.append("Serie: Tag auf Serienebene (tvshow); Episoden-FSK gilt weiter.")
-    return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "status": st, "fsk": fsk, "raw_rating": erat or (ns or {}).get("raw_rating"), "missing_fsk": fsk is None, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
+    if mt == "tvshow": hints.append("Serie: Tag gilt für die ganze Serie; Altersfreigaben einzelner Folgen bleiben unverändert.")
+    return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "tags_to_remove": rem, "status": st, "fsk": fsk, "raw_rating": erat or (ns or {}).get("raw_rating"), "missing_fsk": fsk is None, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
 
 
-def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], profs: list[dict], *, offset: int = 0, gap_prof: dict | None = None, only_missing: bool = False) -> dict:
+def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], profs: list[dict], *, offset: int = 0, gap_prof: dict | None = None, presence_filter: str = "all") -> dict:
     if scope not in VALID_SCOPES: raise TagsBatchValidationError(f"Ungültiger Bereich: '{scope}'.")
     is_emby = isinstance(conn, EmbyConnector)
     avail, err = is_emby, (None if is_emby else str(getattr(conn, "reason", "Emby deaktiviert.")))
@@ -290,6 +324,31 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
                 elif c["fsk"] is None: extra_sum["gap_excluded_missing_fsk"] += 1
                 elif c["fsk"] > mf: extra_sum["gap_excluded_above_fsk"] += 1
                 elif c["emby_id"] and c["status"] == "will_add": items.append(c)
+    elif scope == "all_categories":
+        if params.get("path") not in (None, ""): raise TagsBatchValidationError("'path' bei 'all_categories' nicht zulässig.")
+        if params.get("category_id") not in (None, ""): raise TagsBatchValidationError("'category_id' bei 'all_categories' nicht zulässig.")
+        sdirs, nr, nreal = _all_category_dirs(cfg)
+        label = "Alle Kategorien (Bibliothek)"
+        cached, by_id = _lib() if is_emby else ([], {})
+        seen_p, seen_e = set(), set()
+        for sr, _ in sdirs:
+            for l in _scan_nfos(sr, nreal):
+                p = str(l.get("nfo_path") or "").strip(); rp = os.path.realpath(p) if _confined_nfo(p, nreal) else None
+                if rp and rp in seen_p: continue
+                if rp: seen_p.add(rp)
+                mt, title = ("tvshow" if l.get("media_type") == "tvshow" else "movie"), str(l.get("title") or "").strip()
+                eid = conn.resolve_item(rp or p, media_type=mt, title=title, cached_items=cached) if (avail and cached) else None
+                hit = by_id.get(str(eid)) if eid else None
+                if hit:
+                    if str(eid) in seen_e: continue
+                    seen_e.add(str(eid))
+                items.append(_item(title, mt, tags, profs, emby=hit, nfo=rp, ns=l, nreal=nreal, err=err if not avail else None))
+        for it in (cached if avail else []):
+            eid, ep = str(it.get("Id") or "").strip(), str(it.get("Path") or "").strip()
+            if eid and eid not in seen_e and ep:
+                mp = conn.map_emby_to_local_path(ep)
+                if any(_emby_confined(mp, sr, nr, nreal) for sr, _ in sdirs):
+                    seen_e.add(eid); items.append(_emby_only(it, conn, mp, tags, profs, nreal, nr))
     else:
         nr, _, _ = _nas_root(cfg)
         sreal, nreal, cat = _category_dir(params, cfg) if scope == "category" else _confined_dir(params.get("path"), cfg)
@@ -301,15 +360,19 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
             if eid and eid not in seen_e and ep and _emby_confined(mp := conn.map_emby_to_local_path(ep), sreal, nr, nreal):
                 seen_e.add(eid); items.append(_emby_only(it, conn, mp, tags, profs, nreal, nr))
 
-    hidden_already_present = 0
-    if only_missing and scope != "profile_gap":
-        hidden_already_present = sum(1 for i in items if i["status"] == "already_present")
-        items = [i for i in items if i["status"] != "already_present"]
+    hidden_already_present = hidden_missing = 0
+    if scope != "profile_gap":
+        if presence_filter == "missing":
+            hidden_already_present = sum(1 for i in items if i["status"] == "already_present")
+            items = [i for i in items if i["status"] != "already_present"]
+        elif presence_filter == "present":
+            hidden_missing = sum(1 for i in items if not (i["tags_to_remove"] or i["status"] == "error"))
+            items = [i for i in items if i["tags_to_remove"] or i["status"] == "error"]
     items.sort(key=lambda i: (i["title"].casefold(), i["media_type"], i["relative_path"], i["emby_id"] or ""))
     tot, page = len(items), items[offset : offset + MAX_BATCH_ITEMS]
     hm, trunc = (offset + len(page)) < tot, (tot > MAX_BATCH_ITEMS or offset > 0)
     lw = (f"Zeige {offset + 1}–{offset + len(page)} von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block)." if page else f"Zeige 0 von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block).") if trunc else None
-    return {"scope": scope, "scope_label": label, "nas_real": nreal, "emby_available": avail, "emby_error": err, "target_tags": tags, "items": page, "all_items": items, "total_found": tot, "truncated": trunc, "limit_warning": lw, "page_meta": {"offset": offset, "has_more": hm, "hidden_already_present": hidden_already_present, **extra_sum}}
+    return {"scope": scope, "scope_label": label, "nas_real": nreal, "emby_available": avail, "emby_error": err, "target_tags": tags, "items": page, "all_items": items, "total_found": tot, "truncated": trunc, "limit_warning": lw, "page_meta": {"offset": offset, "has_more": hm, "presence_filter": presence_filter, "hidden_already_present": hidden_already_present, "hidden_missing": hidden_missing, **extra_sum}}
 
 
 def _env(res: dict, ok: bool, summary: dict, items: list[dict], extra=None) -> dict:
@@ -319,26 +382,28 @@ def _env(res: dict, ok: bool, summary: dict, items: list[dict], extra=None) -> d
 def preview_tags_batch(params: dict, *, settings: dict | None = None, connector=None) -> dict:
     cfg, pl = (settings if isinstance(settings, dict) else load_settings()), (params or {})
     if not isinstance(pl, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
-    sc, off, om = str(pl.get("scope") or "").strip().lower(), _parse_offset(pl), _parse_only_missing(pl)
+    sc, off, pf = str(pl.get("scope") or "").strip().lower(), _parse_offset(pl), _parse_presence_filter(pl)
     tags, profs, gp = _resolve_gap(pl, cfg) if sc == "profile_gap" else (*_resolve_tags(pl, cfg), None)
-    res = _resolve_scope(sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg), tags, profs, offset=off, gap_prof=gp, only_missing=om)
+    res = _resolve_scope(sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg), tags, profs, offset=off, gap_prof=gp, presence_filter=pf)
     its = res["items"]
-    return _env(res, True, {**res["page_meta"], **{k: sum(1 for i in its if i["status"] == k) for k in ("will_add", "already_present", "not_in_emby", "error")}, "prebooked": sum(1 for i in its if i.get("prebooked")), "missing_fsk": sum(1 for i in its if i.get("missing_fsk")), "available_genres": _avail_genres(its)}, its)
+    return _env(res, True, {**res["page_meta"], **{k: sum(1 for i in its if i["status"] == k) for k in ("will_add", "already_present", "not_in_emby", "error")}, "removable": sum(1 for i in its if i.get("tags_to_remove")), "prebooked": sum(1 for i in its if i.get("prebooked")), "missing_fsk": sum(1 for i in its if i.get("missing_fsk")), "available_genres": _avail_genres(its)}, its)
 
 
-def _mirror_tvshow_nfo(p: str | None, to_add: list[str], *, nreal: str) -> dict:
+def _mirror_tvshow_nfo(p: str | None, tag_vals: list[str], *, nreal: str, remove: bool = False) -> dict:
     r = lambda ok, st, msg=None, err=None: {"nfo_ok": ok, "nfo_status": st, "nfo_message": msg, "nfo_error": err}
-    if not _confined_nfo(p, nreal, tv=True): return r(False, "missing", err="Emby OK, tvshow.nfo fehlt.")
+    verb = "entfernt" if remove else "gespeichert"
+    if not _confined_nfo(p, nreal, tv=True): return r(False, "missing", err=f"In Emby {verb}, aber tvshow.nfo fehlt.")
+    patch_field = "tags_remove" if remove else "tags_add"
     for a in range(2):
         try:
-            if (fp := make_nfo_fingerprint(p)) is None: return r(False, "missing", err="Emby OK, tvshow.nfo fehlt.")
-            ok_p, m = patch_nfo_fields(p, {"tags_add": to_add}, expected_fingerprint=fp, create_backup=True, allow_clear=False)
-            return r(ok_p, "synced" if ok_p else "error", m if ok_p else None, None if ok_p else f"Emby OK, tvshow.nfo: {m}")
+            if (fp := make_nfo_fingerprint(p)) is None: return r(False, "missing", err=f"In Emby {verb}, aber tvshow.nfo fehlt.")
+            ok_p, m = patch_nfo_fields(p, {patch_field: tag_vals}, expected_fingerprint=fp, create_backup=True, allow_clear=False)
+            return r(ok_p, "synced" if ok_p else "error", m if ok_p else None, None if ok_p else f"In Emby {verb}, aber tvshow.nfo: {m}")
         except NfoConflictError as e:
             if a == 0: continue
-            return r(False, "error", err=f"Emby OK, tvshow.nfo-Konflikt: {e}")
-        except OSError as e: return r(False, "error", err=f"Emby OK, tvshow.nfo: {e}")
-    return r(False, "error", err="Emby OK, tvshow.nfo fehlgeschlagen.")
+            return r(False, "error", err=f"In Emby {verb}, aber tvshow.nfo-Konflikt: {e}")
+        except OSError as e: return r(False, "error", err=f"In Emby {verb}, aber tvshow.nfo: {e}")
+    return r(False, "error", err=f"In Emby {verb}, aber tvshow.nfo fehlgeschlagen.")
 
 
 def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=None) -> dict:
@@ -346,19 +411,47 @@ def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=No
     if not isinstance(pl, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
     sc = str(pl.get("scope") or "").strip().lower()
     tags, profs, gp = _resolve_gap(pl, cfg) if sc == "profile_gap" else (*_resolve_tags(pl, cfg), None)
-    eids = set(el) if (el := _validate_eids(pl)) is not None else None
+    add_list, rem_list = _validate_apply_ids(pl, sc, tags)
     conn = connector if connector is not None else get_media_server_connector(cfg)
     res = _resolve_scope(sc, pl, cfg, conn, tags, profs, offset=0, gap_prof=gp)
     key, out, seen_w, targets = getattr(conn, "api_key", None), [], set(), []
-    for x in (res["all_items"] if eids is not None else res["items"]):
-        xe = x.get("emby_id") or ""
-        if (eids is not None and xe not in eids) or (xe and xe in seen_w): continue
-        if xe: seen_w.add(xe)
-        targets.append(x)
-        if len(targets) >= MAX_BATCH_ITEMS: break
-    for it in targets:
-        row = {k: it[k] for k in ("title", "media_type", "emby_id", "nfo_path", "relative_path")} | {"target_tags": list(tags), "added_tags": [], "hints": list(it["hints"]), "emby_ok": False, "nfo_ok": None, "nfo_status": "skipped", "nfo_message": None, "nfo_error": None, "error": None}
-        if (st := it["status"]) != "will_add":
+    if rem_list is None:
+        eids = set(add_list) if add_list is not None else None
+        for x in (res["all_items"] if eids is not None else res["items"]):
+            xe = x.get("emby_id") or ""
+            if (eids is not None and xe not in eids) or (xe and xe in seen_w): continue
+            if xe: seen_w.add(xe)
+            targets.append((x, "add"))
+            if len(targets) >= MAX_BATCH_ITEMS: break
+    else:
+        add_set, rem_set = set(add_list or ()), set(rem_list)
+        for x in res["all_items"]:
+            xe = x.get("emby_id") or ""
+            if not xe or xe in seen_w: continue
+            if xe in add_set: seen_w.add(xe); targets.append((x, "add"))
+            elif xe in rem_set: seen_w.add(xe); targets.append((x, "remove"))
+            if len(targets) >= MAX_BATCH_ITEMS: break
+
+    for it, action in targets:
+        row = {k: it[k] for k in ("title", "media_type", "emby_id", "nfo_path", "relative_path")} | {"target_tags": list(tags), "added_tags": [], "removed_tags": [], "hints": list(it["hints"]), "emby_ok": False, "nfo_ok": None, "nfo_status": "skipped", "nfo_message": None, "nfo_error": None, "error": None}
+        st = it["status"]
+        if action == "remove":
+            if st == "error":
+                out.append({**row, "status": "error", "error": it["error"] or res["emby_error"] or "Emby offline."}); continue
+            to_rem = list(it["tags_to_remove"])
+            if not to_rem:
+                out.append({**row, "status": "not_present", "emby_ok": True, "removed_tags": [], "nfo_message": "Tag nicht vorhanden."}); continue
+            try: api = conn.remove_item_tags(it["emby_id"], to_rem)
+            except Exception as e: out.append({**row, "status": "error", "error": sanitize_emby_error_safe(e, key)}); continue
+            if not isinstance(api, dict) or not api.get("ok") or not api.get("verified"):
+                out.append({**row, "status": "error", "error": sanitize_emby_error_safe((api or {}).get("error") or (api or {}).get("reason") or "Änderung konnte in Emby nicht bestätigt werden.", key)}); continue
+            if it["media_type"] == "tvshow":
+                nr = _mirror_tvshow_nfo(it["nfo_path"], to_rem, nreal=res["nas_real"], remove=True)
+                out.append({**row, **nr, "status": "removed" if nr["nfo_ok"] else "removed_nfo_warning", "emby_ok": True, "removed_tags": to_rem, "error": nr["nfo_error"]})
+            else:
+                out.append({**row, "status": "removed", "emby_ok": True, "removed_tags": to_rem, "nfo_ok": True, "nfo_status": "emby_managed", "nfo_message": "movie.nfo speichert Emby."})
+            continue
+        if st != "will_add":
             row["status"] = st
             if st == "error": row["error"] = it["error"] or res["emby_error"] or "Emby offline."
             elif st == "not_in_emby": row["error"] = "Nicht in Emby."
@@ -368,12 +461,12 @@ def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=No
         try: api = conn.add_item_tags(it["emby_id"], to_add)
         except Exception as e: out.append({**row, "status": "error", "error": sanitize_emby_error_safe(e, key)}); continue
         if not isinstance(api, dict) or not api.get("ok") or not api.get("verified"):
-            out.append({**row, "status": "error", "error": sanitize_emby_error_safe((api or {}).get("error") or (api or {}).get("reason") or "Read-back fehlgeschlagen.", key)}); continue
+            out.append({**row, "status": "error", "error": sanitize_emby_error_safe((api or {}).get("error") or (api or {}).get("reason") or "Änderung konnte in Emby nicht bestätigt werden.", key)}); continue
         if it["media_type"] == "tvshow":
             nr = _mirror_tvshow_nfo(it["nfo_path"], to_add, nreal=res["nas_real"])
             out.append({**row, **nr, "status": "applied" if nr["nfo_ok"] else "applied_nfo_warning", "emby_ok": True, "added_tags": to_add, "error": nr["nfo_error"]})
         else:
             out.append({**row, "status": "applied", "emby_ok": True, "added_tags": to_add, "nfo_ok": True, "nfo_status": "emby_managed", "nfo_message": "movie.nfo speichert Emby."})
-    cnt = {k: sum(1 for r in out if r["status"] == k) for k in ("applied", "applied_nfo_warning", "already_present", "not_in_emby", "error")}
-    log_message(f"🏷️ [Tags-Batch] {res['scope_label']}: {cnt['applied']} ok, {cnt['applied_nfo_warning']} NFO, {cnt['already_present']} vorh., {cnt['error']} Err.")
-    return _env(res, bool(res["emby_available"] and cnt["error"] == 0), {**cnt, "emby_succeeded": cnt["applied"] + cnt["applied_nfo_warning"], "nfo_synced": sum(1 for r in out if r["nfo_status"] == "synced"), "nfo_failed": sum(1 for r in out if r["nfo_status"] in ("missing", "error"))}, out, {"partial": bool(cnt["error"] or cnt["applied_nfo_warning"]), "failed_items": [r for r in out if r["status"] in ("error", "applied_nfo_warning")]})
+    cnt = {k: sum(1 for r in out if r["status"] == k) for k in ("applied", "applied_nfo_warning", "already_present", "removed", "removed_nfo_warning", "not_present", "not_in_emby", "error")}
+    log_message(f"🏷️ [Stapel-Tagging] {res['scope_label']}: {cnt['applied'] + cnt['applied_nfo_warning']} ergänzt ({cnt['applied_nfo_warning']} NFO-Hinweis), {cnt['removed'] + cnt['removed_nfo_warning']} entfernt ({cnt['removed_nfo_warning']} NFO-Hinweis), {cnt['already_present']} bereits vorhanden, {cnt['not_present']} nicht vorhanden, {cnt['error']} Fehler.")
+    return _env(res, bool(res["emby_available"] and cnt["error"] == 0), {**cnt, "emby_succeeded": cnt["applied"] + cnt["applied_nfo_warning"] + cnt["removed"] + cnt["removed_nfo_warning"], "nfo_synced": sum(1 for r in out if r["nfo_status"] == "synced"), "nfo_failed": sum(1 for r in out if r["nfo_status"] in ("missing", "error"))}, out, {"partial": bool(cnt["error"] or cnt["applied_nfo_warning"] or cnt["removed_nfo_warning"]), "failed_items": [r for r in out if r["status"] in ("error", "applied_nfo_warning", "removed_nfo_warning")]})
