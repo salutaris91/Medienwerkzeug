@@ -3113,3 +3113,19 @@ Nach dem Live-Rollout von `ROADMAP #126` (`v162`) bündelt dieses Folge-Item die
 
 ### Aufwand (grob)
 Klein bis mittel (Teil 1–3: UX-Texte, Verwaltungs-Dialog-Brücke analog *Sammlungen*, Checkbox-Abwahl + `emby_ids`-Bindung & Trichter-Filter inkl. `Genres`; Teil 4: gepagter Profil-Lücken-Scope inkl. Serien-`OfficialRating`-Prüfung).
+
+---
+
+## 128. Stapel-Tagging „Tag im Mittelpunkt“ & gezieltes Entfernen
+
+- [ ] **Status:** in Arbeit (2026-12-27 — **E1 Backend umgesetzt:** `EmbyConnector.remove_item_tags()` mit `POST /emby/Items/{id}/Tags/Delete` & verpflichtendem `TagItems`-Read-back über gemeinsamen `_mutate_item_tags()`-Helfer im `7105`-Zeilen-Budget + No-op in `NullMediaServerConnector`; gezieltes, byte-genaues `<tag>`-Entfernen `tags_remove` in `gui/core/nfo_mutation.py`; neuer Scope `all_categories`, Pre-Slice-Filter `presence_filter` (`all`/`missing`/`present`), `tags_to_remove`, `summary.hidden_missing`/`removable` sowie kombiniertes & reines Entfernen via `remove_emby_ids` mit 1-Tag-Schranke und `profile_gap`-Sperre in `gui/core/tags_batch.py`; `API.md` & Backend-Tests `tests/test_roadmap_128_tags_remove_and_centered.py`; **E2 Frontend folgt**)
+
+**Ausgangslage & Ziel:**
+Nach dem Live-Rollout von `v165` (`ROADMAP #127`) rückt das Stapel-Tagging das gewählte **Tag in den Mittelpunkt**:
+
+1. **Sichtbare Emby-Tags & bibliotheksweiter Scope (`all_categories`):** Alle vorhandenen Emby-Tags auf einen Blick sichtbar und per 1 Klick wählbar; bibliotheksweiter Blick über sämtliche aktiven, konfinierten NAS-Kategorien statt nur einzelner Sammlungen/Kategorien/Ordner.
+2. **Pre-Slice-Filter (`presence_filter`):** Vor dem `MAX_BATCH_ITEMS = 200`-Schnitt umschaltbar zwischen *Titel mit diesem Tag* (`present`), *Titel ohne dieses Tag* (`missing`) und *Alle Titel* (`all`), abwärtskompatibel zu `only_missing`.
+3. **Sicheres gezieltes Ergänzen & Entfernen ohne Modus-Umschalter:** Gezieltes Entfernen per `remove_emby_ids` streng geschützt durch 1-Tag-Schranke (`len(tags) == 1`), Sperre im `profile_gap`-Familien-Check, verpflichtendes Emby-`TagItems`-Read-back, byte-genaues `tvshow.nfo`-Spiegeln mit `.bak`-Backup (`movie.nfo` unberührt) und (in E2) explizite `+`/`−`-Zeilenaktionen mit Inline-Bestätigung.
+
+### Aufwand (grob)
+Klein bis mittel (E1: Emby `Tags/Delete` + Read-back, byte-genaues NFO `tags_remove`, `all_categories`, `presence_filter` & kombiniertes Apply; E2: „Tag im Mittelpunkt“-Dialog, sichtbare Emby-Tags, 3-Wege-Filter, `+`/`−`-Zeilenaktionen & Inline-Bestätigung).

@@ -297,6 +297,7 @@ class NullMediaServerConnector:
     def fetch_existing_tags(self) -> list[str]: return []
     def get_item_tags(self, emby_id: str) -> list[str]: return []
     def add_item_tags(self, emby_id: str, tags: list[str]) -> dict: return {"ok": False, "skipped": True, "verified": False, "reason": self.reason, "error": self.reason}
+    def remove_item_tags(self, emby_id: str, tags: list[str]) -> dict: return self.add_item_tags(emby_id, tags)
 
 
 class EmbyConnector:
@@ -417,21 +418,20 @@ class EmbyConnector:
             raise EmbyConnectionError("Ungültige Item-Antwort vom Emby-Server.")
         return _extract_emby_tag_items(dto, include_tags_fallback=True)
 
-    def add_item_tags(self, emby_id: str, tags: list[str]) -> dict:
-        """Additively assign tags via ``POST /emby/Items/{id}/Tags/Add`` with mandatory ``TagItems`` read-back."""
+    def _mutate_item_tags(self, emby_id: str, tags: list[str], *, remove: bool = False) -> dict:
+        """Add or remove item tags via ``Tags/Add`` or ``Tags/Delete`` with mandatory ``TagItems`` read-back."""
         clean_id, clean_tags = _validate_emby_item_id(emby_id), _normalize_emby_tags_input(tags)
-        if not clean_tags:
-            return {"ok": True, "skipped": True, "verified": True, "emby_id": clean_id, "added": [], "missing": [], "tags": []}
-        self.client.request_json("POST", f"/emby/Items/{clean_id}/Tags/Add", json_body={"Tags": [{"Name": tag} for tag in clean_tags]})
+        op_k, fail_k = ("removed", "remaining") if remove else ("added", "missing")
+        if not clean_tags: return {"ok": True, "skipped": True, "verified": True, "emby_id": clean_id, op_k: [], fail_k: [], "tags": []}
+        self.client.request_json("POST", f"/emby/Items/{clean_id}/Tags/{'Delete' if remove else 'Add'}", json_body={"Tags": [{"Name": t} for t in clean_tags]})
         dto = self.client.request_json("GET", f"/emby/Users/{self._get_admin_user_id()}/Items/{clean_id}")
-        if not isinstance(dto, dict):
-            return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, "missing": clean_tags, "tags": [], "error": "Emby lieferte beim Read-back keine gültige Item-Antwort."}
-        confirmed = _extract_emby_tag_items(dto)
-        confirmed_cf = {tag.casefold() for tag in confirmed}
-        missing = [tag for tag in clean_tags if tag.casefold() not in confirmed_cf]
-        if missing:
-            return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, "missing": missing, "tags": confirmed, "error": f"Emby hat im Read-back nicht alle Tags in TagItems bestätigt: {', '.join(missing)}"}
-        return {"ok": True, "verified": True, "emby_id": clean_id, "added": clean_tags, "missing": [], "tags": confirmed}
+        if not isinstance(dto, dict): return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, fail_k: clean_tags, "tags": [], "error": "Emby lieferte beim Read-back keine gültige Item-Antwort."}
+        confirmed = _extract_emby_tag_items(dto); confirmed_cf = {x.casefold() for x in confirmed}
+        failed = [t for t in clean_tags if (t.casefold() in confirmed_cf) == remove]
+        if failed: return {"ok": False, "verified": False, "emby_id": clean_id, "requested": clean_tags, fail_k: failed, "tags": confirmed, "error": f"Emby hat im Read-back nicht alle Tags {'aus TagItems entfernt' if remove else 'in TagItems bestätigt'}: {', '.join(failed)}"}
+        return {"ok": True, "verified": True, "emby_id": clean_id, op_k: clean_tags, fail_k: [], "tags": confirmed}
+    def add_item_tags(self, emby_id: str, tags: list[str]) -> dict: return self._mutate_item_tags(emby_id, tags, remove=False)
+    def remove_item_tags(self, emby_id: str, tags: list[str]) -> dict: return self._mutate_item_tags(emby_id, tags, remove=True)
 
     def resolve_item(self, local_path: str, *, media_type: str | None = None, title: str = "", cached_items: list[dict] | None = None) -> str | None:
         if not local_path:
