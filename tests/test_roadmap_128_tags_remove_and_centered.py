@@ -534,5 +534,34 @@ class TestE1AK5Docs(unittest.TestCase):
         self.assertIn("E1 Backend", sec128)
 
 
+class TestE3AK3BackendEverydayLanguage(_TagsBatch128Base):
+    def test_everyday_wording_notes_errors_and_logs(self):
+        self.assertNotIn("additiv", tb.NFO_ASYMMETRY_NOTE.lower())
+        self.assertIn("movie.nfo", tb.NFO_ASYMMETRY_NOTE)
+        self.assertIn("tvshow.nfo", tb.NFO_ASYMMETRY_NOTE)
+
+        with patch.object(ek.EmbyConnector, "fetch_library_items_with_tags", return_value=[]):
+            gap_err = self._post("apply", {"scope": "profile_gap", "profile_id": "leon", "remove_emby_ids": ["e1"]})
+        self.assertEqual(gap_err.status_code, 400)
+        self.assertNotIn("profile_gap", gap_err.get_json()["error"])
+
+        _wb(f"{self.serien}/Bluey/tvshow.nfo", b"<tvshow><title>Bluey</title><tag>kind-leon</tag></tvshow>")
+        lib = [
+            _em("s-miss", "Series", "NoNfoShow", f"{self.serien}/NoNfo", "DE-0", ["kind-leon"]),
+            _em("s-rb", "Series", "ReadbackFail", f"{self.serien}/Bluey", "DE-0", ["kind-leon"]),
+        ]
+        logs = []
+        with patch.object(ek.EmbyConnector, "fetch_library_items_with_tags", return_value=lib), \
+                patch.object(ek.EmbyConnector, "remove_item_tags", side_effect=lambda eid, tags: (
+                    {"ok": False, "verified": False} if eid == "s-rb" else {"ok": True, "verified": True, "emby_id": eid, "removed": tags, "remaining": [], "tags": []}
+                )), \
+                patch.object(tb, "log_message", side_effect=logs.append):
+            res = self._post("apply", {"scope": "all_categories", "tags": ["kind-leon"], "remove_emby_ids": ["s-miss", "s-rb"]}).get_json()
+        by_id = {r["emby_id"]: r for r in res["items"]}
+        self.assertEqual(by_id["s-miss"]["nfo_error"], "In Emby gespeichert, aber tvshow.nfo fehlt.")
+        self.assertEqual(by_id["s-rb"]["error"], "Änderung konnte in Emby nicht bestätigt werden.")
+        self.assertTrue(any(m.startswith("🏷️ [Stapel-Tagging]") and "entfernt" in m and "Fehler" in m for m in logs))
+
+
 if __name__ == "__main__":
     unittest.main()

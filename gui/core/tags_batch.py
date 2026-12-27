@@ -14,7 +14,7 @@ from gui.core.persistence import load_settings, normalize_quick_tags, normalize_
 MAX_BATCH_ITEMS = 200
 VALID_SCOPES = ("collection", "category", "folder", "profile_gap", "all_categories")
 VALID_PRESENCE_FILTERS = ("all", "missing", "present")
-NFO_ASYMMETRY_NOTE = "Additiv: Filme speichert Emby selbst in movie.nfo; Serien spiegelt Medienwerkzeug additiv in tvshow.nfo (ohne Staffel-/Episoden-NFOs)."
+NFO_ASYMMETRY_NOTE = "Bestehende fremde Tags bleiben unberührt. Filme speichert Emby selbst in movie.nfo; bei Serien aktualisiert Medienwerkzeug die tvshow.nfo mit (mit .bak-Sicherungskopie, ohne Staffel-/Episoden-NFOs)."
 SERIES_NFO_FSK_HINT, _CTRL_RE = "FSK aus lokaler tvshow.nfo gelesen — in Emby ggf. prüfen.", re.compile(r"[\x00-\x1f\x7f]")
 _FSK_RE, _FSK_PRE, _FSK_OK = re.compile(r"(?:(?:DE|GER|FSK)\s*[-:]?\s*)?(0|6|12|16|18)\+?", re.I), re.compile(r"(?:DE|FSK)\s*[-:]?\s*(0|6|12|16|18)\b", re.I), frozenset({0, 6, 12, 16, 18})
 
@@ -178,7 +178,7 @@ def _validate_apply_ids(p: dict, scope: str, tags: list[str]) -> tuple[list[str]
     if raw_rem is None:
         return (_validate_id_list(raw_add, "emby_ids") if raw_add is not None else None), None
     if scope == "profile_gap":
-        raise TagsBatchValidationError("Entfernen ist im Familien-Check ('profile_gap') nicht erlaubt.")
+        raise TagsBatchValidationError("Entfernen ist im Familien-Check nicht erlaubt.")
     if len(tags) != 1:
         raise TagsBatchValidationError("Gezieltes Entfernen ist nur bei genau einem gewählten Tag erlaubt.")
     rem_ids = _validate_id_list(raw_rem, "remove_emby_ids")
@@ -248,7 +248,7 @@ def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", 
     hints = ["Ohne FSK blockt Emby diesen Titel trotz Tag."] if fsk is None else [f"Vorgemerkt ({p['name']}): FSK {fsk} > FSK {p['max_fsk']} — erst ab FSK {fsk} sichtbar." for p in profs if p.get("max_fsk") is not None and fsk > p["max_fsk"]]
     pre = fsk is not None and bool(hints)
     if mt == "tvshow" and ef is None and nf is not None: hints.append(SERIES_NFO_FSK_HINT)
-    if mt == "tvshow": hints.append("Serie: Tag auf Serienebene (tvshow); Episoden-FSK gilt weiter.")
+    if mt == "tvshow": hints.append("Serie: Tag gilt für die ganze Serie; Altersfreigaben einzelner Folgen bleiben unverändert.")
     return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "tags_to_remove": rem, "status": st, "fsk": fsk, "raw_rating": erat or (ns or {}).get("raw_rating"), "missing_fsk": fsk is None, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
 
 
@@ -391,18 +391,18 @@ def preview_tags_batch(params: dict, *, settings: dict | None = None, connector=
 
 def _mirror_tvshow_nfo(p: str | None, tag_vals: list[str], *, nreal: str, remove: bool = False) -> dict:
     r = lambda ok, st, msg=None, err=None: {"nfo_ok": ok, "nfo_status": st, "nfo_message": msg, "nfo_error": err}
-    if not _confined_nfo(p, nreal, tv=True): return r(False, "missing", err="Emby OK, tvshow.nfo fehlt.")
+    if not _confined_nfo(p, nreal, tv=True): return r(False, "missing", err="In Emby gespeichert, aber tvshow.nfo fehlt.")
     patch_field = "tags_remove" if remove else "tags_add"
     for a in range(2):
         try:
-            if (fp := make_nfo_fingerprint(p)) is None: return r(False, "missing", err="Emby OK, tvshow.nfo fehlt.")
+            if (fp := make_nfo_fingerprint(p)) is None: return r(False, "missing", err="In Emby gespeichert, aber tvshow.nfo fehlt.")
             ok_p, m = patch_nfo_fields(p, {patch_field: tag_vals}, expected_fingerprint=fp, create_backup=True, allow_clear=False)
-            return r(ok_p, "synced" if ok_p else "error", m if ok_p else None, None if ok_p else f"Emby OK, tvshow.nfo: {m}")
+            return r(ok_p, "synced" if ok_p else "error", m if ok_p else None, None if ok_p else f"In Emby gespeichert, aber tvshow.nfo: {m}")
         except NfoConflictError as e:
             if a == 0: continue
-            return r(False, "error", err=f"Emby OK, tvshow.nfo-Konflikt: {e}")
-        except OSError as e: return r(False, "error", err=f"Emby OK, tvshow.nfo: {e}")
-    return r(False, "error", err="Emby OK, tvshow.nfo fehlgeschlagen.")
+            return r(False, "error", err=f"In Emby gespeichert, aber tvshow.nfo-Konflikt: {e}")
+        except OSError as e: return r(False, "error", err=f"In Emby gespeichert, aber tvshow.nfo: {e}")
+    return r(False, "error", err="In Emby gespeichert, aber tvshow.nfo fehlgeschlagen.")
 
 
 def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=None) -> dict:
@@ -443,7 +443,7 @@ def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=No
             try: api = conn.remove_item_tags(it["emby_id"], to_rem)
             except Exception as e: out.append({**row, "status": "error", "error": sanitize_emby_error_safe(e, key)}); continue
             if not isinstance(api, dict) or not api.get("ok") or not api.get("verified"):
-                out.append({**row, "status": "error", "error": sanitize_emby_error_safe((api or {}).get("error") or (api or {}).get("reason") or "Read-back fehlgeschlagen.", key)}); continue
+                out.append({**row, "status": "error", "error": sanitize_emby_error_safe((api or {}).get("error") or (api or {}).get("reason") or "Änderung konnte in Emby nicht bestätigt werden.", key)}); continue
             if it["media_type"] == "tvshow":
                 nr = _mirror_tvshow_nfo(it["nfo_path"], to_rem, nreal=res["nas_real"], remove=True)
                 out.append({**row, **nr, "status": "removed" if nr["nfo_ok"] else "removed_nfo_warning", "emby_ok": True, "removed_tags": to_rem, "error": nr["nfo_error"]})
@@ -460,12 +460,12 @@ def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=No
         try: api = conn.add_item_tags(it["emby_id"], to_add)
         except Exception as e: out.append({**row, "status": "error", "error": sanitize_emby_error_safe(e, key)}); continue
         if not isinstance(api, dict) or not api.get("ok") or not api.get("verified"):
-            out.append({**row, "status": "error", "error": sanitize_emby_error_safe((api or {}).get("error") or (api or {}).get("reason") or "Read-back fehlgeschlagen.", key)}); continue
+            out.append({**row, "status": "error", "error": sanitize_emby_error_safe((api or {}).get("error") or (api or {}).get("reason") or "Änderung konnte in Emby nicht bestätigt werden.", key)}); continue
         if it["media_type"] == "tvshow":
             nr = _mirror_tvshow_nfo(it["nfo_path"], to_add, nreal=res["nas_real"])
             out.append({**row, **nr, "status": "applied" if nr["nfo_ok"] else "applied_nfo_warning", "emby_ok": True, "added_tags": to_add, "error": nr["nfo_error"]})
         else:
             out.append({**row, "status": "applied", "emby_ok": True, "added_tags": to_add, "nfo_ok": True, "nfo_status": "emby_managed", "nfo_message": "movie.nfo speichert Emby."})
     cnt = {k: sum(1 for r in out if r["status"] == k) for k in ("applied", "applied_nfo_warning", "already_present", "removed", "removed_nfo_warning", "not_present", "not_in_emby", "error")}
-    log_message(f"🏷️ [Tags-Batch] {res['scope_label']}: +{cnt['applied']} ok/{cnt['applied_nfo_warning']} NFO, -{cnt['removed']} ok/{cnt['removed_nfo_warning']} NFO, {cnt['already_present']} vorh., {cnt['not_present']} fehlt, {cnt['error']} Err.")
+    log_message(f"🏷️ [Stapel-Tagging] {res['scope_label']}: {cnt['applied'] + cnt['applied_nfo_warning']} ergänzt ({cnt['applied_nfo_warning']} NFO-Hinweis), {cnt['removed'] + cnt['removed_nfo_warning']} entfernt ({cnt['removed_nfo_warning']} NFO-Hinweis), {cnt['already_present']} bereits vorhanden, {cnt['not_present']} nicht vorhanden, {cnt['error']} Fehler.")
     return _env(res, bool(res["emby_available"] and cnt["error"] == 0), {**cnt, "emby_succeeded": cnt["applied"] + cnt["applied_nfo_warning"] + cnt["removed"] + cnt["removed_nfo_warning"], "nfo_synced": sum(1 for r in out if r["nfo_status"] == "synced"), "nfo_failed": sum(1 for r in out if r["nfo_status"] in ("missing", "error"))}, out, {"partial": bool(cnt["error"] or cnt["applied_nfo_warning"] or cnt["removed_nfo_warning"]), "failed_items": [r for r in out if r["status"] in ("error", "applied_nfo_warning", "removed_nfo_warning")]})

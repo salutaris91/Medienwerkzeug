@@ -77,7 +77,7 @@ test('E3-AK3 & E3-AK4: Facade/CSS/A11y, dry-run->apply, partial failures, Esc/fo
   const cb = $('tags-batch-profiles-list').querySelector('input'); cb.checked = true; cb.dispatchEvent('change');
   await ctrl.runPreview();
   assert.deepEqual([reqs.at(-1).u, reqs.at(-1).body.tags, appBtn.disabled], ['/api/nas/tags-batch/preview', ['kind-leon'], false]);
-  assert.match($('tags-batch-count-will-add').textContent, /Werden ergänzt: 2/);
+  assert.match($('tags-batch-count-will-add').textContent, /Ohne Tag: 2/);
   assert.match($('tags-batch-list').textContent, /Status: Wird ergänzt.*Vorgemerkt \(Leon\).*Serienebene/s);
   sc.value = 'category'; sc.dispatchEvent('change'); assert.equal(appBtn.disabled, true);
   sc.value = 'collection'; sc.dispatchEvent('change');

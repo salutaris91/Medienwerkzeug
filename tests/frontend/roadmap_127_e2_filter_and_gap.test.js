@@ -60,12 +60,12 @@ test('E2-AK3 & E2-AK4: Filters, checkboxes, emby_ids, paging, Familien-Check, CS
   $('btn-tags-batch-filter-reset').dispatchEvent('click'); assert.equal($('tags-batch-filter-genres').children[0].getAttribute('data-genre-mode'), 'off');
   $('tags-batch-filter-fsk').value = '6'; $('tags-batch-filter-fsk').dispatchEvent('change');
   assert.deepEqual([ctrl.getSelectedItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [['m1'], true]);
-  assert.match($('tags-batch-selection-count').textContent, /1 von 2 im Block ausgewählt.*Auto.*1 von 3 sichtbar/);
+  assert.match($('tags-batch-selection-count').textContent, /Geplant: \+1 von 2 im Block zum Ergänzen gewählt.*1 von 3 sichtbar/);
   $('btn-tags-batch-filter-reset').dispatchEvent('click');
   $('btn-tags-batch-select-visible').dispatchEvent('click');
   $('tags-batch-filter-fsk').value = '6'; $('tags-batch-filter-fsk').dispatchEvent('change');
   assert.equal($('tags-batch-hidden-selected-warn').classList.contains('hidden'), false);
-  assert.match($('tags-batch-selection-count').textContent, /2 von 2 im Block ausgewählt.*Manuell.*1 von 3 sichtbar.*1 ausgefiltert/);
+  assert.match($('tags-batch-selection-count').textContent, /Geplant: \+2 von 2 im Block zum Ergänzen gewählt.*1 von 3 sichtbar.*1 ausgefiltert/);
   $('btn-tags-batch-select-only-visible').dispatchEvent('click');
   assert.deepEqual([ctrl.getSelectedItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [['m1'], true]);
   $('btn-tags-batch-deselect-visible').dispatchEvent('click'); assert.equal($('btn-tags-batch-apply').disabled, true);

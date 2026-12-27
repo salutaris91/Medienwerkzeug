@@ -26,10 +26,10 @@ function minDom(html = '') {
       classList: { add: (...a) => a.forEach((c) => cls.add(c)), remove: (...a) => a.forEach((c) => cls.delete(c)), toggle: (c, f) => { const on = f === undefined ? !cls.has(c) : Boolean(f); on ? cls.add(c) : cls.delete(c); return on; }, contains: (c) => cls.has(c) },
       setAttribute(k, v) { const sv = String(v); at.set(k, sv); if (k === 'id' || k === 'type' || k === 'value') el[k] = sv; else if (k === 'class') el.className = sv; else if (k === 'disabled' || k === 'checked' || k === 'open') el[k] = true; },
       getAttribute: (k) => at.get(k) ?? null, removeAttribute(k) { at.delete(k); if (k === 'disabled' || k === 'open') el[k] = false; },
-      _all: (p) => all(el, p), focus() {},
+      _all: (p) => all(el, p), focus() { if (el._doc) el._doc.activeElement = el; },
       querySelector(s) { const m = String(s || '').trim(); return all(el, (c) => m.startsWith('#') ? c.id === m.slice(1) : m.startsWith('.') ? c.classList.contains(m.slice(1)) : c.tagName.toLowerCase() === m.toLowerCase())[0] || null; },
       querySelectorAll(s) { const m = String(s || '').trim(); return all(el, (c) => m.startsWith('#') ? c.id === m.slice(1) : m.startsWith('.') ? c.classList.contains(m.slice(1)) : c.tagName.toLowerCase() === m.toLowerCase()); },
-      appendChild(c) { c.parentNode = el; el.children.push(c); if (el.tagName === 'SELECT' && c.tagName === 'OPTION' && (!el.value || c.getAttribute('selected') !== null)) el.value = c.value; reg(c); return c; },
+      appendChild(c) { c.parentNode = el; c._doc ||= el._doc; el.children.push(c); if (el.tagName === 'SELECT' && c.tagName === 'OPTION' && (!el.value || c.getAttribute('selected') !== null)) el.value = c.value; reg(c); return c; },
       removeChild(c) { const i = el.children.indexOf(c); if (i >= 0) { el.children.splice(i, 1); c.parentNode = null; } return c; },
       remove() { el.parentNode?.removeChild?.(el); },
       addEventListener(ev, f) { (ls[ev] = ls[ev] || []).push(f); },
@@ -47,14 +47,15 @@ function minDom(html = '') {
       st.at(-1).appendChild(el); if (!VOID.has(t)) st.push(el);
     }
   };
-  const body = mk('body'); parse(body, html);
-  return {
-    body, createElement: mk, getElementById: (id) => byId.get(id) || null,
-    querySelector: (s) => body.querySelector(s), querySelectorAll: (s) => body.querySelectorAll(s),
+  const doc = {
+    body: null, activeElement: null, createElement: (t) => { const e = mk(t); e._doc = doc; return e; }, getElementById: (id) => byId.get(id) || null,
+    querySelector: (s) => doc.body.querySelector(s), querySelectorAll: (s) => doc.body.querySelectorAll(s),
     addEventListener(ev, f) { (dLs[ev] = dLs[ev] || []).push(f); },
     removeEventListener(ev, f) { dLs[ev] = (dLs[ev] || []).filter((x) => x !== f); },
     fireKey(key) { (dLs.keydown || []).slice().forEach((f) => f({ type: 'keydown', key, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} })); },
   };
+  const body = mk('body'); body._doc = doc; doc.body = body; parse(body, html);
+  return doc;
 }
 
 const html = rd('gui/static/index.html');
@@ -159,7 +160,8 @@ test('E2-AK1: Tag-centered layout, visible Emby tags (XSS & offline fallback), m
 
   // Idle guide & details note
   assert.match($('tags-batch-list').textContent, /Tag oder Profil wählen.*Bereich wählen.*Gezielt ergänzen oder entfernen/s);
-  assert.match($('tags-batch-asymmetry-note').textContent, /additiv[\s\S]*movie\.nfo[\s\S]*tvshow\.nfo/);
+  assert.match($('tags-batch-asymmetry-note').textContent, /Emby[\s\S]*movie\.nfo[\s\S]*tvshow\.nfo/);
+  assert.equal(/additiv|NFO-Saver/i.test($('tags-batch-asymmetry-note').textContent), false);
 
   // Offline / empty Emby tags fallback
   invalidateEmbyTagsCache();
@@ -368,13 +370,16 @@ test('E2-AK3: Dynamic apply labels, inline remove confirmation, combined apply, 
   await fetchEmbyTagsCached(fetchMock);
   assert.equal(embyTagCalls, 2);
 
-  // Report & result rows + removed counter
+  // Report & result rows + removed & nfo-warning counters
   assert.equal($('tags-batch-count-removed').classList.contains('hidden'), false);
-  assert.match($('tags-batch-count-removed').textContent, /Entfernt: 1/);
-  assert.match($('tags-batch-report').textContent, /1 ergänzt.*1 entfernt.*1 NFO-Hinweis.*0 Fehler/);
+  assert.match($('tags-batch-count-removed').textContent, /Entfernt: 2/);
+  assert.equal($('tags-batch-count-nfo-warning').classList.contains('hidden'), false);
+  assert.match($('tags-batch-count-nfo-warning').textContent, /NFO-Hinweise: 1/);
+  assert.equal($('tags-batch-count-error').classList.contains('hidden'), true);
+  assert.match($('tags-batch-report').textContent, /1 ergänzt.*2 in Emby entfernt \(1 mit NFO-Hinweis\).*0 Fehler/);
   assert.match($('tags-batch-report').textContent, /Bluey \(Serie\): Emby OK, tvshow\.nfo fehlt/);
   assert.match($('tags-batch-list').textContent, /Entfernt: kind-leon/);
-  assert.match($('tags-batch-list').textContent, /Emby OK · NFO-Hinweis/);
+  assert.match($('tags-batch-list').textContent, /In Emby entfernt · NFO-Hinweis/);
 
   // Standalone renderTagsBatchApplyReport with not_present & renderTagsBatchPreview without allowRemove
   const repHost = doc.createElement('div');
@@ -387,7 +392,7 @@ test('E2-AK3: Dynamic apply labels, inline remove confirmation, combined apply, 
 
 test('E2-AK4: 5-theme WCAG-AA CSS, ?v=166 sync, all project invariants & ROADMAP #128 erledigt', () => {
   const css = rd('gui/static/style.css');
-  for (const marker of ['ROADMAP #126 E1:', 'ROADMAP #126 E3', 'ROADMAP #127 E1:', 'ROADMAP #127 E2:', 'ROADMAP #127 UX-Polish', 'ROADMAP #127 UX-Feinschliff:', 'ROADMAP #128 Tag im Mittelpunkt & Entfernen']) {
+  for (const marker of ['ROADMAP #126 E1:', 'ROADMAP #126 E3', 'ROADMAP #127 E1:', 'ROADMAP #127 E2:', 'ROADMAP #127 UX-Polish', 'ROADMAP #127 UX-Feinschliff:', 'ROADMAP #128 Tag im Mittelpunkt & Entfernen', 'ROADMAP #128 UX-Feinschliff E3']) {
     assert.ok(css.includes(marker), `Missing CSS section: ${marker}`);
   }
   const s128 = css.slice(css.indexOf('ROADMAP #128 Tag im Mittelpunkt & Entfernen'));
@@ -421,4 +426,143 @@ test('E2-AK4: 5-theme WCAG-AA CSS, ?v=166 sync, all project invariants & ROADMAP
   }
   const rm = rd('ROADMAP.md');
   assert.match(rm.slice(rm.indexOf('## 128.')), /- \[x\] \*\*Status:\*\* erledigt \(2026-12-27/);
+});
+
+test('E3-AK1..E3-AK5: Filter safety for removeIds, truthful NFO report, everyday language, CSS contrast/arrows & keyboard/focus/ARIA', async () => {
+  invalidateEmbyTagsCache();
+  const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id), reqs = [];
+  let embyTagCalls = 0;
+  const items = [
+    mkItem('Abenteuer', 'movie', 'm1', 'will_add', 0, ['Familie']),
+    mkItem('Grusel', 'movie', 'm2', 'will_add', 16, ['Horror']),
+    mkItem('Paddington', 'movie', 'r1', 'already_present', 0, ['Familie']),
+    mkItem('Scream', 'movie', 'r2', 'already_present', 16, ['Horror']),
+  ];
+  const fetchMock = async (u, o = {}) => {
+    const b = o.body ? JSON.parse(o.body) : null; reqs.push({ u, b });
+    if (u === '/api/collections') return ok({ collections: [] });
+    if (u === '/api/emby/tags') { embyTagCalls += 1; return ok({ ok: true, emby_available: true, tags: ['kind-leon', 'weihnachten'] }); }
+    if (u.endsWith('/preview')) return ok(mkRes(items, { total_found: 240, has_more: true, removable: 2 }));
+    if (u.endsWith('/apply')) {
+      return ok({
+        ok: true, partial: true, emby_available: true,
+        summary: { applied: 0, applied_nfo_warning: 0, removed: 0, removed_nfo_warning: 1, already_present: 0, not_present: 0, not_in_emby: 0, error: 0 },
+        items: [{ title: 'Bluey', media_type: 'tvshow', emby_id: 's1', status: 'removed_nfo_warning', removed_tags: ['kind-leon'], nfo_status: 'missing', error: 'In Emby gespeichert, aber tvshow.nfo fehlt.', hints: [] }],
+        failed_items: [{ title: 'Bluey', media_type: 'tvshow', error: 'In Emby gespeichert, aber tvshow.nfo fehlt.' }],
+      });
+    }
+    return ok({});
+  };
+
+  const ctrl = initTagsBatchUI({ doc, getSettings: () => baseCfg, fetch: fetchMock });
+
+  // E3-AK5: open() in profile_gap focuses gapProfSel (not hidden freeIn)
+  await ctrl.open({ triggerEl: $('btn-open-tags-family-check'), initialScope: 'profile_gap' });
+  assert.equal(doc.activeElement, $('tags-batch-gap-profile-select'));
+  ctrl.close({ restoreFocus: false });
+
+  // Normal open, everyday labels & 3-way plural when >= 2 tags selected + chip aria-label
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch'), initialScope: 'all_categories' });
+  assert.equal(/Trockenlauf|Profil-Lücke|NFO-Saver|additiv/i.test($('widget-tags-batch').textContent + $('tags-batch-asymmetry-note').textContent), false);
+  assert.match($('tags-batch-scope-select').textContent, /Familien-Check \(fehlende Freigaben\)/);
+  assert.equal($('btn-tags-batch-clear-remove').textContent, 'Alle Entfernen-Markierungen aufheben');
+  ctrl.setSelectedTags(['kind-leon', 'custom-tag']);
+  assert.deepEqual([$('btn-tags-batch-presence-present').textContent, $('btn-tags-batch-presence-missing').textContent], ['Mit gewählten Tags', 'Ohne alle gewählten Tags']);
+  const chipRm = $('tags-batch-custom-chips')._all((e) => e.classList.contains('mw-quick-tag-chip-remove'))[0];
+  assert.equal(chipRm.getAttribute('aria-label'), 'Tag custom-tag aus der Auswahl entfernen');
+  chipRm.dispatchEvent('click');
+  assert.deepEqual([$('btn-tags-batch-presence-present').textContent, $('btn-tags-batch-presence-missing').textContent], ['Nur mit diesem Tag', 'Nur ohne dieses Tag']);
+
+  // E3-AK4: 'all' mode does NOT render "Neu: +..." for unchecked items, preview status line shows "Ohne Tag: N"
+  $('btn-tags-batch-presence-all').dispatchEvent('click');
+  await ctrl.runPreview();
+  assert.match($('tags-batch-count-will-add').textContent, /Ohne Tag: 2/);
+  assert.equal(/Neu: \+/.test($('tags-batch-list').textContent), false);
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].checked = true;
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].dispatchEvent('change');
+  assert.match($('tags-batch-list').textContent, /Neu: \+kind-leon/);
+
+  // E3-AK1: Filter safety for removeIds
+  // Mark r1 (FSK 0) & r2 (FSK 16) for removal, select m2 (FSK 16) for add, then filter FSK <= 6
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm2')[0].checked = true;
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm2')[0].dispatchEvent('change');
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-remove-id') === 'r1')[0].dispatchEvent('click');
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-remove-id') === 'r2')[0].dispatchEvent('click');
+  $('tags-batch-filter-fsk').value = '6'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  assert.equal($('tags-batch-hidden-selected-warn').classList.contains('hidden'), false);
+  assert.equal($('btn-tags-batch-keep-visible').classList.contains('hidden'), false);
+  assert.match($('tags-batch-hidden-selected-text').textContent, /1 zum Ergänzen und 1 zum Entfernen markierte Titel sind ausgeblendet/);
+
+  // Check #btn-tags-batch-select-only-visible touches ONLY selIds (NOT removeIds)
+  $('btn-tags-batch-select-only-visible').dispatchEvent('click');
+  assert.deepEqual([ctrl.getSelectedItemIds(), ctrl.getRemoveItemIds().sort()], [['m1'], ['r1', 'r2']]);
+
+  // Pure-remove hidden warning keeps #btn-tags-batch-keep-visible visible & shows singular consequence
+  assert.equal($('btn-tags-batch-keep-visible').classList.contains('hidden'), false);
+  assert.match($('tags-batch-hidden-selected-text').textContent, /1 zum Entfernen markierter Titel ist durch den Filter ausgeblendet — wird beim Anwenden aber trotzdem entfernt/);
+
+  // Uncheck m1 -> pure remove styling + dynamic confirm text with hidden count + Escape focus return
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].checked = false;
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].dispatchEvent('change');
+  assert.equal($('btn-tags-batch-apply').classList.contains('is-remove-only'), true);
+  $('btn-tags-batch-apply').dispatchEvent('click');
+  assert.equal($('tags-batch-remove-confirm').classList.contains('hidden'), false);
+  assert.equal($('btn-tags-batch-remove-confirm-yes').textContent, 'Ja, Tag entfernen');
+  assert.match($('tags-batch-remove-confirm-text').textContent, /davon 1 aktuell durch Filter ausgeblendet/);
+  assert.equal($('btn-tags-batch-remove-confirm-yes').getAttribute('aria-describedby'), 'tags-batch-remove-confirm-text');
+  assert.equal($('btn-tags-batch-remove-confirm-no').getAttribute('aria-describedby'), 'tags-batch-remove-confirm-text');
+  doc.fireKey('Escape');
+  assert.deepEqual([$('tags-batch-remove-confirm').classList.contains('hidden'), doc.activeElement], [true, $('btn-tags-batch-apply')]);
+
+  // Pager confirm focus & Escape closes only pager confirm
+  $('btn-tags-batch-next-page').dispatchEvent('click');
+  assert.deepEqual([$('tags-batch-pager-confirm').classList.contains('hidden'), doc.activeElement], [false, $('btn-tags-batch-pager-confirm-no')]);
+  assert.equal($('btn-tags-batch-pager-confirm-yes').getAttribute('aria-describedby'), 'tags-batch-pager-confirm-text');
+  doc.fireKey('Escape');
+  assert.deepEqual([$('tags-batch-pager-confirm').classList.contains('hidden'), doc.activeElement, $('modal-tags-batch-preview').classList.contains('hidden')], [true, $('btn-tags-batch-next-page'), false]);
+
+  // keepOnlyVisible prunes BOTH selIds and removeIds to visible!
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].checked = true;
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].dispatchEvent('change');
+  $('btn-tags-batch-keep-visible').dispatchEvent('click');
+  assert.deepEqual([ctrl.getSelectedItemIds(), ctrl.getRemoveItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [['m1'], ['r1'], true]);
+
+  // btnMarkRemVis disabled when no removable items are visible
+  $('tags-batch-filter-status').value = 'will_add'; $('tags-batch-filter-status').dispatchEvent('change');
+  assert.equal($('btn-tags-batch-mark-remove-visible').disabled, true);
+  $('tags-batch-filter-status').value = 'all'; $('tags-batch-filter-status').dispatchEvent('change');
+  assert.equal($('btn-tags-batch-mark-remove-visible').disabled, false);
+
+  // E3-AK2 & E3-AK5: Pure remove with removed_nfo_warning > 0 omits "0 ergänzt" & refreshes open embyDetails immediately
+  $('tags-batch-emby-tags-details').open = true;
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].checked = false;
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0].dispatchEvent('change');
+  const callsBeforeApply = embyTagCalls;
+  await ctrl.runApply({ confirmed: true });
+  await tick();
+  assert.equal(embyTagCalls, callsBeforeApply + 1);
+  assert.equal($('tags-batch-report').textContent, 'Ergebnis: 1 in Emby entfernt (1 mit NFO-Hinweis), 0 Fehler.Teilfehler / Hinweise (1):Bluey (Serie): In Emby gespeichert, aber tvshow.nfo fehlt.');
+  assert.deepEqual([$('tags-batch-count-removed').textContent, $('tags-batch-count-nfo-warning').textContent, $('tags-batch-count-error').classList.contains('hidden')], ['Entfernt: 1', 'NFO-Hinweise: 1', true]);
+
+  // E3-AK5: Deduplicated emby_error alert boxes per row (only item-specific errors render per row)
+  const errHost = doc.createElement('div');
+  renderTagsBatchPreview(errHost, {
+    emby_available: true, emby_error: 'Emby nicht erreichbar.',
+    items: [
+      { title: 'Film A', media_type: 'movie', status: 'error', error: 'Emby nicht erreichbar.', hints: [] },
+      { title: 'Film B', media_type: 'movie', status: 'error', error: 'Anderer Einzelfehler', hints: [] },
+    ],
+  }, doc);
+  assert.equal(errHost._all((e) => e.getAttribute('role') === 'alert').length, 1);
+  assert.equal(errHost._all((e) => e.getAttribute('role') === 'alert')[0].textContent, 'Anderer Einzelfehler');
+
+  // E3-AK4: CSS E3 checks (disclosure arrows, red confirm button contrast, mobile target size, forced-colors)
+  const e3Css = rd('gui/static/style.css').slice(rd('gui/static/style.css').indexOf('ROADMAP #128 UX-Feinschliff E3'));
+  assert.match(e3Css, /\.mw-tb-info-toggle::before\{content:'▸ '/);
+  assert.match(e3Css, /\.mw-tb-info-disclosure\[open\] \.mw-tb-info-toggle::before\{content:'▾ '/);
+  assert.match(e3Css, /\.mw-tb-remove-confirm-yes\{[^}]*background:#b91c1c;color:#ffffff/);
+  assert.match(e3Css, /#btn-tags-batch-apply\.is-remove-only/);
+  assert.match(e3Css, /min-height:36px/);
+  assert.match(e3Css, /@media\s*\(forced-colors:\s*active\)/);
+  assert.equal(/\bin\s+oklch\b|color-mix\s*\(|color\s*:\s*var\(--accent\)/i.test(e3Css), false);
 });

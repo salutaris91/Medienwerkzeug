@@ -125,7 +125,7 @@ test('E2-AK2 & E2-AK3: only_missing, smart auto/manual selection, protected quer
   $('tags-batch-filter-query').value = 'Alpha';
   $('tags-batch-filter-query').dispatchEvent('input');
   assert.deepEqual([reqs.length, ctrl.getSelectedItemIds(), $('tags-batch-hidden-selected-warn').classList.contains('hidden')], [reqsBeforeQuery, ['m1', 'm2'], true]);
-  assert.match($('tags-batch-selection-count').textContent, /2 von 2 im Block ausgewählt \(Auto · 1 von 3 sichtbar · 1 ausgefiltert\)/);
+  assert.match($('tags-batch-selection-count').textContent, /Geplant: \+2 von 2 im Block zum Ergänzen gewählt \(1 von 3 sichtbar · 1 ausgefiltert\)/);
   $('tags-batch-filter-query').value = '';
   $('tags-batch-filter-query').dispatchEvent('input');
 
@@ -140,7 +140,7 @@ test('E2-AK2 & E2-AK3: only_missing, smart auto/manual selection, protected quer
   const cb = $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm201')[0];
   cb.checked = false; cb.dispatchEvent('change');
   assert.deepEqual([ctrl.getSelectedItemIds(), $('btn-tags-batch-apply').disabled, $('btn-tags-batch-apply').textContent], [[], true, 'Änderungen anwenden']);
-  assert.match($('tags-batch-selection-count').textContent, /Manuell/);
+  assert.match($('tags-batch-selection-count').textContent, /0 von 2 im Block zum Ergänzen gewählt/);
   const reqsBeforePrev = reqs.length;
   $('btn-tags-batch-prev-page').dispatchEvent('click'); await tick();
   assert.deepEqual([reqs.length, $('tags-batch-pager-confirm').classList.contains('hidden')], [reqsBeforePrev, false]);

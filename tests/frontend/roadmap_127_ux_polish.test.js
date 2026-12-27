@@ -132,5 +132,5 @@ test('127-UX: 2-column CSS overrides utilities.css, preserves compact NFO note &
   assert.match(uxCss, /@media\s*\(forced-colors:\s*active\)/);
   assert.match(uxCss, /:focus-visible/);
   assert.equal(/\bin\s+oklch\b|color-mix\s*\(|color\s*:\s*var\(--accent\)/i.test(uxCss), false);
-  assert.match(h, /<details[^>]*id="tags-batch-asymmetry-details"[^>]*>[\s\S]*<summary[^>]*>ⓘ Details zu Emby &amp; NFO<\/summary>[\s\S]*id="tags-batch-asymmetry-note"[^>]*mw-tb-note--compact[^>]*>[\s\S]*additiv[\s\S]*movie\.nfo[\s\S]*tvshow\.nfo[\s\S]*<\/details>/);
+  assert.match(h, /<details[^>]*id="tags-batch-asymmetry-details"[^>]*>[\s\S]*<summary[^>]*>ⓘ Details zu Emby &amp; NFO<\/summary>[\s\S]*id="tags-batch-asymmetry-note"[^>]*mw-tb-note--compact[^>]*>[\s\S]*Emby[\s\S]*movie\.nfo[\s\S]*tvshow\.nfo[\s\S]*<\/details>/);
 });

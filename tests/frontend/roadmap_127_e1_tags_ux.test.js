@@ -65,7 +65,7 @@ test('E1-AK1 & E1-AK3: Batch note, addFree length-error, filterTagSuggestions, 6
   const html = rd('gui/static/index.html');
   const doc = mockDom(html.slice(html.indexOf('<div id="library-tab-tools"'), html.indexOf('<div id="view-settings"')) + html.slice(html.indexOf('<div id="modal-tags-batch-preview"'), html.indexOf('<!-- Modal: Health-Hinweise')));
   const $ = (id) => doc.getElementById(id), note = $('tags-batch-asymmetry-note').textContent;
-  assert.ok(/additiv.*Emby/i.test(note) && /movie\.nfo.*tvshow\.nfo/s.test(note));
+  assert.ok(/Emby/i.test(note) && /movie\.nfo.*tvshow\.nfo/s.test(note) && !/additiv/i.test(note));
   assert.equal(filterTagSuggestions('', { embyTags: Array.from({ length: 45 }, (_, i) => `t-${i}`) }).length, 30);
   assert.deepEqual(filterTagSuggestions('leo', { embyTags: ['kind-leon', 'leon-x'], quickTags: ['KIND-LEON'], profileTags: [{ tag: 'leon-p' }], selectedTags: ['kind-leon'] }), ['leon-p', 'leon-x']);
 
@@ -85,7 +85,7 @@ test('E1-AK1 & E1-AK3: Batch note, addFree length-error, filterTagSuggestions, 6
   await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
   $('tags-batch-free-input').value = 'a'.repeat(61); await ctrl.runPreview();
   assert.deepEqual([prevCalls, $('tags-batch-error-inline').classList.contains('hidden')], [0, false]);
-  assert.match($('tags-batch-error-inline').textContent, /Max\. 60 Zeichen/);
+  assert.match($('tags-batch-error-inline').textContent, /höchstens 60 Zeichen/);
 
   const bfIn = $('tags-batch-free-input'), bfLb = $('tags-batch-free-listbox');
   bfIn.value = ''; bfIn.focus(); await flush();
