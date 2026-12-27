@@ -1,5 +1,5 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=164';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=164';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=165';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=165';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
@@ -97,33 +97,111 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   if (modal._tagsBatchCtrl) return (activeCtrl = modal._tagsBatchCtrl);
   const $ = (id) => d.getElementById(id), tb = (s) => $(`tags-batch-${s}`);
   const [trg, prevBtn, appBtn] = ['btn-open-tags-batch', 'btn-tags-batch-preview', 'btn-tags-batch-apply'].map($);
-  const [scSel, colSel, catSel, fldIn, profList, qList, freeIn, freeLb, remCb, cChips, selSum, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'error-inline', 'loader', 'report', 'list'].map(tb);
-  const [gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, selBar, selCnt, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo] = ['gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'selection-bar', 'selection-count', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info'].map(tb);
-  const [btnPrevPg, btnNextPg, btnKidsPreset, btnKeepVis] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible'].map($);
-  let sel = [], profs = [], quick = [], embyTags = [], embyLoaded = false, embyActive = false, lastPl = null, lastRes = null, mode = 'idle', selIds = new Set(), curOff = 0, retFocus = null, busy = false, flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', includeGenres: new Set(), excludeGenres: new Set() };
+  const [scSel, colSel, catSel, fldIn, profList, qWrap, qList, freeIn, freeLb, remCb, cChips, selSum, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-wrap', 'quick-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'error-inline', 'loader', 'report', 'list'].map(tb);
+  const [onlyMissingWrap, onlyMissingCb, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, selBar, selCnt, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText] = ['only-missing-wrap', 'only-missing', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'selection-bar', 'selection-count', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text'].map(tb);
+  const [btnPrevPg, btnNextPg, btnPagerConfirmYes, btnPagerConfirmNo, btnKidsPreset, btnKeepVis] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-pager-confirm-yes', 'btn-tags-batch-pager-confirm-no', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible'].map($);
+  let sel = [], profs = [], quick = [], embyTags = [], embyLoaded = false, embyActive = false, lastPl = null, lastRes = null, mode = 'idle', selectionManual = false, pendingPagerOffset = null, selIds = new Set(), curOff = 0, retFocus = null, busy = false, flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', includeGenres: new Set(), excludeGenres: new Set() };
 
   const has = (t) => sel.some((x) => x.toLowerCase() === t.toLowerCase());
   const setTag = (t, on) => { const c = cln(t); if (!c || c.length > MAX) return; const ex = has(c), add = on === undefined ? !ex : Boolean(on); if (add && !ex) sel.push(c); else if (!add && ex) sel = sel.filter((x) => x.toLowerCase() !== c.toLowerCase()); };
   const setErr = (m) => { if (errBox) { const t = String(m || '').trim(); errBox.textContent = t; errBox.classList?.toggle?.('hidden', !t); } };
   const setLimitInfo = (m) => { if (limitInfoBox) { const t = String(m || '').trim(); limitInfoBox.textContent = t; limitInfoBox.classList?.toggle?.('hidden', !t); } };
+  const clearPagerConfirm = () => { pendingPagerOffset = null; if (pagerConfirmText) pagerConfirmText.textContent = ''; pagerConfirmBox?.classList?.add?.('hidden'); };
+  const getPagerMeta = () => {
+    const s = lastRes?.summary || {}, tot = Number(s.total_found ?? (lastRes?.items?.length || 0)), ps = Number(s.max_batch_items || 200), hm = Boolean(s.has_more);
+    const isPaged = mode === 'preview' && Boolean(lastRes) && (tot > ps || curOff > 0 || hm);
+    return { tot, ps, hm, isPaged, blockNum: Math.floor(curOff / ps) + 1, n: lastRes?.items?.length || 0 };
+  };
   const canApply = () => Boolean(!busy && mode === 'preview' && lastPl && lastRes?.emby_available && selIds.size > 0);
+  const syncActionButtons = () => {
+    if (prevBtn) {
+      const isPrev = mode === 'preview';
+      prevBtn.classList?.toggle?.('btn-primary', !isPrev);
+      prevBtn.classList?.toggle?.('btn-secondary', isPrev);
+      prevBtn.disabled = busy;
+    }
+    if (appBtn) {
+      appBtn.disabled = !canApply();
+      if (mode === 'preview' && lastRes?.emby_available && selIds.size > 0) {
+        const n = selIds.size, { isPaged, blockNum } = getPagerMeta(), cnt = n === 1 ? '1 Titel' : `${n} Titel`;
+        appBtn.textContent = isPaged ? `${cnt} aus Block ${blockNum} jetzt taggen` : `${cnt} jetzt taggen`;
+      } else {
+        appBtn.textContent = 'Tags jetzt anwenden';
+      }
+    }
+  };
+  const renderIdleGuide = () => {
+    if (!listBox) return;
+    listBox.innerHTML = '';
+    const steps = [
+      ['Bereich wählen:', ' Sammlung, Kategorie, Ordner oder Familien-Check festlegen.'],
+      ['Tag oder Profil wählen & „Vorschau berechnen“:', ' Prüft nur lesend in Emby — es wird noch nichts geändert.'],
+      ['Treffer prüfen & anwenden:', ' Ergebnisse bei Bedarf filtern oder einzeln abwählen und danach gezielt taggen.'],
+    ];
+    listBox.appendChild(mk(d, 'div', { cls: 'mw-tb-idle-guide' }, [
+      mk(d, 'div', { cls: 'mw-tb-guide-title', text: 'So funktioniert das Stapel-Tagging' }),
+      mk(d, 'ol', { cls: 'mw-tb-guide' }, steps.map(([b, t]) => mk(d, 'li', {}, [mk(d, 'strong', { text: b }), mk(d, 'span', { text: t })]))),
+    ]));
+  };
   const resetFlt = () => { flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', includeGenres: new Set(), excludeGenres: new Set() }; if (fltSt) fltSt.value = 'all'; if (fltMt) fltMt.value = 'all'; if (fltFsk) fltFsk.value = 'all'; if (fltQ) fltQ.value = ''; };
-  const hideChrome = () => [fltBox, selBar, hidWarn, limitInfoBox, pagerBox, gapExcl].forEach((e) => e?.classList?.add?.('hidden'));
-  const setBusy = (on) => { busy = Boolean(on); loader?.classList?.toggle?.('hidden', !busy); if (prevBtn) prevBtn.disabled = busy; if (appBtn) appBtn.disabled = !canApply(); syncPager(); };
-  const inv = (keepF = false) => { lastPl = null; lastRes = null; mode = 'idle'; selIds = new Set(); curOff = 0; setLimitInfo(''); if (!keepF) resetFlt(); if (appBtn) appBtn.disabled = true; repBox?.classList?.add?.('hidden'); hideChrome(); };
-  const syncScope = () => { const s = scSel?.value || 'collection'; [['collection', 'collection'], ['category', 'category'], ['folder', 'folder'], ['profile_gap', 'profile-gap']].forEach(([v, k]) => tb(`target-${k}-wrap`)?.classList?.toggle?.('hidden', s !== v)); tagsSec?.classList?.toggle?.('hidden', s === 'profile_gap'); };
-  const setCounts = (s = {}) => {
-    [['will-add', `Werden ergänzt: ${s?.will_add ?? s?.applied ?? 0}`], ['already', `Bereits vorhanden: ${s?.already_present ?? 0}`], ['not-in-emby', `Nicht in Emby: ${s?.not_in_emby ?? 0}`], ['error', `Fehler: ${(s?.error ?? 0) + (s?.applied_nfo_warning ?? 0)}`]].forEach(([k, v]) => { const e = tb(`count-${k}`); if (e) e.textContent = v; });
-    [['prebooked', 'Vorgemerkt', s?.prebooked], ['missing-fsk', 'Ohne FSK', s?.missing_fsk]].forEach(([k, l, v]) => { const n = Number(v || 0), e = tb(`count-${k}`); if (e) { e.textContent = `${l}: ${n}`; e.classList?.toggle?.('hidden', n <= 0); } });
+  const hideChrome = () => { clearPagerConfirm(); [fltBox, selBar, hidWarn, limitInfoBox, pagerBox, gapExcl].forEach((e) => e?.classList?.add?.('hidden')); };
+  const setBusy = (on) => { busy = Boolean(on); loader?.classList?.toggle?.('hidden', !busy); syncActionButtons(); syncPager(); };
+  const setCounts = (s = null) => {
+    const rows = [
+      ['will-add', 'Werden ergänzt', Number(s?.will_add ?? s?.applied ?? 0)],
+      ['already', 'Bereits vorhanden', Number(s?.already_present ?? 0)],
+      ['hidden-already', 'Bereits getaggt ausgeblendet', Number(s?.hidden_already_present ?? 0)],
+      ['not-in-emby', 'Nicht in Emby', Number(s?.not_in_emby ?? 0)],
+      ['error', 'Fehler', Number((s?.error ?? 0) + (s?.applied_nfo_warning ?? 0))],
+      ['prebooked', 'Vorgemerkt', Number(s?.prebooked ?? 0)],
+      ['missing-fsk', 'Ohne FSK', Number(s?.missing_fsk ?? 0)],
+    ];
+    let anyVisible = false;
+    rows.forEach(([k, l, n]) => {
+      const e = tb(`count-${k}`);
+      if (!e) return;
+      const show = Boolean(s) && n > 0;
+      e.textContent = `${l}: ${s ? n : 0}`;
+      e.classList?.toggle?.('hidden', !show);
+      if (show) anyVisible = true;
+    });
+    countersBox?.classList?.toggle?.('hidden', !anyVisible);
     if (gapExcl) { const g = s && (s.gap_excluded_missing_fsk != null || s.gap_excluded_above_fsk != null || s.gap_already_tagged != null); gapExcl.textContent = g ? `Familien-Check Ausschlüsse: ${s.gap_excluded_missing_fsk ?? 0} ohne FSK · ${s.gap_excluded_above_fsk ?? 0} über FSK-Grenze · ${s.gap_already_tagged ?? 0} bereits getaggt.` : ''; gapExcl.classList?.toggle?.('hidden', !g); }
   };
+  const inv = (keepF = false) => {
+    const keep = keepF === true;
+    lastPl = null; lastRes = null; mode = 'idle'; selectionManual = false; selIds = new Set(); curOff = 0;
+    clearPagerConfirm(); setLimitInfo('');
+    if (!keep) resetFlt();
+    setCounts(null); repBox?.classList?.add?.('hidden'); hideChrome(); syncActionButtons();
+    if (!keep) renderIdleGuide();
+  };
+  const updateGapHint = () => {
+    if (!gapHint) return;
+    const gp = profs.filter((p) => p && cln(p.id) && cln(p.tag) && p.max_fsk != null);
+    if (!gp.length) { gapHint.textContent = 'Kein Profil mit FSK-Grenze.'; return; }
+    const curId = cln(gapProfSel?.value), active = gp.find((x) => String(x.id) === curId) || gp[0];
+    gapHint.textContent = `Prüft Titel mit FSK ≤ ${active.max_fsk} ohne Tag ‚${active.tag}‘.`;
+  };
+  const syncScope = () => {
+    const s = scSel?.value || 'collection', isGap = s === 'profile_gap';
+    [['collection', 'collection'], ['category', 'category'], ['folder', 'folder'], ['profile_gap', 'profile-gap']].forEach(([v, k]) => tb(`target-${k}-wrap`)?.classList?.toggle?.('hidden', s !== v));
+    tagsSec?.classList?.toggle?.('hidden', isGap);
+    onlyMissingWrap?.classList?.toggle?.('hidden', isGap);
+    if (step2Title) step2Title.textContent = isGap ? '2. Welches Kinder-Profil prüfen?' : '2. Welches Tag ergänzen?';
+    if (isGap) updateGapHint();
+  };
   const selIdsOf = (a) => (Array.isArray(a) ? a : []).filter((i) => i?.status === 'will_add' && i?.emby_id).map((i) => String(i.emby_id));
+  const syncAutoSelection = () => {
+    if (mode !== 'preview' || !lastRes || selectionManual) return;
+    selIds = new Set(lastRes.emby_available ? selIdsOf(filterBatchPreviewItems(lastRes.items || [], { ...flt, query: '' })) : []);
+  };
   const syncPager = () => {
     if (!pagerBox) return;
-    const s = lastRes?.summary || {}, tot = Number(s.total_found ?? (lastRes?.items?.length || 0)), ps = Number(s.max_batch_items || 200), hm = Boolean(s.has_more), show = mode === 'preview' && Boolean(lastRes) && (tot > ps || curOff > 0 || hm);
-    pagerBox.classList?.toggle?.('hidden', !show); if (!show) return;
-    const n = lastRes?.items?.length || 0;
-    if (pagerInfo) pagerInfo.textContent = n ? `Zeige ${curOff + 1}–${curOff + n} von ${tot} (max. ${ps})` : `0 von ${tot}`;
+    const { tot, ps, hm, isPaged, blockNum, n } = getPagerMeta();
+    pagerBox.classList?.toggle?.('hidden', !isPaged);
+    if (!isPaged) { clearPagerConfirm(); return; }
+    if (pagerInfo) pagerInfo.textContent = n ? `Block ${blockNum} (Titel ${curOff + 1}–${curOff + n} von ${tot}) · Auswahl & Anwenden gelten jeweils für den aktuellen ${ps}er-Block.` : `Block ${blockNum} (0 von ${tot}) · Auswahl & Anwenden gelten jeweils für den aktuellen ${ps}er-Block.`;
     if (btnPrevPg) { btnPrevPg.disabled = busy || curOff <= 0; btnPrevPg.textContent = curOff > 0 ? `Vorheriger Block (${Math.max(0, curOff - ps) + 1}–${curOff})` : 'Vorheriger Block'; }
     if (btnNextPg) { btnNextPg.disabled = busy || !hm; btnNextPg.textContent = hm ? `Nächster Block (${curOff + ps + 1}–${Math.min(tot, curOff + ps * 2)})` : 'Nächster Block'; }
   };
@@ -136,6 +214,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (mode !== 'preview' || !lastRes) return;
     const all = Array.isArray(lastRes.items) ? lastRes.items : [], vis = filterBatchPreviewItems(all, flt), allS = selIdsOf(all), visSet = new Set(selIdsOf(vis)), hid = [...selIds].filter((id) => !visSet.has(id)).length;
     const isF = vis.length < all.length || flt.status !== 'all' || flt.mediaType !== 'all' || flt.fsk !== 'all' || Boolean(cln(flt.query)) || flt.includeGenres.size > 0 || flt.excludeGenres.size > 0;
+    const hiddenAlready = Number(lastRes.summary?.hidden_already_present || 0), { isPaged } = getPagerMeta();
     fltBox?.classList?.toggle?.('hidden', !all.length);
     const resGenres = getResultGenres();
     if (btnKidsPreset) {
@@ -149,20 +228,33 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       const gm = new Map(); [...resGenres, ...flt.includeGenres, ...flt.excludeGenres].forEach((g) => { const c = cln(g); if (c && !gm.has(c.toLowerCase())) gm.set(c.toLowerCase(), c); });
       const gs = [...gm.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
       fltGenBox.innerHTML = ''; fltGenWrap.classList?.toggle?.('hidden', !gs.length);
-      gs.forEach((g) => { const k = g.toLowerCase(), st = flt.includeGenres.has(k) ? 'include' : (flt.excludeGenres.has(k) ? 'exclude' : 'off'), b = mk(d, 'button', { type: 'button', cls: `mw-tb-gbtn${st === 'off' ? '' : ` is-${st}`}`, text: `${st === 'include' ? '+ ' : (st === 'exclude' ? '− ' : '')}${g}`, attrs: { 'aria-pressed': String(st !== 'off'), 'data-genre-mode': st } }); b.addEventListener('click', () => { st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); renderView(); }); fltGenBox.appendChild(b); });
+      gs.forEach((g) => { const k = g.toLowerCase(), st = flt.includeGenres.has(k) ? 'include' : (flt.excludeGenres.has(k) ? 'exclude' : 'off'), b = mk(d, 'button', { type: 'button', cls: `mw-tb-gbtn${st === 'off' ? '' : ` is-${st}`}`, text: `${st === 'include' ? '+ ' : (st === 'exclude' ? '− ' : '')}${g}`, attrs: { 'aria-pressed': String(st !== 'off'), 'data-genre-mode': st } }); b.addEventListener('click', () => { st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); syncAutoSelection(); renderView(); }); fltGenBox.appendChild(b); });
     }
     if (selBar) {
       selBar.classList?.toggle?.('hidden', !allS.length);
-      if (selCnt) selCnt.textContent = `${selIds.size} von ${allS.length} ausgewählt${isF ? ` (${vis.length} von ${all.length} sichtbar)` : ''}`;
-      if (hidWarn) { const msg = hid > 0 ? `Achtung: ${hid} ausgewählte Titel ausgefiltert.` : ''; if (hidWarnText) hidWarnText.textContent = msg; else hidWarn.textContent = msg; hidWarn.classList?.toggle?.('hidden', hid <= 0); }
+      if (selCnt) {
+        const modeLbl = selectionManual ? 'Manuell' : 'Auto', scopeLbl = isPaged ? 'im Block ausgewählt' : 'ausgewählt', parts = [modeLbl];
+        if (isF) parts.push(`${vis.length} von ${all.length} sichtbar`);
+        if (hid > 0) parts.push(`${hid} ausgefiltert`);
+        selCnt.textContent = `${selIds.size} von ${allS.length} ${scopeLbl} (${parts.join(' · ')})`;
+      }
+      if (hidWarn) {
+        const showWarn = selectionManual && hid > 0;
+        const msg = showWarn ? `Achtung: ${hid} ausgewählte${hid === 1 ? 'r Titel' : ' Titel'} ausgefiltert.` : '';
+        if (hidWarnText) hidWarnText.textContent = msg; else hidWarn.textContent = msg;
+        hidWarn.classList?.toggle?.('hidden', !showWarn);
+      }
     }
-    syncPager(); if (appBtn) appBtn.disabled = !canApply();
-    renderTagsBatchPreview(listBox, { ...lastRes, items: vis }, d, { selectable: Boolean(lastRes.emby_available), selectedIds: selIds, emptyText: all.length && !vis.length ? 'Keine Treffer für die Filter.' : 'Keine Filme oder Serien gefunden.', onToggle: (id, on) => { on ? selIds.add(id) : selIds.delete(id); renderView(); } });
+    syncPager(); syncActionButtons();
+    const emptyText = all.length && !vis.length
+      ? 'Keine Treffer für die Filter.'
+      : (!all.length && hiddenAlready > 0 ? (hiddenAlready === 1 ? '1 Titel besitzt dieses Tag bereits.' : `Alle ${hiddenAlready} Titel besitzen dieses Tag bereits.`) : 'Keine Filme oder Serien gefunden.');
+    renderTagsBatchPreview(listBox, { ...lastRes, items: vis }, d, { selectable: Boolean(lastRes.emby_available), selectedIds: selIds, emptyText, onToggle: (id, on) => { selectionManual = true; on ? selIds.add(id) : selIds.delete(id); renderView(); } });
   };
   const renderGapProfs = () => {
     const gp = profs.filter((p) => p && cln(p.id) && cln(p.tag) && p.max_fsk != null);
     if (gapProfSel) { const p = gapProfSel.value; gapProfSel.value = ''; fill(gapProfSel, gp.map((x) => [String(x.id), `${x.name || x.id} (FSK ${x.max_fsk} · ${x.tag})`]), 'Kein Profil mit FSK-Grenze'); if (p && gp.some((x) => String(x.id) === p)) gapProfSel.value = p; }
-    if (gapHint) gapHint.textContent = gp.length ? 'FSK ≤ Profilgrenze ohne Profil-Tag.' : 'Kein Profil mit FSK-Grenze.';
+    updateGapHint();
   };
 
   function renderTags() {
@@ -177,6 +269,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         profList.appendChild(mk(d, 'label', { cls: 'mw-tb-pchip' }, [cb, mk(d, 'span', { cls: 'mw-tb-b', text: p.name || tag }), mk(d, 'span', { cls: 'mw-tags-profile-tag-code', text: tag }), mk(d, 'span', { cls: 'mw-tb-mut', text: p.max_fsk != null ? `FSK ${p.max_fsk}` : 'ohne Grenze' })]));
       });
     }
+    qWrap?.classList?.toggle?.('hidden', !quick.length);
     if (qList) {
       qList.innerHTML = ''; qList.classList?.toggle?.('hidden', !quick.length);
       quick.forEach((qt) => { const on = has(qt), b = mk(d, 'button', { type: 'button', cls: `mw-tags-quick-btn${on ? ' is-active' : ''}`, text: `${on ? '✓' : '+'} ${qt}`, attrs: { 'aria-pressed': String(on) } }); b.addEventListener('click', () => { setTag(qt); inv(); renderTags(); }); qList.appendChild(b); });
@@ -196,7 +289,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (!pts.length) return true;
     if (pts.some((p) => p.length > MAX)) { setErr(`Max. ${MAX} Zeichen.`); return false; }
     setErr(''); pts.forEach((p) => setTag(p, true)); if (freeIn) freeIn.value = ''; inv(); renderTags(); ac.close();
-    if (remCb?.checked) quickSaver.enqueue(pts).then(() => { if (remCb && !quickSaver.isPending()) remCb.checked = false; }).catch((e) => setErr(e?.message || 'Schnell-Tag konnte nicht gespeichert werden (Tag bleibt gewählt).'));
+    if (remCb?.checked) quickSaver.enqueue(pts).then(() => { if (remCb && !quickSaver.isPending()) remCb.checked = false; }).catch((e) => setErr(e?.message || 'Favoriten-Tag konnte nicht gespeichert werden (Tag bleibt gewählt).'));
     return true;
   };
   const ac = attachTagAutocomplete({ doc: d, inputEl: freeIn, listboxEl: freeLb, listboxId: 'tags-batch-free-listbox', getSources: () => ({ embyTags, quickTags: quick, profileTags: profs, selectedTags: sel }), onPick: () => { addFree(); }, onFocusLoad: () => ensureEmby(false) });
@@ -235,24 +328,27 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       if (!v) { inv(); setErr(`Bitte ${lbl} wählen.`); return null; }
       base = { scope, tags, [k]: v };
     }
-    setErr(''); setLimitInfo(''); inv(off > 0); setBusy(true);
+    const previewBody = { ...base };
+    if (scope !== 'profile_gap') previewBody.only_missing = Boolean(onlyMissingCb?.checked);
+    if (off > 0) previewBody.offset = off;
+    setErr(''); setLimitInfo(''); clearPagerConfirm(); inv(off > 0); setBusy(true);
     try {
-      const { r, j } = await post('/api/nas/tags-batch/preview', off > 0 ? { ...base, offset: off } : { ...base });
-      if (!r?.ok || !j?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); setLimitInfo(''); setCounts(j?.summary); renderTagsBatchPreview(listBox, j, d); return j; }
-      setErr(j.emby_error || ''); setLimitInfo(j.limit_warning || ''); setCounts(j.summary);
-      curOff = Number.isInteger(j.summary?.offset) ? j.summary.offset : off; lastRes = j; lastPl = base; mode = 'preview';
-      if (scope === 'profile_gap') {
-        if (off === 0) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
-        selIds = new Set(j.emby_available ? selIdsOf(filterBatchPreviewItems(j.items || [], flt)) : []);
-      } else {
-        selIds = new Set(j.emby_available ? selIdsOf(j.items || []) : []);
-      }
+      const { r, j } = await post('/api/nas/tags-batch/preview', previewBody);
+      if (!r?.ok || !j?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); setLimitInfo(''); setCounts(j?.summary || null); renderTagsBatchPreview(listBox, j, d); return j; }
+      curOff = Number.isInteger(j.summary?.offset) ? j.summary.offset : off; lastRes = j; lastPl = base; mode = 'preview'; selectionManual = false;
+      clearPagerConfirm();
+      setErr(j.emby_error || '');
+      const { isPaged } = getPagerMeta();
+      setLimitInfo(isPaged ? '' : (j.limit_warning || ''));
+      setCounts(j.summary);
+      if (scope === 'profile_gap' && off === 0) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
+      selIds = new Set(j.emby_available ? selIdsOf(filterBatchPreviewItems(j.items || [], { ...flt, query: '' })) : []);
       renderView(); return j;
     } catch (e) { setErr(`Vorschau: ${e?.message || e}`); setLimitInfo(''); return null; } finally { setBusy(false); }
   }
   async function runApply() {
     if (!canApply() || !fetchFn) return null;
-    const send = { ...lastPl, emby_ids: [...selIds] }; setErr(''); setLimitInfo(''); setBusy(true);
+    const send = { ...lastPl, emby_ids: [...selIds] }; setErr(''); setLimitInfo(''); clearPagerConfirm(); setBusy(true);
     try {
       const { r, j } = await post('/api/nas/tags-batch/apply', send); inv(); mode = 'apply';
       if (!r?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); return j; }
@@ -264,41 +360,56 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   async function open({ triggerEl = null, initialScope = null, initialPath = null } = {}) {
     retFocus = triggerEl || d.activeElement || trg || null;
     if (initialScope && scSel) scSel.value = initialScope; if (initialPath && fldIn) fldIn.value = initialPath;
-    inv(); setErr(''); setLimitInfo(''); setCounts(); ac.close();
-    if (listBox) { listBox.innerHTML = ''; listBox.appendChild(mk(d, 'div', { cls: 'mw-tb-empty', text: 'Bereich & Tags wählen und „Vorschau berechnen“ klicken.' })); }
+    inv(); setErr(''); ac.close();
     syncScope(); modal.classList?.remove?.('hidden'); d.addEventListener?.('keydown', onKey, true); foc(scSel || $('close-modal-tags-batch-preview'));
     ensureEmby(false);
     await populate(); return ctrl;
   }
-  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
+  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; clearPagerConfirm(); ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
   trg?.addEventListener('click', () => open({ triggerEl: trg }));
   $('btn-tags-batch-card-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-card-manage')));
   $('btn-tags-batch-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-manage')));
   ['close-modal-tags-batch-preview', 'btn-tags-batch-cancel'].forEach((id) => $(id)?.addEventListener('click', () => close()));
   modal.addEventListener('click', (ev) => { if (ev?.target === modal) close(); });
   scSel?.addEventListener('change', () => { syncScope(); inv(); });
-  [colSel, catSel].forEach((e) => e?.addEventListener('change', inv)); fldIn?.addEventListener('input', inv);
+  [colSel, catSel].forEach((e) => e?.addEventListener('change', () => inv())); fldIn?.addEventListener('input', () => inv());
+  onlyMissingCb?.addEventListener('change', () => inv());
   $('btn-tags-batch-free-add')?.addEventListener('click', addFree);
   freeIn?.addEventListener('keydown', (ev) => ev?.key === 'Enter' && (ev.preventDefault?.(), addFree()));
   $('btn-tags-batch-browse')?.addEventListener('click', () => openFolderPicker?.(cln(fldIn?.value), (p) => p && fldIn && ((fldIn.value = p), inv())));
   prevBtn?.addEventListener('click', () => runPreview({ offset: 0 })); appBtn?.addEventListener('click', runApply);
   $('btn-open-tags-family-check')?.addEventListener('click', () => open({ triggerEl: $('btn-open-tags-family-check'), initialScope: 'profile_gap' }));
   $('btn-tags-batch-gap-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-gap-manage')));
-  [gapProfSel, gapCatSel].forEach((e) => e?.addEventListener('change', inv));
-  [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change'], [fltFsk, 'fsk', 'change'], [fltQ, 'query', 'input']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { flt[k] = el.value || (k === 'query' ? '' : 'all'); renderView(); }));
-  $('btn-tags-batch-filter-reset')?.addEventListener('click', () => { resetFlt(); renderView(); });
+  gapProfSel?.addEventListener('change', () => { updateGapHint(); inv(); });
+  gapCatSel?.addEventListener('change', () => inv());
+  [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change'], [fltFsk, 'fsk', 'change']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { flt[k] = el.value || 'all'; syncAutoSelection(); renderView(); }));
+  fltQ?.addEventListener('input', () => { flt.query = fltQ.value || ''; renderView(); });
+  $('btn-tags-batch-filter-reset')?.addEventListener('click', () => { resetFlt(); syncAutoSelection(); renderView(); });
   btnKidsPreset?.addEventListener('click', () => {
     if (mode !== 'preview' || !lastRes) return;
     const kidsKeys = computeKidsExcludedGenres(getResultGenres()).map((g) => g.toLowerCase());
     if (!kidsKeys.length) return;
     const allOn = kidsKeys.every((k) => flt.excludeGenres.has(k));
     kidsKeys.forEach((k) => { if (allOn) flt.excludeGenres.delete(k); else { flt.includeGenres.delete(k); flt.excludeGenres.add(k); } });
-    renderView();
+    syncAutoSelection(); renderView();
   });
-  const keepOnlyVisible = () => { if (mode !== 'preview' || !lastRes) return; selIds = new Set(selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt))); renderView(); };
+  const keepOnlyVisible = () => { if (mode !== 'preview' || !lastRes) return; selectionManual = true; selIds = new Set(selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt))); renderView(); };
   btnKeepVis?.addEventListener('click', keepOnlyVisible);
-  [['select-visible', 'add'], ['deselect-visible', 'del'], ['select-only-visible', 'only']].forEach(([id, op]) => $(`btn-tags-batch-${id}`)?.addEventListener('click', () => { if (op === 'only') return keepOnlyVisible(); if (mode !== 'preview' || !lastRes) return; selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt)).forEach((x) => (op === 'add' ? selIds.add(x) : selIds.delete(x))); renderView(); }));
-  [[-1, btnPrevPg], [1, btnNextPg]].forEach(([dir, b]) => b?.addEventListener('click', () => { const ps = Number(lastRes?.summary?.max_batch_items || 200); if (dir < 0 ? curOff > 0 : lastRes?.summary?.has_more) runPreview({ offset: Math.max(0, curOff + dir * ps) }); }));
+  [['select-visible', 'add'], ['deselect-visible', 'del'], ['select-only-visible', 'only']].forEach(([id, op]) => $(`btn-tags-batch-${id}`)?.addEventListener('click', () => { if (op === 'only') return keepOnlyVisible(); if (mode !== 'preview' || !lastRes) return; selectionManual = true; selIdsOf(filterBatchPreviewItems(lastRes.items || [], flt)).forEach((x) => (op === 'add' ? selIds.add(x) : selIds.delete(x))); renderView(); }));
+  [[-1, btnPrevPg], [1, btnNextPg]].forEach(([dir, b]) => b?.addEventListener('click', () => {
+    const { ps, hm, blockNum } = getPagerMeta();
+    if (busy || (dir < 0 ? curOff <= 0 : !hm)) return;
+    const nextOff = Math.max(0, curOff + dir * ps);
+    if (selectionManual) {
+      pendingPagerOffset = nextOff;
+      if (pagerConfirmText) pagerConfirmText.textContent = `Manuelle Auswahl in Block ${blockNum} geht beim Blockwechsel verloren — trotzdem wechseln?`;
+      pagerConfirmBox?.classList?.remove?.('hidden');
+      return;
+    }
+    runPreview({ offset: nextOff });
+  }));
+  btnPagerConfirmYes?.addEventListener('click', () => { if (pendingPagerOffset === null) return; const target = pendingPagerOffset; clearPagerConfirm(); runPreview({ offset: target }); });
+  btnPagerConfirmNo?.addEventListener('click', () => clearPagerConfirm());
   const ctrl = { open, close, runPreview, runApply, openManage, autocomplete: ac, invalidatePreview: inv, getSelectedTags: () => sel.slice(), setSelectedTags: (t) => { sel = normalizeTagsList(t); inv(); renderTags(); }, getSelectedItemIds: () => [...selIds] };
   return (modal._tagsBatchCtrl = activeCtrl = ctrl);
 }

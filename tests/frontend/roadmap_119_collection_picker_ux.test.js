@@ -624,8 +624,11 @@ test('E2-AK5 & E2-AK6: 5-theme WCAG AA contrast (incl. :hover), forced-colors pa
   assert.doesNotMatch(css.slice(i112), /\bin\s+oklch\b|color-mix\s*\(/i);
   const fcBlocks = [...css.matchAll(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\}\s*\}/g)].map((m) => m[1]);
   assert.ok(fcBlocks.length >= 2);
+  const sysCol = /^(?:ButtonFace|ButtonText|ButtonBorder|Canvas|CanvasText|Field|FieldText|GrayText|Highlight|HighlightText|LinkText|Mark|MarkText)$/i;
   for (const blk of fcBlocks) {
-    assert.doesNotMatch(blk, /(?:^|[;{\s])(?:color|background|outline)\s*:/i);
+    for (const m of blk.matchAll(/(?:^|[;{\s])(color|background|outline)\s*:\s*([^;}\n]+)/gi)) {
+      assert.match(m[2].trim(), sysCol, `forced-colors ${m[1]} must use CSS system color, got: ${m[2]}`);
+    }
   }
 
   // E2-AK5: Mathematical 5-theme WCAG AA contrast check directly from style.css

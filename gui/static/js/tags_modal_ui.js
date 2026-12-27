@@ -1,5 +1,5 @@
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=164';
-import { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=164';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=165';
+import { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=165';
 
 export { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete };
 
@@ -22,10 +22,10 @@ export function createQuickTagsSaver({ getQuickTags, setQuickTags, fetchImpl, on
     if (!pending) failed = false;
     pending += 1;
     const next = chain.catch(() => {}).then(async () => {
-      if (typeof fetchImpl !== "function") throw new Error("Schnell-Tag speichern nicht verfügbar.");
+      if (typeof fetchImpl !== "function") throw new Error("Favoriten-Tag speichern nicht verfügbar.");
       const merged = normalizeTagsList([...(getQuickTags?.() || []), ...add]);
       const r = await fetchImpl("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quick_tags: merged }) }), d = await r?.json?.().catch(() => null);
-      if (!r?.ok) throw new Error(d?.error || d?.message || `Schnell-Tag konnte nicht gespeichert werden (HTTP ${r?.status ?? "?"}).`);
+      if (!r?.ok) throw new Error(d?.error || d?.message || `Favoriten-Tag konnte nicht gespeichert werden (HTTP ${r?.status ?? "?"}).`);
       const persisted = Array.isArray(d?.quick_tags) ? normalizeTagsList(d.quick_tags) : merged;
       setQuickTags?.(persisted); invalidateEmbyTagsCache(); await onSaved?.({ quick_tags: persisted });
       return { ok: true, quick_tags: persisted };
@@ -90,7 +90,7 @@ export function openTagsModal({ doc = typeof document !== "undefined" ? document
 
   const overlay = mk(doc, "div", { id: "mw-tags-modal", cls: "mw-tags-modal-overlay" });
   const closeBtn = mk(doc, "button", { id: "mw-tags-modal-close", type: "button", cls: "close-modal mw-tags-modal-close", text: "×", attrs: { "aria-label": "Schließen" } });
-  const manageBtn = mk(doc, "button", { id: "mw-tags-modal-manage-btn", type: "button", cls: "btn btn-secondary btn-sm mw-tags-manage-trigger", text: "Profile & Schnell-Tags verwalten…" });
+  const manageBtn = mk(doc, "button", { id: "mw-tags-modal-manage-btn", type: "button", cls: "btn btn-secondary btn-sm mw-tags-manage-trigger", text: "Profile & Favoriten-Tags verwalten…" });
   const cancelBtn = mk(doc, "button", { id: "mw-tags-modal-cancel", type: "button", cls: "btn btn-secondary btn-sm", text: "Abbrechen" });
   const applyBtn = mk(doc, "button", { id: "mw-tags-modal-apply", type: "button", cls: "btn btn-primary btn-sm", text: "Übernehmen" });
   const pSec = mk(doc, "div", { id: "mw-tags-modal-profiles", cls: "mw-tags-modal-section" });
@@ -99,7 +99,7 @@ export function openTagsModal({ doc = typeof document !== "undefined" ? document
   const freeLb = mk(doc, "div", { id: "mw-tags-modal-free-listbox", cls: "mw-tag-ac-list mw-tag-ac-list--up hidden", attrs: { role: "listbox", "aria-label": "Tag-Vorschläge" } });
   const freeAdd = mk(doc, "button", { id: "mw-tags-modal-free-add", type: "button", cls: "btn btn-secondary btn-sm", text: "Hinzufügen" });
   const remCb = mk(doc, "input", { id: "mw-tags-modal-remember-quick", type: "checkbox" });
-  const remRow = mk(doc, "label", { cls: "mw-tags-remember-row", attrs: { for: "mw-tags-modal-remember-quick" } }, [remCb, mk(doc, "span", { text: "Als Schnell-Tag merken" })]);
+  const remRow = mk(doc, "label", { cls: "mw-tags-remember-row", attrs: { for: "mw-tags-modal-remember-quick" } }, [remCb, mk(doc, "span", { text: "Als Favoriten-Tag merken (1-Klick-Knopf)" })]);
   const freeErr = mk(doc, "div", { id: "mw-tags-modal-free-error", cls: "mw-tags-modal-error hidden", attrs: { role: "alert" } });
   const customChips = mk(doc, "div", { id: "mw-tags-modal-custom-chips", cls: "mw-tags-custom-chips" });
   const ev0 = evaluateTagProfilesForFsk(tagProfiles, fsk, draft);
@@ -129,7 +129,8 @@ export function openTagsModal({ doc = typeof document !== "undefined" ? document
     }
     qSec.innerHTML = ""; qSec.classList?.toggle?.("hidden", !normQuick.length);
     if (normQuick.length) {
-      qSec.appendChild(mk(doc, "div", { cls: "mw-tags-modal-section-title", text: "Schnell-Tags" }));
+      qSec.appendChild(mk(doc, "div", { cls: "mw-tags-modal-section-title", text: "Favoriten-Tags (1-Klick-Knöpfe)" }));
+      qSec.appendChild(mk(doc, "div", { cls: "mw-tags-inline-empty mw-tag-fav-hint", text: "Häufig genutzte Tags mit einem Klick an- oder abwählen." }));
       qSec.appendChild(mk(doc, "div", { cls: "mw-tags-quick-list" }, normQuick.map((qt) => {
         const on = has(qt), b = mk(doc, "button", { type: "button", cls: `mw-tags-quick-btn${on ? " is-active" : ""}`, text: `${on ? "✓" : "+"} ${qt}`, attrs: { "aria-pressed": String(on), "data-quick-tag": qt } });
         b.addEventListener("click", () => { setTag(qt); renderLists(); }); return b;
@@ -151,7 +152,7 @@ export function openTagsModal({ doc = typeof document !== "undefined" ? document
     if (parts.some((p) => p.length > MAX_LEN)) { setFreeErr(`Max. ${MAX_LEN} Zeichen.`); return { ok: false, savePromise: null }; }
     parts.forEach((p) => setTag(p, true)); freeIn.value = ""; renderLists(); ac.close();
     if (!remCb.checked) return { ok: true, savePromise: null };
-    const savePromise = quickSaver.enqueue(parts).then(() => { if (!closed && !quickSaver.isPending()) remCb.checked = false; return true; }).catch((e) => { if (!closed) setFreeErr(e?.message || "Schnell-Tag konnte nicht gespeichert werden (Tag bleibt gewählt)."); return false; });
+    const savePromise = quickSaver.enqueue(parts).then(() => { if (!closed && !quickSaver.isPending()) remCb.checked = false; return true; }).catch((e) => { if (!closed) setFreeErr(e?.message || "Favoriten-Tag konnte nicht gespeichert werden (Tag bleibt gewählt)."); return false; });
     return { ok: true, savePromise };
   }
   const ac = attachTagAutocomplete({ doc, inputEl: freeIn, listboxEl: freeLb, listboxId: "mw-tags-modal-free-listbox", getSources: () => ({ embyTags, quickTags: normQuick, profileTags: tagProfiles, selectedTags: draft }), onPick: () => { addFree(); }, onFocusLoad: () => ensureEmby(false) });
