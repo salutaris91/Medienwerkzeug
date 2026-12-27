@@ -137,6 +137,27 @@ Nach dem Live-Rollout von `v165` (`PR #223`) kann das Stapel-Tagging (`#modal-ta
 - **Worker-Profil:** `light` (eng begrenzte, vollständig benannte UX-, Kontrast-, Text- und Fokus-Korrekturen).
 - **Abbruchkriterium:** Stopp, falls Sicherheitsgrenzen, 7105-Zeilen-Budget, `?v=166`-Sync, `forced-colors`/WCAG-AA oder bestehende Kern-Tests verletzt werden.
 
+### E4 — Logikfehler-Abschlussrunde aus dem Gesamt-Review (Emby-Read-back-Härtung, Confirm-Desync, NFO-Remove-Meldung & Feinschliffe)
+- **Ziel:** Alle 3 `[wichtig]`-Logikbefunde aus dem Gesamt-Logik-Review sowie die benannten Kosmetikpunkte aus beiden Abschluss-Reviews sauber, minimal und zeilenneutral (`emby_connector.py <= 1546` / `7105`-Budget) beheben.
+- **Akzeptanzkriterien:**
+  - **E4-AK1 (Strikte Read-back-Verifikation bei `remove_item_tags()` — zeilenneutral `<= 1546` Zeilen):** In `gui/core/emby_connector.py` (`_mutate_item_tags()`) lehnt der Read-back bei `remove=True` jedes leere/unvollständige Dict-DTO ab, wenn `str(dto.get("Id") or "").strip() != clean_id` oder `not isinstance(dto.get("TagItems"), list)` (`ok=False, verified=False, remaining=clean_tags, error=...`), sodass keine False-Positive-Bestätigung und keine ungewollte `tvshow.nfo`-Mutation auftritt. `gui/core/emby_connector.py` bleibt strikt `<= 1546` Zeilen (`7105`-Budget). Regressionstests in `tests/test_roadmap_128_tags_remove_and_centered.py` prüfen `{}`, `{"Id": "42"}`, `{"Id": "42", "TagItems": None}` und abweichende `Id` (`{"Id": "99", "TagItems": []}`).
+  - **E4-AK2 (Wechselseitige Schließung von `#tags-batch-remove-confirm` & `#tags-batch-pager-confirm`):** In `gui/static/js/tags_batch_ui.js` ruft `runApply()` beim Öffnen von `#tags-batch-remove-confirm` stets `clearPagerConfirm()` auf; der Pager-Click-Handler ruft `clearRemoveConfirm()` auf; Auswahl-, Entfernen-, Filter- und `btnClearRem`-Aktionen schließen auch `#tags-batch-pager-confirm` (`clearPagerConfirm()`), sodass niemals zwei Bestätigungs-Banner gleichzeitig offen stehen oder veraltete Blockwechsel-Warnungen zurückbleiben. Nach `#modal-tags-manage`-Save stößt `onSaved` bei geöffnetem `embyDetails` ebenfalls `ensureEmby(true)` an.
+  - **E4-AK3 (Korrekte Entfernen-Meldungen, exakte Emby-Schreibweise & Kosmetik):**
+    - `gui/core/tags_batch.py`: `_mirror_tvshow_nfo(..., remove=True)` nutzt `verb = "entfernt" if remove else "gespeichert"` (`"In Emby entfernt, aber tvshow.nfo …"`); `tags_to_remove` verwendet die exakte Emby-`TagItems`-Schreibweise aus `cur` (case-insensitiv gematcht).
+    - `gui/static/js/tags_batch_ui.js`: `renderTagsBatchApplyReport()` gibt bei `addedTotal === 0 && removedTotal === 0 && notPres > 0` `"0 entfernt"` statt `"0 ergänzt"` aus; Warn-/Confirm-Wortlaut präzisiert (*„Tag … wird beim Anwenden trotzdem entfernt“*, `hidPart` direkt nach `remPart`); Leertext-Wegweiser bei `>= 2` Tags nutzt die Plural-Buttonnamen (ohne Entfernen-Hinweis) und layoutneutrales *„unter ‚Welche Titel anzeigen?‘“* (`Noch nicht alle gewählten Tags`).
+    - `gui/static/style.css` & `gui/static/index.html`: `margin-right: 4px;` an `.mw-tb-info-toggle::before`, `:not(:disabled)` an `#modal-tags-batch-preview #btn-tags-batch-apply.is-remove-only`, Status-Filter-Option `will_add` → `Ohne Tag`.
+- **Erlaubte Dateien:**
+  - `gui/core/emby_connector.py`
+  - `gui/core/tags_batch.py`
+  - `gui/static/js/tags_batch_ui.js`
+  - `gui/static/style.css`
+  - `gui/static/index.html`
+  - `tests/test_roadmap_12*.py`
+  - `tests/frontend/*.test.js`
+- **Diff-Schätzung:** ~6–12 KB.
+- **Worker-Profil:** `light` (3 punktgenaue Logik-Fixes + 5 Kleinst-Feinschliffe + Regressionstests).
+- **Abbruchkriterium:** Stopp, falls `gui/core/emby_connector.py > 1546` Zeilen wächst (`7105`-Budget) oder ein Backend-/Frontend-Test fehlschlägt.
+
 ---
 
 ## 4. Explizit begründete Bestands-Test-Anpassungen in `E2` & `E3`
