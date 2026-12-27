@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=165';
+import { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=166';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'), rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8'), VOID = new Set(['img', 'input', 'br', 'hr']), ok = (d) => ({ ok: true, status: 200, json: async () => d }), tick = () => new Promise((r) => setTimeout(r, 10));
 
@@ -53,7 +53,7 @@ test('E2-AK3 & E2-AK4: Filters, checkboxes, emby_ids, paging, Familien-Check, CS
   const pg = mkR([it('Pad', 'movie', 'm1', 'will_add', 0, ['Fam'])], { gap_excluded_missing_fsk: 2, gap_excluded_above_fsk: 5, gap_already_tagged: 9 }, { scope: 'profile_gap' });
   const ctrl = initTagsBatchUI({ doc, getSettings: () => cfg, fetch: async (u, o = {}) => { const b = o.body ? JSON.parse(o.body) : null; reqs.push({ u, b }); return ok(u === '/api/collections' ? { collections: [{ id: 'c1', name: 'Fam', items: [{}] }] } : u.endsWith('/preview') ? (b?.scope === 'profile_gap' ? pg : ((b?.offset || 0) >= 200 ? p2 : p0)) : mkR([], { applied: b.emby_ids.length }, { failed_items: [] })); } });
 
-  await ctrl.open({ triggerEl: $('btn-open-tags-batch') }); ctrl.setSelectedTags(['kind-leon']); await ctrl.runPreview();
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') }); $('tags-batch-scope-select').value = 'collection'; $('tags-batch-scope-select').dispatchEvent('change'); ctrl.setPresenceFilter('missing'); ctrl.setSelectedTags(['kind-leon']); await ctrl.runPreview();
   assert.deepEqual([$('tags-batch-count-prebooked').classList.contains('hidden'), $('tags-batch-count-missing-fsk').classList.contains('hidden'), $('tags-batch-filter-genres')._all((e) => e.tagName === 'B').length, $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') !== null).map((c) => [c.getAttribute('data-batch-item-id'), c.checked])], [false, false, 0, [['m1', true], ['m2', true]]]);
   $('tags-batch-filter-genres').children[0].dispatchEvent('click'); assert.equal($('tags-batch-filter-genres').children[0].getAttribute('data-genre-mode'), 'include');
   $('tags-batch-filter-genres').children[0].dispatchEvent('click'); assert.equal($('tags-batch-filter-genres').children[0].getAttribute('data-genre-mode'), 'exclude');

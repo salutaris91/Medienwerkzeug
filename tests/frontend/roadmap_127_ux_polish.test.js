@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=165';
+import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=166';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -106,6 +106,7 @@ test('127-UX: profile_gap auto-excludes non-kids genres & selIds, collection sta
 
   // 2. collection: kids preset off by default, auto filter adapts selIds without warning; manual action protects selIds & shows keep-visible warning; emby_error separated from pager
   $('tags-batch-scope-select').value = 'collection'; $('tags-batch-scope-select').dispatchEvent('change');
+  ctrl.setPresenceFilter('missing');
   ctrl.setSelectedTags(['kind-leon']);
   await ctrl.runPreview();
   assert.deepEqual([ctrl.getSelectedItemIds(), kidsBtn.getAttribute('aria-pressed'), $('tags-batch-limit-info').classList.contains('hidden'), $('tags-batch-error-inline').textContent], [['m1', 'm2'], 'false', true, 'Emby-Hinweis']);
