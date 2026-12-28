@@ -46,8 +46,8 @@ function mockDom(html = '') {
 test('E3-AK3 & E3-AK4: Facade/CSS/A11y, dry-run->apply, partial failures, Esc/focus & docs', async () => {
   const h = rd('gui/static/index.html'), app = rd('gui/static/app.js'), css = rd('gui/static/style.css');
   const imps = [...app.matchAll(/from\s+['"](\.\/js\/[^'"]+)['"]/g)].map((m) => m[1]);
-  assert.deepEqual([imps.length, imps.every((i) => i.endsWith('?v=166')), !app.includes('tags_batch_ui.js')], [12, true, true]);
-  assert.match(rd('gui/static/js/nfo_ui.js'), /from\s+['"]\.\/tags_batch_ui\.js\?v=166['"]/);
+  assert.deepEqual([imps.length, imps.every((i) => i.endsWith('?v=167')), !app.includes('tags_batch_ui.js')], [12, true, true]);
+  assert.match(rd('gui/static/js/nfo_ui.js'), /from\s+['"]\.\/tags_batch_ui\.js\?v=167['"]/);
   const e3Css = css.slice(css.indexOf('ROADMAP #126 E3'));
   assert.ok(e3Css.length > 500 && !/in\s+oklch|color-mix\s*\(|color\s*:\s*var\(--accent\)/i.test(e3Css) && /@media\s*\(max-width:\s*640px\)/.test(e3Css) && /@media\s*\(forced-colors:\s*active\)/.test(e3Css) && /:focus-visible/.test(e3Css));
   assert.ok(/\.mw-tb-ov:not\(\.hidden\)\s*\{[^}]*opacity:\s*1[^}]*pointer-events:\s*auto/.test(e3Css) && /\.mw-tb-dlg\s*\{[^}]*max-width:\s*820px/.test(e3Css));
