@@ -198,6 +198,36 @@ Aus Alex' Live-Handtest zu `v167` (`PR #225`, `ROADMAP #129`) und der gemeinsame
 - **Worker-Profil:** `standard` (Apply→Auto-Reload-Zustandsmaschine mit Filter-Snapshot & In-Try-Auto-Clamp, Geschwister-Weiter-Knopf, Tag-Ausschluss 1A, einheitlicher Vorfilter-Knopf 2A, `minDom`-sichere Blockgröße, 5-Theme-CSS & Test-Nachzug).
 - **Abbruchkriterium:** Stopp, falls eine Projekt-Invariante (`12` Imports `app.js`, `3` `film_wizard.js`, `<= 1073` Zeilen `nfo_editor.js`, `0` Imports `tags_settings_ui.js`, `<= 7105` 7-Dateien-Summe, Footer-Buttons, `?v=168`-Sync, Single-Keyword-`forced-colors`) verletzt wird, bei Fehlern/NFO-Hinweisen fälschlich automatisch weitergeladen wird oder bestehende Fehler-/Sicherheits-Assertions abgeschwächt werden.
 
+### E3 — Code-, Logik- & Bedienbarkeits-Feinschliff aus den parallelen internen Reviews
+- **Ziel:** Alle Befunde (`7` wichtig, `6` kosmetisch) aus dem unabhängigen End-to-End-Code-Review und dem Bedienbarkeits-/Barrierefreiheits-Review auf Commit `31e7f0d` minimal, sauber und rückwärtskompatibel beheben, ohne neue Features hinzuzufügen.
+- **Akzeptanzkriterien:**
+  - **E3-AK1 (Filter-Erhalt, `pageSizeSel`-Sync, Server-Filter-Abbau & Backend-Steuerzeichen):**
+    1. `gui/static/js/tags_batch_ui.js` (`runPreview()`): Bei `keepFilters === true` und unverändertem Server-Filter dürfen lokale Zusatzfilter in `flt` (`excludeGenres`, `excludeTags`, `includeGenres`, `fsk`, `mediaType`) **nicht** durch `curServer*` überschrieben werden (lokale Erweiterungen über einem aktiven Gesamtfilter überleben Auto-Weiterladen, Weiter-Knopf, Pager & Blockgrößenwechsel, sodass keine ausgeblendeten Titel ungewollt wieder angehakt werden).
+    2. Schlägt `runPreview()` mit HTTP-Fehler (`!r?.ok || !j?.ok`) oder Netzwerkfehler (`catch`) fehl, wird `if (pageSizeSel) pageSizeSel.value = String(curPageSize);` sauber zurückgestellt.
+    3. Wird ein über `×` entfernter Tag-Ausschluss-Chip (oder ein abgewählter Genre-Chip / das Kinder-Preset) aus einem serverseitig aktiven Set (`curServerExcludeTags`, `curServerIncludeGenres`, `curServerExcludeGenres`) entfernt, löst dies analog zu `fltFsk`/`fltMt` direkt `requestPreviewReload` (mit Confirm-Schutz & `onCancel`-Rückstellung) aus, damit kein unsichtbarer Server-Filter hängen bleibt.
+    4. `restoreSkipped()` übergibt `onlyPrebooked: isOnlyPrebookedActive()` (statt `curServerOnlyPrebooked`); bei `autoClamp && off > 0 && itemsLen === 0 && tot === 0` wird `curOff = 0` gesetzt (kein Pager auf „Block 2 (0 von 0)“).
+    5. `gui/core/tags_batch.py` (`_matches_exclude_tags()`): Bereinigt Steuerzeichen analog zu `_avail_tags()` via `_CTRL_RE.sub("", t).strip().casefold()`.
+  - **E3-AK2 (Layout-Klarheit, Fehler-Stopp-Offset & Retry-Fähigkeit):**
+    1. `gui/static/index.html`: `#tags-batch-report` samt Geschwister-Container `#tags-batch-continue-wrap` (und einem neuen kleinen Geschwister-Hinweis `<div id="tags-batch-auto-next-hint" class="mw-tb-mut mw-tb-auto-next-hint hidden" role="status" aria-live="polite"></div>` direkt darunter — außerhalb von `#tags-batch-report`, sodass `repBox.textContent` 100 % unverändert bleibt!) sitzen oben in `.mw-tb-col-right` direkt unter `#tags-batch-error-inline`. `#btn-tags-batch-fsk-server-search` sitzt ganz unten am Ende von `#tags-batch-filters` (direkt unter `#tags-batch-filter-exclude-tags-wrap`).
+    2. Nach erfolgreichem Option-A-Auto-Reload zeigt `#tags-batch-auto-next-hint` klar *„Gerade gespeichert — der nächste Block steht darunter bereit.“* (bzw. bei `0` offenen Titeln *„Gerade gespeichert — alle offenen Titel in diesem Bereich sind erledigt.“*; geleert bei `inv()` ohne `keepReport`, `close()`, lokalem Filter-Reset oder manuellem *„Vorschau berechnen“*).
+    3. Bei fehlgeschlagenem `/apply` (`!r?.ok` **und** `catch (e)`): `continueCtx.nextOffset = continueCtx.offset` behalten (gescheiterten Block niemals überspringen!), in beiden Fällen `showContinueAction(continueCtx)` + `foc(btnContinueNext)` anbieten, und in `#tags-batch-list` statt des Idle-Tutorials einen ehrlichen kurzen Fehler-Leertext zeigen.
+    4. `btnContinueNext`-Handler arbeitet `async`: bei `!nextRes || !nextRes.ok` bleibt der Weiter-Knopf wiederholbar (`showContinueAction(ctx)` + Fokus); nach erfolgreichem Laden wandert der Fokus sinnvoll in den geladenen Bereich (`appBtn` wenn aktiv, sonst `prevBtn`).
+  - **E3-AK3 (Tastatur-Fokus, Alltagstexte, `forced-colors` & Tests):**
+    1. Beim Entfernen eines Tag-Ausschluss-Chips (`×`) wandert der Fokus deterministisch auf den nächsten verbleibenden Chip-`×`-Button oder `#tags-batch-filter-exclude-tag-select`; beim Wählen des letzten Dropdown-Eintrags (wenn `#tags-batch-filter-exclude-tag-select` sich deaktiviert) wandert der Fokus auf den neuen Chip-`×`-Button.
+    2. Mobil-neutraler Wortlaut *„unter ‚Filter‘ ‚Filter auf alle Blöcke anwenden‘ nutzen“* (statt *„links“*), präzisierte Kombi-Leertexte bei `hiddenNotPrebooked` (bei Kombination mit `hiddenFsk` nur *„Zurücksetzen“* für alle Titel nennen; bei `hiddenMediaType`/`hiddenGenres`/`hiddenExcludedTags` + `hiddenNotPrebooked` *„vorgemerkten“* ergänzen), und `opacity: 1` für deaktivierte Buttons in `@media (forced-colors: active)` (`gui/static/style.css`).
+    3. Regressionstests in `tests/frontend/roadmap_130_tags_flow_ui.test.js` & `tests/test_roadmap_130_tags_flow_filters.py` decken alle E3-Punkte ab; `python3 -m unittest discover -s tests -p "test_roadmap_12*.py" && python3 -m unittest tests/test_roadmap_130_tags_flow_filters.py && npm run test:frontend` vollständig grün.
+- **Erlaubte Dateien:**
+  - `gui/core/tags_batch.py`
+  - `gui/static/index.html`
+  - `gui/static/js/tags_batch_ui.js`
+  - `gui/static/style.css`
+  - `tests/test_roadmap_130_tags_flow_filters.py`
+  - `tests/frontend/roadmap_130_tags_flow_ui.test.js`
+  - `tests/frontend/roadmap_129_tags_polish_ui.test.js`
+- **Diff-Schätzung:** ~10–18 KB.
+- **Worker-Profil:** `light` (eng begrenzte, vollständig benannte Logik-, Layout-, Fokus- und Text-Nachbesserungen).
+- **Abbruchkriterium:** Stopp, falls `?v=168`-Sync, `7105`-Zeilen-Budget, `forced-colors` (Single-Keyword-Systemfarben) oder irgendein bestehender Backend-/Frontend-Test verletzt wird.
+
 ---
 
 ## 6. Explizit begründete Bestands-Test-Anpassungen in `E2`
