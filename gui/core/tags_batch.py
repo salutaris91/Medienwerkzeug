@@ -1,4 +1,4 @@
-"""Dry-run preview and idempotent Emby bulk tagging & targeted removal (ROADMAP #126–#129)."""
+"""Dry-run preview and idempotent Emby bulk tagging & targeted removal (ROADMAP #126–#130)."""
 from __future__ import annotations
 from datetime import datetime, timezone
 import json, os, re, shutil, xml.etree.ElementTree as ET
@@ -16,9 +16,14 @@ from gui.core.persistence import (
 )
 
 MAX_BATCH_ITEMS = 200
+VALID_PAGE_SIZES = (50, 100, 200)
 VALID_SCOPES = ("collection", "category", "folder", "profile_gap", "all_categories")
 VALID_PRESENCE_FILTERS = ("all", "missing", "present")
+VALID_MEDIA_TYPE_FILTERS = ("all", "movie", "tvshow")
 VALID_FSK_FILTERS = ("all", "0", "6", "12", "16", "18", "eq:0", "eq:6", "eq:12", "eq:16", "eq:18", "missing", "unrated", "other")
+MAX_FILTER_LIST_RAW = 200
+MAX_FILTER_LIST_ITEMS = 60
+MAX_FILTER_TERM_LEN = 60
 MAX_SKIPPED_TAGS = 200
 MAX_SKIPPED_PER_TAG = 5000
 MAX_RESTORE_EMBY_IDS = 500
@@ -155,10 +160,29 @@ def _avail_genres(its: list[dict]) -> list[str]:
     s = {g.casefold(): g for it in its for g in (it.get("genres") or []) if isinstance(g, str)}
     return sorted(s.values(), key=str.casefold)
 
+
+def _avail_tags(its: list[dict]) -> list[str]:
+    seen: dict[str, str] = {}
+    for it in its:
+        for tag in (it.get("current_tags") or []):
+            if isinstance(tag, str) and (cleaned := _CTRL_RE.sub("", tag).strip()):
+                seen.setdefault(cleaned.casefold(), cleaned)
+    return sorted(seen.values(), key=str.casefold)
+
+
 def _parse_offset(p: dict) -> int:
     if (r := p.get("offset")) is None: return 0
     if isinstance(r, bool) or not isinstance(r, int) or r < 0: raise TagsBatchValidationError("'offset' >= 0 (int) erwartet.")
     return r
+
+
+def _parse_page_size(params: dict) -> int | None:
+    raw = params.get("page_size")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw not in VALID_PAGE_SIZES:
+        raise TagsBatchValidationError("'page_size' ungültig (erlaubt: 50, 100 oder 200).")
+    return raw
 
 def _parse_presence_filter(p: dict) -> str:
     raw_om = p.get("only_missing")
@@ -195,6 +219,41 @@ def _parse_fsk_filter(params: dict) -> str:
     return cleaned
 
 
+def _parse_media_type_filter(params: dict) -> str:
+    raw = params.get("media_type")
+    if raw is None:
+        return "all"
+    if not isinstance(raw, str):
+        raise TagsBatchValidationError("'media_type' ungültig ('all', 'movie' oder 'tvshow' erwartet).")
+    cleaned = raw.strip().lower()
+    if cleaned not in VALID_MEDIA_TYPE_FILTERS:
+        raise TagsBatchValidationError("'media_type' ungültig ('all', 'movie' oder 'tvshow' erwartet).")
+    return cleaned
+
+
+def _parse_string_filter_list(params: dict, field: str) -> list[str]:
+    raw = params.get(field)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_FILTER_LIST_RAW:
+        raise TagsBatchValidationError(f"'{field}' muss eine Liste mit max. {MAX_FILTER_LIST_RAW} Einträgen sein.")
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str):
+            raise TagsBatchValidationError(f"'{field}' erfordert nicht-leere Strings.")
+        cleaned = _CTRL_RE.sub("", entry).strip()
+        if not cleaned or len(cleaned) > MAX_FILTER_TERM_LEN:
+            raise TagsBatchValidationError(f"'{field}' erfordert nicht-leere Strings (max. {MAX_FILTER_TERM_LEN} Zeichen).")
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(cleaned)
+    if len(out) > MAX_FILTER_LIST_ITEMS:
+        raise TagsBatchValidationError(f"'{field}' Limit ({MAX_FILTER_LIST_ITEMS}) überschritten.")
+    return out
+
+
 def _matches_fsk_filter(item: dict, fsk_filter: str) -> bool:
     if fsk_filter == "all" or item.get("status") == "error":
         return True
@@ -211,6 +270,30 @@ def _matches_fsk_filter(item: dict, fsk_filter: str) -> bool:
         return fsk is not None and fsk == target
     limit = int(fsk_filter)
     return fsk is not None and fsk <= limit
+
+
+def _matches_media_type(item: dict, media_type: str) -> bool:
+    if media_type == "all" or item.get("status") == "error":
+        return True
+    return item.get("media_type") == media_type
+
+
+def _matches_genre_filters(item: dict, include_cf: set[str], exclude_cf: set[str]) -> bool:
+    if (not include_cf and not exclude_cf) or item.get("status") == "error":
+        return True
+    item_genres = {g.casefold() for g in (item.get("genres") or []) if isinstance(g, str) and g}
+    if include_cf and not (item_genres & include_cf):
+        return False
+    if exclude_cf and (item_genres & exclude_cf):
+        return False
+    return True
+
+
+def _matches_exclude_tags(item: dict, exclude_tags_cf: set[str]) -> bool:
+    if not exclude_tags_cf or item.get("status") == "error":
+        return True
+    item_tags = {t.strip().casefold() for t in (item.get("current_tags") or []) if isinstance(t, str) and t.strip()}
+    return not bool(item_tags & exclude_tags_cf)
 
 
 def _utc_now_iso() -> str:
@@ -513,7 +596,26 @@ def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", 
     return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "tags_to_remove": rem, "status": st, "fsk": fsk, "raw_rating": clean_raw, "missing_fsk": fsk is None, "other_rating": other_rating, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
 
 
-def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], profs: list[dict], *, offset: int = 0, gap_prof: dict | None = None, presence_filter: str = "all", only_prebooked: bool = False, fsk_filter: str = "all", apply_skipped_filter: bool = False) -> dict:
+def _resolve_scope(
+    scope: str,
+    params: dict,
+    cfg: dict,
+    conn,
+    tags: list[str],
+    profs: list[dict],
+    *,
+    offset: int = 0,
+    page_size: int | None = None,
+    gap_prof: dict | None = None,
+    presence_filter: str = "all",
+    only_prebooked: bool = False,
+    fsk_filter: str = "all",
+    media_type_filter: str = "all",
+    include_genres: list[str] | None = None,
+    exclude_genres: list[str] | None = None,
+    exclude_tags: list[str] | None = None,
+    apply_skipped_filter: bool = False,
+) -> dict:
     if scope not in VALID_SCOPES: raise TagsBatchValidationError(f"Ungültiger Bereich: '{scope}'.")
     is_emby = isinstance(conn, EmbyConnector)
     avail, err = is_emby, (None if is_emby else str(getattr(conn, "reason", "Emby deaktiviert.")))
@@ -651,10 +753,12 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
                 items = [i for i in items if not (i["status"] == "will_add" and i.get("emby_id") in skipped_id_set)]
     skipped_total_for_tag = len(skipped_items)
 
-    # Base-set totals across the entire resolved scope before only_prebooked, fsk_filter & 200-slice
+    # Base-set totals & full genre/tag lists across the entire resolved scope before view filters & block slice
     prebooked_total = sum(1 for i in items if i.get("prebooked"))
     missing_fsk_total = sum(1 for i in items if i.get("missing_fsk"))
     other_rating_total = sum(1 for i in items if i.get("other_rating"))
+    available_genres_all = _avail_genres(items)
+    available_tags_all = _avail_tags(items)
 
     eff_only_prebooked = False if scope == "profile_gap" else bool(only_prebooked)
     hidden_not_prebooked = 0
@@ -667,21 +771,48 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
         hidden_fsk = sum(1 for i in items if not _matches_fsk_filter(i, fsk_filter))
         items = [i for i in items if _matches_fsk_filter(i, fsk_filter)]
 
+    hidden_media_type = 0
+    if media_type_filter != "all":
+        hidden_media_type = sum(1 for i in items if not _matches_media_type(i, media_type_filter))
+        items = [i for i in items if _matches_media_type(i, media_type_filter)]
+
+    inc_g = list(include_genres or ())
+    exc_g = list(exclude_genres or ())
+    hidden_genres = 0
+    if inc_g or exc_g:
+        inc_cf = {g.casefold() for g in inc_g}
+        exc_cf = {g.casefold() for g in exc_g}
+        hidden_genres = sum(1 for i in items if not _matches_genre_filters(i, inc_cf, exc_cf))
+        items = [i for i in items if _matches_genre_filters(i, inc_cf, exc_cf)]
+
+    exc_t = list(exclude_tags or ())
+    hidden_excluded_tags = 0
+    if exc_t:
+        exc_t_cf = {t.casefold() for t in exc_t}
+        hidden_excluded_tags = sum(1 for i in items if not _matches_exclude_tags(i, exc_t_cf))
+        items = [i for i in items if _matches_exclude_tags(i, exc_t_cf)]
+
+    eff_ps = MAX_BATCH_ITEMS if page_size is None else min(page_size, MAX_BATCH_ITEMS)
     items.sort(key=lambda i: (i["title"].casefold(), i["media_type"], i["relative_path"], i["emby_id"] or ""))
-    tot, page = len(items), items[offset : offset + MAX_BATCH_ITEMS]
-    hm, trunc = (offset + len(page)) < tot, (tot > MAX_BATCH_ITEMS or offset > 0)
-    lw = (f"Zeige {offset + 1}–{offset + len(page)} von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block)." if page else f"Zeige 0 von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block).") if trunc else None
+    tot, page = len(items), items[offset : offset + eff_ps]
+    hm, trunc = (offset + len(page)) < tot, (tot > eff_ps or offset > 0)
+    lw = (f"Zeige {offset + 1}–{offset + len(page)} von {tot} Titeln (Limit: {eff_ps} pro Block)." if page else f"Zeige 0 von {tot} Titeln (Limit: {eff_ps} pro Block).") if trunc else None
     return {
         "scope": scope, "scope_label": label, "nas_real": nreal, "emby_available": avail, "emby_error": err,
         "target_tags": tags, "items": page, "all_items": items, "total_found": tot, "truncated": trunc,
         "limit_warning": lw, "present_in_scope_ids": present_in_scope_ids, "skipped_items": skipped_items,
         "page_meta": {
-            "offset": offset, "has_more": hm, "presence_filter": presence_filter,
+            "offset": offset, "page_size": eff_ps, "has_more": hm, "presence_filter": presence_filter,
             "only_prebooked": eff_only_prebooked, "fsk_filter": fsk_filter,
+            "media_type_filter": media_type_filter,
+            "include_genres": inc_g, "exclude_genres": exc_g, "exclude_tags": exc_t,
             "hidden_already_present": hidden_already_present, "hidden_missing": hidden_missing,
             "hidden_skipped": hidden_skipped, "hidden_not_prebooked": hidden_not_prebooked, "hidden_fsk": hidden_fsk,
+            "hidden_media_type": hidden_media_type, "hidden_genres": hidden_genres,
+            "hidden_excluded_tags": hidden_excluded_tags,
             "prebooked_total": prebooked_total, "missing_fsk_total": missing_fsk_total,
             "other_rating_total": other_rating_total, "skipped_total_for_tag": skipped_total_for_tag,
+            "available_genres_all": available_genres_all, "available_tags_all": available_tags_all,
             **extra_sum,
         },
     }
@@ -694,10 +825,20 @@ def _env(res: dict, ok: bool, summary: dict, items: list[dict], extra=None) -> d
 def preview_tags_batch(params: dict, *, settings: dict | None = None, connector=None) -> dict:
     cfg, pl = (settings if isinstance(settings, dict) else load_settings()), (params or {})
     if not isinstance(pl, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
-    sc, off, pf = str(pl.get("scope") or "").strip().lower(), _parse_offset(pl), _parse_presence_filter(pl)
-    opb, ff = _parse_only_prebooked(pl), _parse_fsk_filter(pl)
+    sc, off, ps, pf = str(pl.get("scope") or "").strip().lower(), _parse_offset(pl), _parse_page_size(pl), _parse_presence_filter(pl)
+    opb, ff, mt = _parse_only_prebooked(pl), _parse_fsk_filter(pl), _parse_media_type_filter(pl)
+    inc_g = _parse_string_filter_list(pl, "include_genres")
+    exc_g = _parse_string_filter_list(pl, "exclude_genres")
+    exc_t = _parse_string_filter_list(pl, "exclude_tags")
     tags, profs, gp = _resolve_gap(pl, cfg) if sc == "profile_gap" else (*_resolve_tags(pl, cfg), None)
-    res = _resolve_scope(sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg), tags, profs, offset=off, gap_prof=gp, presence_filter=pf, only_prebooked=opb, fsk_filter=ff, apply_skipped_filter=True)
+    res = _resolve_scope(
+        sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg),
+        tags, profs,
+        offset=off, page_size=ps, gap_prof=gp, presence_filter=pf,
+        only_prebooked=opb, fsk_filter=ff, media_type_filter=mt,
+        include_genres=inc_g, exclude_genres=exc_g, exclude_tags=exc_t,
+        apply_skipped_filter=True,
+    )
     its = res["items"]
     return _env(
         res, True,
@@ -739,7 +880,7 @@ def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=No
     tags, profs, gp = _resolve_gap(pl, cfg) if sc == "profile_gap" else (*_resolve_tags(pl, cfg), None)
     add_list, rem_list, skip_list = _validate_apply_ids(pl, sc, tags)
     conn = connector if connector is not None else get_media_server_connector(cfg)
-    res = _resolve_scope(sc, pl, cfg, conn, tags, profs, offset=0, gap_prof=gp, apply_skipped_filter=False)
+    res = _resolve_scope(sc, pl, cfg, conn, tags, profs, offset=0, page_size=None, gap_prof=gp, apply_skipped_filter=False)
     key, out, seen_w, targets = getattr(conn, "api_key", None), [], set(), []
     if rem_list is None:
         eids = set(add_list) if add_list is not None else None
