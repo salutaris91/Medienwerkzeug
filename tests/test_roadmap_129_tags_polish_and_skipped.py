@@ -144,9 +144,9 @@ class TestE1AK1PreSliceAndOtherRating(_TagsBatch129Base):
             for i in range(200)
         ] + [
             _em("z-f6", "Movie", "Z_FSK6", f"{self.filme}/Z6/m.mkv", "DE-6", []),
-            _em("z-f12", "Movie", "Z_FSK12", f"{self.filme}/Z12/m.mkv", "DE-12", []),
-            _em("z-f16", "Movie", "Z_FSK16", f"{self.filme}/Z16/m.mkv", "DE-16", []),
-            _em("z-f18", "Movie", "Z_FSK18", f"{self.filme}/Z18/m.mkv", "DE-18", []),
+            _em("z-f12", "Movie", "Z_FSK12", f"{self.filme}/Z12/m.mkv", "DE-12", ["kind-leon"]),
+            _em("z-f16", "Movie", "Z_FSK16", f"{self.filme}/Z16/m.mkv", "DE-16", ["kind-leon"]),
+            _em("z-f18", "Movie", "Z_FSK18", f"{self.filme}/Z18/m.mkv", "DE-18", ["kind-leon"]),
             _em("z-unr", "Movie", "Z_Unrated", f"{self.filme}/ZUnr/m.mkv", "", []),
             _em("z-oth", "Movie", "Z_Other", f"{self.filme}/ZOth/m.mkv", "TV-14", []),
         ]

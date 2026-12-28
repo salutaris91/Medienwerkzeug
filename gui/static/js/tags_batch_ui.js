@@ -1,5 +1,5 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=169';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=169';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=170';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=170';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
@@ -272,6 +272,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     return ctx.hadMore ? ctx.offset + ctx.pageSize : ctx.offset;
   };
   const selIdsOf = (a) => (Array.isArray(a) ? a : []).filter((i) => i?.status === 'will_add' && i?.emby_id).map((i) => String(i.emby_id));
+  const autoSelIdsOf = (a) => (Array.isArray(a) ? a : []).filter((i) => i?.status === 'will_add' && i?.emby_id && !i?.above_profile_fsk).map((i) => String(i.emby_id));
   const remIdsOf = (a) => (Array.isArray(a) ? a : []).filter((i) => Array.isArray(i?.tags_to_remove) && i.tags_to_remove.length > 0 && i?.emby_id).map((i) => String(i.emby_id));
   const getPagerMeta = () => {
     const s = lastRes?.summary || {}, tot = Number(s.total_found ?? (lastRes?.items?.length || 0));
@@ -306,7 +307,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const getVisibleDeselectedIds = (vis = null) => {
     if (mode !== 'preview' || !lastRes?.emby_available || !previewAutoSelect || !getSingleTargetTag(lastRes)) return [];
     const v = vis || filterBatchPreviewItems(Array.isArray(lastRes.items) ? lastRes.items : [], flt);
-    return selIdsOf(v).filter((id) => !selIds.has(id));
+    return autoSelIdsOf(v).filter((id) => !selIds.has(id));
   };
   const getActiveSkippedIds = (vis = null) => (rememberSkipped ? getVisibleDeselectedIds(vis) : []);
   const canApply = (vis = null) => Boolean(!busy && mode === 'preview' && lastPl && lastRes?.emby_available && (selIds.size > 0 || removeIds.size > 0 || getActiveSkippedIds(vis).length > 0));
@@ -333,7 +334,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       btnPrebookedFlt.classList?.toggle?.('is-active', active);
       btnPrebookedFlt.setAttribute('title', active
         ? 'Filter „Nur Vorgemerkte“ aufheben'
-        : 'Nur Titel anzeigen, die trotz höherer FSK dieses Tag vorgemerkt haben');
+        : 'Nur Titel anzeigen, die trotz höherer FSK dieses Tag bereits vorgemerkt haben');
       btnPrebookedFlt.disabled = busy;
     }
   };
@@ -646,7 +647,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   };
   const syncAutoSelection = () => {
     if (mode !== 'preview' || !lastRes || selectionManual || !previewAutoSelect) return;
-    selIds = new Set(lastRes.emby_available ? selIdsOf(filterBatchPreviewItems(lastRes.items || [], { ...flt, query: '' })) : []);
+    selIds = new Set(lastRes.emby_available ? autoSelIdsOf(filterBatchPreviewItems(lastRes.items || [], { ...flt, query: '' })) : []);
   };
   const syncPager = () => {
     if (!pagerBox) return;
@@ -1285,7 +1286,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         setLimitInfo(isPaged ? '' : (j.limit_warning || ''));
         setCounts(j.summary);
         if (scope === 'profile_gap' && usedOff === 0 && !keepFilters) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
-        selIds = new Set(j.emby_available && previewAutoSelect ? selIdsOf(filterBatchPreviewItems(j.items || [], { ...flt, query: '' })) : []);
+        selIds = new Set(j.emby_available && previewAutoSelect ? autoSelIdsOf(filterBatchPreviewItems(j.items || [], { ...flt, query: '' })) : []);
         if (canCollapseSetup()) {
           setupCollapsed = true;
           didAutoCollapse = true;

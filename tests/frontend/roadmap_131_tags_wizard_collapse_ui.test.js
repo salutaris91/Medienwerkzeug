@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=169';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=169';
+import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=170';
+import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=170';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -405,7 +405,7 @@ test('AK5: Zero-hit & error invariants keep setup open (never empty left col) an
   ], [false, true]);
 });
 
-test('AK6: Real-browser blur-safe focus on toggle after busy=false, ?v=169 sync, CSS forced-colors & mobile 36px, budget & ROADMAP #131', async () => {
+test('AK6: Real-browser blur-safe focus on toggle after busy=false, ?v=170 sync, CSS forced-colors & mobile 36px, budget & ROADMAP #131', async () => {
   invalidateEmbyTagsCache();
   const doc = minDom(batchHtml, { blurOnDisable: true }), $ = (id) => doc.getElementById(id);
   let busyDuringFocus = null;
@@ -449,8 +449,8 @@ test('AK6: Real-browser blur-safe focus on toggle after busy=false, ?v=169 sync,
       assert.equal(fs.readFileSync(f, 'utf8').includes('?v=168'), false, `Unexpected ?v=168 in ${f}`);
     }
   }
-  assert.match(html, /href="style\.css\?v=169"/);
-  assert.match(html, /src="app\.js\?v=169"/);
+  assert.match(html, /href="style\.css\?v=170"/);
+  assert.match(html, /src="app\.js\?v=170"/);
 
   // 7-file production line budget <= 7105 & nfo_editor.js <= 1073
   const prodFiles = ['gui/core/collections.py', 'gui/core/emby_connector.py', 'gui/core/emby_pending.py', 'gui/core/collection_artwork.py', 'gui/core/collection_matcher.py', 'gui/static/js/nfo_editor.js', 'gui/static/js/collections_ui.js'];
