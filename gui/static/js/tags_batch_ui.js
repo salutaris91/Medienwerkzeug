@@ -1,5 +1,5 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=171';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=171';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=172';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=172';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
@@ -395,10 +395,10 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       const rawPath = cln(lastPl?.path || fldIn?.value);
       scopePart = rawPath.split(/[\\/]+/).filter(Boolean).at(-1) || rawPath || 'Ordner';
     }
-    const multi = cleanTags.length >= 2;
+    const pLbl = getPresenceLabels(scope, cleanTags);
     let presPart = 'Alle Titel';
-    if (curPresence === 'present') presPart = multi ? 'Mit gewählten Tags' : 'Nur mit diesem Tag';
-    else if (curPresence === 'missing') presPart = multi ? 'Noch nicht alle gewählten Tags' : 'Nur ohne dieses Tag';
+    if (curPresence === 'present') presPart = pLbl.present;
+    else if (curPresence === 'missing') presPart = pLbl.missing;
     return `${tagPart} · ${scopePart} · ${presPart} · ${curPageSize}er-Block`;
   };
   const syncSetupPanel = () => {
@@ -619,15 +619,31 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const curId = cln(gapProfSel?.value), active = gp.find((x) => String(x.id) === curId) || gp[0];
     gapHint.textContent = `Prüft Titel mit FSK ≤ ${active.max_fsk} ohne Tag ‚${active.tag}‘.`;
   };
+  const clipTagBtn = (t) => { const s = cln(t); return s.length > 20 ? `${s.slice(0, 19)}…` : s; };
+  const getPresenceLabels = (scope, tags) => {
+    const clean = (Array.isArray(tags) ? tags : []).map(cln).filter(Boolean);
+    const multi = clean.length >= 2;
+    if (scope === 'source_tag') {
+      if (multi) return { present: 'Hat alle Ziel-Tags schon', missing: 'Fehlen Ziel-Tags noch' };
+      if (clean.length === 1) {
+        const short = clipTagBtn(clean[0]);
+        return { present: `Hat ‚${short}‘ schon`, missing: `Fehlt ‚${short}‘ noch` };
+      }
+      return { present: 'Hat Ziel-Tag schon', missing: 'Fehlt Ziel-Tag noch' };
+    }
+    return multi
+      ? { present: 'Mit gewählten Tags', missing: 'Noch nicht alle gewählten Tags' }
+      : { present: 'Nur mit diesem Tag', missing: 'Nur ohne dieses Tag' };
+  };
   const getPresenceButtons = () => Array.from(presenceFilterBox?.children || []).filter((el) => el?.getAttribute?.('data-presence'));
   const syncPresenceButtons = () => {
-    const multi = sel.length >= 2;
+    const labels = getPresenceLabels(scSel?.value || 'all_categories', sel);
     getPresenceButtons().forEach((b) => {
       const p = b.getAttribute('data-presence'), on = p === curPresence;
       b.setAttribute('aria-pressed', String(on));
       b.classList?.toggle?.('is-active', on);
-      if (p === 'present') b.textContent = multi ? 'Mit gewählten Tags' : 'Nur mit diesem Tag';
-      else if (p === 'missing') b.textContent = multi ? 'Noch nicht alle gewählten Tags' : 'Nur ohne dieses Tag';
+      if (p === 'present') b.textContent = labels.present;
+      else if (p === 'missing') b.textContent = labels.missing;
     });
   };
   const setPresenceFilter = (val, { invalidate = true } = {}) => {
@@ -646,6 +662,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (step1Title) step1Title.textContent = isGap ? '1. Welches Kinder-Profil prüfen?' : '1. Welches Tag (oder Profil) bearbeiten?';
     if (step2Title) step2Title.textContent = '2. Wo schauen?';
     if (isGap) updateGapHint();
+    syncPresenceButtons();
   };
   const syncAutoSelection = () => {
     if (mode !== 'preview' || !lastRes || selectionManual || !previewAutoSelect) return;
@@ -811,7 +828,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       ]));
     });
   };
-  const getEmptyPreviewText = ({ allLen, visLen, isPaged, ps, hasFilterDiff, hasLocalStructural, hiddenFsk, hiddenMediaType, hiddenGenres, hiddenExcludedTags, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi, embyAvailable, scope, sourceTag }) => {
+  const getEmptyPreviewText = ({ allLen, visLen, isPaged, ps, hasFilterDiff, hasLocalStructural, hiddenFsk, hiddenMediaType, hiddenGenres, hiddenExcludedTags, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi, embyAvailable, scope, sourceTag, targetTags = [] }) => {
     if (allLen && !visLen) {
       if (isPaged && hasFilterDiff && hasLocalStructural) {
         return `Keine Treffer für die aktiven Filter im aktuellen ${ps}er-Block — unter ‚Filter‘ ‚Filter auf alle Blöcke anwenden‘ nutzen, um alle Blöcke zu durchsuchen.`;
@@ -861,11 +878,19 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         : `Alle ${hiddenSkipped} offenen Titel wurden beim letzten Mal übersprungen und sind ausgeblendet. Über „Beim letzten Mal übersprungen“ lassen sie sich jederzeit zurückholen.`;
     }
     if (hiddenMissing > 0) {
+      if (scope === 'source_tag') {
+        const pLbl = getPresenceLabels(scope, targetTags);
+        return `Kein Titel aus dem Quell-Tag trägt ${multi ? 'alle Ziel-Tags' : 'das Ziel-Tag'} bereits. Zum Übernehmen unter ‚Welche Titel anzeigen?‘ auf „${pLbl.missing}“ oder „Alle“ umschalten und die Vorschau neu berechnen.`;
+      }
       return multi
         ? 'Kein Titel in diesem Bereich trägt alle gewählten Tags. Zum Hinzufügen unter ‚Welche Titel anzeigen?‘ auf „Noch nicht alle gewählten Tags“ oder „Alle“ umschalten und die Vorschau neu berechnen.'
         : 'Kein Titel in diesem Bereich trägt dieses Tag. Zum Hinzufügen unter ‚Welche Titel anzeigen?‘ auf „Nur ohne dieses Tag“ oder „Alle“ umschalten und die Vorschau neu berechnen.';
     }
     if (hiddenAlready > 0) {
+      if (scope === 'source_tag') {
+        const pLbl = getPresenceLabels(scope, targetTags);
+        return `${hiddenAlready === 1 ? `1 Titel aus dem Quell-Tag besitzt ${multi ? 'bereits alle Ziel-Tags' : 'das Ziel-Tag bereits'}.` : `Alle ${hiddenAlready} Titel aus dem Quell-Tag besitzen ${multi ? 'bereits alle Ziel-Tags' : 'das Ziel-Tag bereits'}.`} Zum Prüfen oder Entfernen unter ‚Welche Titel anzeigen?‘ auf „${pLbl.present}“ oder „Alle“ umschalten und die Vorschau neu berechnen.`;
+      }
       return multi
         ? `${hiddenAlready === 1 ? '1 Titel besitzt bereits alle gewählten Tags.' : `Alle ${hiddenAlready} Titel besitzen bereits alle gewählten Tags.`} Zur Anzeige unter ‚Welche Titel anzeigen?‘ auf „Mit gewählten Tags“ oder „Alle“ umschalten und die Vorschau neu berechnen.`
         : `${hiddenAlready === 1 ? '1 Titel besitzt dieses Tag bereits.' : `Alle ${hiddenAlready} Titel besitzen dieses Tag bereits.`} Zum Entfernen unter ‚Welche Titel anzeigen?‘ auf „Nur mit diesem Tag“ oder „Alle“ umschalten und die Vorschau neu berechnen.`;
@@ -1041,6 +1066,9 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       embyAvailable: lastRes.emby_available,
       scope: lastRes.scope || lastPl?.scope || scSel?.value || 'all_categories',
       sourceTag: cln(lastRes.summary?.source_tag || lastPl?.source_tag || srcTagSel?.value),
+      targetTags: (Array.isArray(lastRes.target_tags) && lastRes.target_tags.length > 0)
+        ? lastRes.target_tags
+        : (Array.isArray(lastPl?.tags) && lastPl.tags.length > 0 ? lastPl.tags : sel),
     });
     renderTagsBatchPreview(listBox, { ...lastRes, items: vis }, d, {
       selectable: Boolean(lastRes.emby_available),
