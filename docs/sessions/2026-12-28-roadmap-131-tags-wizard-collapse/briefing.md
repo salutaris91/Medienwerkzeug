@@ -1,3 +1,13 @@
+---
+kind: plan
+status: approved
+approved_by: alex
+approved_on: 2026-12-28
+approval_quote: "ja go"
+alex_option_choice: "Ansatz A: Automatisches Einklappen von Schritt 1 & 2 nach Vorschau berechnen + Blockgröße-Leerraum-Fix"
+alex_option_date: 2026-12-28
+---
+
 # Briefing — `ROADMAP #131`: Stapel-Tagging Wizard-Einklappen (Ansatz A) & Blockgröße-Leerraum-Fix (`?v=169`)
 
 - **status:** `approved` (Plan-Review R3 `VERDICT: APPROVE`; Alex' Klasse-B-Freigabe `2026-12-28`)
