@@ -1,3 +1,13 @@
+---
+kind: plan
+status: approved
+approved_by: alex
+approved_on: 2026-12-28
+approval_quote: "a, Plan- & Start-Go (Klasse B) für die komplette Kette bis zum PR!"
+alex_option_choice: "Ansatz A: Kompakte Metadaten-Vorschaukarte + 1-Klick-Aufklappen + Auto-Öffnen nur bei Handlungsbedarf; FSK fehlt kompakt mit Klick-Fokus; nfo_editor.js funktional unangetastet"
+alex_option_date: 2026-12-28
+---
+
 # Technisches Briefing: `ROADMAP #134` — Film-Assistent Schritt 2 weiter straffen (Ansatz A)
 
 - **Datum:** 2026-12-28
