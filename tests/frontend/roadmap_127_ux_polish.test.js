@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=170';
+import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=171';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
