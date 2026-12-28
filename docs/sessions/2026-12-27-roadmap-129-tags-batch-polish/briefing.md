@@ -1,6 +1,9 @@
 ---
 kind: plan
-status: draft
+status: approved
+approved_by: alex
+approved_on: 2026-12-28
+approval_quote: "ok lets go"
 alex_option_choice: "Option 1 (eigener Vorgemerkt-Schalter + exakte FSK-Stufen + fremde Einstufungen + dauerhafter Übersprungen-Merker)"
 alex_option_date: 2026-12-27
 ---
