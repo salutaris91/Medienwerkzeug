@@ -1,4 +1,4 @@
-import { renderTagSettingsUI, parseQuickTagInput, normalizeTagProfilesForSave, normalizeQuickTagsForSave, mergeImportedEmbyTagProfiles, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=169';
+import { renderTagSettingsUI, parseQuickTagInput, normalizeTagProfilesForSave, normalizeQuickTagsForSave, mergeImportedEmbyTagProfiles, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=170';
 
 const MAX_TAG_LEN = 60;
 const VALID_FSK = new Set([0, 6, 12, 16, 18]);

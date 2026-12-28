@@ -46,7 +46,7 @@ class TestRoadmap127E2(unittest.TestCase):
         base = {"scope": "category", "category_id": "cf", "tags": ["kind-leon"]}
         with patch.object(ek.EmbyConnector, "fetch_library_items_with_tags", return_value=lib):
             d = self._p("preview", base).get_json(); bt = {i["title"]: i for i in d["items"]}
-            self.assertEqual(("Sym" in bt, "Out" in bt, bt["Alpha"]["genres"], bt["Beta"]["genres"], d["summary"]["prebooked"], d["summary"]["missing_fsk"], d["summary"]["offset"], d["summary"]["has_more"], d["summary"]["available_genres"]), (False, False, ["Animation", "Familie"], ["Komödie"], 1, 1, 0, False, ["Abenteuer", "Animation", "Drama", "Familie", "Komödie", "Sci-Fi"]))
+            self.assertEqual(("Sym" in bt, "Out" in bt, bt["Alpha"]["genres"], bt["Beta"]["genres"], bt["Alpha"]["above_profile_fsk"], d["summary"]["prebooked"], d["summary"]["missing_fsk"], d["summary"]["offset"], d["summary"]["has_more"], d["summary"]["available_genres"]), (False, False, ["Animation", "Familie"], ["Komödie"], True, 0, 1, 0, False, ["Abenteuer", "Animation", "Drama", "Familie", "Komödie", "Sci-Fi"]))
             with patch.object(tb, "_scan_nfos", return_value=[]): sh = self._p("preview", {"scope": "category", "category_id": "cs", "tags": ["kind-leon"]}).get_json()["items"][0]
             self.assertEqual((sh["fsk"], sh["genres"], sh["prebooked"], any("FSK aus lokaler tvshow.nfo gelesen — in Emby ggf. prüfen" in h for h in sh["hints"])), (6, ["Animation", "Familie"], False, True))
             for o in (-1, True, False, "0", 1.5, {}): self.assertEqual(self._p("preview", {**base, "offset": o}).status_code, 400)

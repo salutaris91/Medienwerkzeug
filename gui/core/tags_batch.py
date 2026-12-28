@@ -586,6 +586,7 @@ def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", 
     st = "error" if err else ("not_in_emby" if not eid else ("already_present" if not add else "will_add"))
     mt = "tvshow" if mtype == "tvshow" else "movie"
     other_rating = bool(fsk is None and clean_raw is not None)
+    pre, above_fsk = False, False
     if fsk is None:
         if other_rating:
             disp_raw = f"{clean_raw[:40]}…" if len(clean_raw) > 40 else clean_raw
@@ -593,11 +594,19 @@ def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", 
         else:
             hints = ["Ohne FSK blockt Emby diesen Titel trotz Tag."]
     else:
-        hints = [f"Vorgemerkt ({p['name']}): FSK {fsk} > FSK {p['max_fsk']} — erst ab FSK {fsk} sichtbar." for p in profs if p.get("max_fsk") is not None and fsk > p["max_fsk"]]
-    pre = fsk is not None and bool(hints)
+        hints = []
+        for p in profs:
+            if p.get("max_fsk") is not None and fsk > p["max_fsk"]:
+                tag_present = bool(eid and not err and str(p.get("tag") or "").strip().casefold() in cur_map)
+                if tag_present:
+                    hints.append(f"Vorgemerkt ({p['name']}): FSK {fsk} > FSK {p['max_fsk']} — erst ab FSK {fsk} sichtbar.")
+                    pre = True
+                else:
+                    hints.append(f"Über FSK-Grenze ({p['name']}): FSK {fsk} > FSK {p['max_fsk']} — wäre erst ab FSK {fsk} sichtbar.")
+                    above_fsk = True
     if mt == "tvshow" and ef is None and nf is not None: hints.append(SERIES_NFO_FSK_HINT)
     if mt == "tvshow": hints.append("Serie: Tag gilt für die ganze Serie; Altersfreigaben einzelner Folgen bleiben unverändert.")
-    return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "tags_to_remove": rem, "status": st, "fsk": fsk, "raw_rating": clean_raw, "missing_fsk": fsk is None, "other_rating": other_rating, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
+    return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "tags_to_remove": rem, "status": st, "fsk": fsk, "raw_rating": clean_raw, "missing_fsk": fsk is None, "other_rating": other_rating, "prebooked": pre, "above_profile_fsk": above_fsk, "genres": genres, "hints": hints, "error": err}
 
 
 def _resolve_scope(

@@ -3176,3 +3176,18 @@ Auf Basis des Live-Handtests zu `v168` (`ROADMAP #130`) behebt dieses Item zwei 
 
 ### Aufwand (grob)
 Klein (reine Frontend-Änderung in `index.html`, `style.css`, `tags_batch_ui.js`, synchrones `?v=169` & `tests/frontend/roadmap_131_tags_wizard_collapse_ui.test.js`).
+
+---
+
+## 132. Echtes „Vorgemerkt“ (nur bereits getaggte Titel) & sichere FSK-Vorauswahl (Ansatz A)
+
+- [x] **Status:** erledigt (2026-12-28 — **Backend:** Strikte Trennung `prebooked` [nur bei vorhandenem Profil-Tag in Emby `current_tags` + `fsk > max_fsk`] vs. neues Item-Feld `above_profile_fsk` mit Konjunktiv-Hinweis `Über FSK-Grenze (<Profil>): FSK <X> > FSK <Y> — wäre erst ab FSK <X> sichtbar.` in `gui/core/tags_batch.py`, `API.md` & `tests/test_roadmap_132_prebooked_semantics.py`; **Frontend:** neuer Helfer `autoSelIdsOf` für automatische Vorauswahl in `runPreview()`, `syncAutoSelection()` und `getVisibleDeselectedIds()` bei unverändertem `selIdsOf` für bewusste Aktionen wie *„Alle sichtbaren wählen“* / *„Nur sichtbare auswählen“* / Einzel-Checkbox, Tooltip-Präzisierung auf `#btn-tags-batch-prebooked-filter` in `gui/static/js/tags_batch_ui.js`, synchrones `?v=170` & `tests/frontend/roadmap_132_prebooked_selection_ui.test.js`)
+
+**Ausgangslage & Ziel:**
+Auf Basis des Live-Handtests zu `v169` (`ROADMAP #131`) korrigiert dieses Item die „Vorgemerkt“-Semantik und verhindert versehentliches automatisches Anhaken von Titeln über der Profil-FSK-Grenze:
+
+1. **Echtes „Vorgemerkt“ nur für bereits getaggte Titel:** In `gui/core/tags_batch.py` gilt `prebooked: true` ausschließlich, wenn das Profil-Tag am Emby-Item bereits vorhanden ist und `fsk > max_fsk`. Noch nicht getaggte Titel über der Profil-FSK-Grenze erhalten stattdessen `above_profile_fsk: true` und den Konjunktiv-Hinweis *„Über FSK-Grenze (…) — wäre erst ab FSK … sichtbar.“*. Damit bleibt `prebooked_total` im Modus *„Nur ohne dieses Tag“* bei 1 Profil-Tag `0` und zeigt unter *„Nur mit diesem Tag“* / *„Alle“* exakt die wirklich vorgemerkten Titel.
+2. **Sichere automatische Vorauswahl bei vollem manuellem Mitnehmen:** Im Modus *„Nur ohne dieses Tag“* hakt das Frontend automatisch nur FSK-passende Titel an (`autoSelIdsOf`); unberührte `above_profile_fsk`-Titel blähen auch den Übersprungen-Merker nicht auf. Bewusste Aktionen (*„Alle sichtbaren wählen“*, *„Nur sichtbare auswählen“*, Einzel-Checkbox) nutzen weiterhin `selIdsOf` und nehmen sichtbare Titel über FSK-Grenze gezielt mit.
+
+### Aufwand (grob)
+Klein (`gui/core/tags_batch.py`, `gui/static/js/tags_batch_ui.js`, `API.md`, `ROADMAP.md`, synchrones `?v=170` & Backend-/Frontend-Tests).

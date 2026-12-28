@@ -68,8 +68,8 @@ class TestE3TagsBatch(unittest.TestCase):
             d = self._post("preview", {"scope": "collection", "collection_id": cid, "tags": t}, h).get_json()
         m_bs.assert_called_once_with("bs-99"); bt = {i["title"]: i for i in d["items"]}
         self.assertEqual((d["summary"]["will_add"], d["summary"]["already_present"], d["summary"]["not_in_emby"], "Familie" in bt, "Ep 1" in bt), (2, 1, 1, False, False))
-        self.assertEqual((bt["Paddington"]["status"], bt["Abenteuer"]["prebooked"], bt["NeuFilm"]["status"]), ("already_present", True, "not_in_emby"))
-        self.assertTrue(any("Vorgemerkt" in x and "FSK 12" in x for x in bt["Abenteuer"]["hints"]) and bt["Bluey"]["missing_fsk"] and any("Ohne FSK" in x for x in bt["Bluey"]["hints"]) and any("ganze Serie" in x and "Altersfreigaben einzelner Folgen" in x for x in bt["Bluey"]["hints"]))
+        self.assertEqual((bt["Paddington"]["status"], bt["Abenteuer"]["prebooked"], bt["Abenteuer"]["above_profile_fsk"], bt["NeuFilm"]["status"]), ("already_present", False, True, "not_in_emby"))
+        self.assertTrue(any("Über FSK-Grenze" in x and "FSK 12" in x for x in bt["Abenteuer"]["hints"]) and bt["Bluey"]["missing_fsk"] and any("Ohne FSK" in x for x in bt["Bluey"]["hints"]) and any("ganze Serie" in x and "Altersfreigaben einzelner Folgen" in x for x in bt["Bluey"]["hints"]))
         cid_l, lib = _col("Lokal", None, [{"nfo_path": m2, "media_type": "movie", "title": "Abenteuer"}]), [m for m in mems if m["Type"] in ("Movie", "Series")]
         for pl, exp in (({"scope": "collection", "collection_id": cid_l, "tags": t}, ["Abenteuer"]), ({"scope": "category", "category_id": "cat-serien", "tags": t}, ["Bluey"]), ({"scope": "folder", "path": f"{self.filme}/A", "tags": t}, ["Abenteuer"])):
             with patch.object(ek.EmbyConnector, "fetch_library_items_with_tags", return_value=lib) as ml:

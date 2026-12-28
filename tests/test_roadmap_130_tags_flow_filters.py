@@ -210,10 +210,10 @@ class TestE1AK2PreSliceFiltersAndAvailableAll(_TagsBatch130Base):
         ] + [
             _em("z-m-anim", "Movie", "Z_AnimFilm", f"{self.filme}/ZAnim/m.mkv", "DE-12", ["gast-ok"], ["Animation", "Familie"]),
             _em("z-m-both", "Movie", "Z_AnimHorror", f"{self.filme}/ZBoth/m.mkv", "DE-12", ["gast-ok"], ["Animation", "Horror"]),
-            _em("z-m-pre", "Movie", "Z_Prebooked", f"{self.filme}/ZPre/m.mkv", "DE-16", ["alt-tag"], ["Sci-Fi"]),
+            _em("z-m-pre", "Movie", "Z_Prebooked", f"{self.filme}/ZPre/m.mkv", "DE-16", ["alt-tag", "emilia_ab_11"], ["Sci-Fi"]),
             _em("z-m-done", "Movie", "Z_AlreadyTagged", f"{self.filme}/ZDone/m.mkv", "DE-6", ["emilia_ab_11", "extra-done"], ["Dokumentation"]),
             _em("z-s-kid", "Series", "Z_KinderSerie", f"{self.serien}/ZKid", "DE-6", ["serien-tag"], ["Animation", "Kinder"]),
-            _em("z-s-hor", "Series", "Z_HorrorSerie", f"{self.serien}/ZHor", "DE-16", ["emilia"], ["Horror"]),
+            _em("z-s-hor", "Series", "Z_HorrorSerie", f"{self.serien}/ZHor", "DE-16", ["emilia", "emilia_ab_11"], ["Horror"]),
         ]
         base = {"scope": "all_categories", "tags": ["emilia_ab_11"]}
 
@@ -280,7 +280,7 @@ class TestE1AK2PreSliceFiltersAndAvailableAll(_TagsBatch130Base):
             sc = d_comb["summary"]
             self.assertEqual(
                 (sc["page_size"], sc["hidden_already_present"], sc["hidden_fsk"], sc["hidden_media_type"], sc["hidden_genres"], sc["hidden_excluded_tags"]),
-                (50, 1, 204, 0, 1, 0),
+                (50, 3, 202, 0, 1, 0),
             )
 
             # 6) Combined with only_prebooked + exclude_tags + media_type
@@ -304,7 +304,7 @@ class TestE1AK2PreSliceFiltersAndAvailableAll(_TagsBatch130Base):
             sg = d_gap["summary"]
             self.assertEqual(
                 (sg["page_size"], sg["gap_already_tagged"], sg["gap_excluded_above_fsk"], sg["hidden_genres"], sg["hidden_excluded_tags"]),
-                (50, 1, 2, 1, 200),
+                (50, 3, 0, 1, 200),
             )
             self.assertIn("emilia", sg["available_tags_all"])
             self.assertIn("Horror", sg["available_genres_all"])
