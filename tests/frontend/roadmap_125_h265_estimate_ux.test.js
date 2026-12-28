@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getStaticAssetVersion } from './_cache_version.js';
 import { formatConversionEstimate } from '../../gui/static/js/format.js';
 import { createFilmWizard } from '../../gui/static/js/film_wizard.js';
 import { createSeriesWizard } from '../../gui/static/js/series_wizard.js';
@@ -432,19 +433,21 @@ test('AK3: 5-theme WCAG AA contrast (>=4.5:1 text, >=3.0:1 border), forced-color
     }
   }
 
-  // Synchronous ?v=172, utilities.css?v=1, import counts & nfo_editor.js line ceiling
-  assert.match(html, /href="style\.css\?v=172"/);
-  assert.match(html, /src="app\.js\?v=172"/);
+  // Synchronous ?v=, utilities.css?v=1, import counts & nfo_editor.js line ceiling
+  const v = getStaticAssetVersion();
+  assert.ok(Number(v) >= 161, `Expected app.js?v>=161, got ${v}`);
+  assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
+  assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
   assert.match(html, /href="utilities\.css\?v=1"/);
   const appImps = [...appJs.matchAll(/from\s+['"](\.\/js\/[^'"]+)['"]/g)].map((m) => m[1]);
   const filmImps = [...filmJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
   const swImps = [...swJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
   assert.equal(appImps.length, 12);
   assert.equal(filmImps.length, 3);
-  assert.ok(appImps.every((i) => i.endsWith('?v=172')));
-  assert.ok(filmImps.every((i) => i.endsWith('?v=172')));
-  assert.ok(swImps.every((i) => i.endsWith('?v=172')));
-  assert.match(nfoJs, /collections_ui\.js\?v=172/);
+  assert.ok(appImps.every((i) => i.endsWith(`?v=${v}`)));
+  assert.ok(filmImps.every((i) => i.endsWith(`?v=${v}`)));
+  assert.ok(swImps.every((i) => i.endsWith(`?v=${v}`)));
+  assert.match(nfoJs, new RegExp(`collections_ui\\.js\\?v=${v}`));
   assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073, 'nfo_editor.js must stay <= 1073 lines');
-  assert.match(nfoUiJs, /series_wizard\.js\?v=172/);
+  assert.match(nfoUiJs, new RegExp(`series_wizard\\.js\\?v=${v}`));
 });

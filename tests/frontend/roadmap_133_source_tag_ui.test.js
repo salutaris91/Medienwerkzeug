@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=172';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=172';
-import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=172';
+import { getStaticAssetVersion, importStaticModule } from './_cache_version.js';
+
+const { initTagsBatchUI } = await importStaticModule('js/tags_batch_ui.js');
+const { invalidateEmbyTagsCache } = await importStaticModule('js/tags_modal_ui.js');
+const nfoMod = await importStaticModule('js/nfo_editor.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -274,7 +276,7 @@ test('AK-F2: End-to-end Emilia_ab_11 -> Mattheo flow, validation, XSS-safe wizar
   assert.equal($('tags-batch-list').textContent, 'Keine Filme oder Serien gefunden.');
 });
 
-test('AK-F3: setBusy disables source-tag select, zero ?v=171 leftovers, synchronous ?v=172, 7-file budget <= 7105 & ROADMAP #133 erledigt', async () => {
+test('AK-F3: setBusy disables source-tag select, zero ?v=171 leftovers, synchronous ?v=, 7-file budget <= 7105 & ROADMAP #133 erledigt', async () => {
   invalidateEmbyTagsCache();
   const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
   let resolvePrev;
@@ -312,20 +314,22 @@ test('AK-F3: setBusy disables source-tag select, zero ?v=171 leftovers, synchron
     }
   }
 
-  // Synchronous ?v=172 across all 9 production files + nfo_editor.js invariants + 7-file budget <= 7105
+  // Synchronous ?v= across all 9 production files + nfo_editor.js invariants + 7-file budget <= 7105
+  const v = getStaticAssetVersion();
+  assert.ok(Number(v) >= 172, `Expected ?v>=172, got ${v}`);
   const app = rd('gui/static/app.js'), film = rd('gui/static/js/film_wizard.js'), sw = rd('gui/static/js/series_wizard.js');
   const nfo = rd('gui/static/js/nfo_editor.js'), nfoUi = rd('gui/static/js/nfo_ui.js');
   const tbUi = rd('gui/static/js/tags_batch_ui.js'), tmUi = rd('gui/static/js/tags_manage_ui.js'), tmodUi = rd('gui/static/js/tags_modal_ui.js');
   const appImps = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const filmImps = [...film.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const swImps = [...sw.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.match(html, /href="style\.css\?v=172"/);
-  assert.match(html, /src="app\.js\?v=172"/);
-  assert.deepEqual([appImps.length, appImps.every((v) => v === '172'), filmImps.length, filmImps.every((v) => v === '172'), swImps.every((v) => v === '172')], [12, true, 3, true, true]);
-  assert.match(nfoUi, /tags_batch_ui\.js\?v=172/);
-  assert.match(tbUi, /tags_modal_ui\.js\?v=172/);
-  assert.match(tmUi, /tags_settings_ui\.js\?v=172/);
-  assert.match(tmodUi, /tags_manage_ui\.js\?v=172/);
+  assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
+  assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
+  assert.deepEqual([appImps.length, appImps.every((ver) => ver === v), filmImps.length, filmImps.every((ver) => ver === v), swImps.every((ver) => ver === v)], [12, true, 3, true, true]);
+  assert.match(nfoUi, new RegExp(`tags_batch_ui\\.js\\?v=${v}`));
+  assert.match(tbUi, new RegExp(`tags_modal_ui\\.js\\?v=${v}`));
+  assert.match(tmUi, new RegExp(`tags_settings_ui\\.js\\?v=${v}`));
+  assert.match(tmodUi, new RegExp(`tags_manage_ui\\.js\\?v=${v}`));
   assert.equal(Object.keys(nfoMod).filter((k) => k !== 'default').length, 32);
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
 

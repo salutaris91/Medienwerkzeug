@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { getStaticAssetVersion } from './_cache_version.js';
 import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from '../../gui/static/js/masked_input.js';
 import { initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave } from '../../gui/static/js/tags_settings_ui.js';
 
@@ -96,11 +97,12 @@ test('E1-AK5(a): 4 tabs, placement under #settings-emby-block, facade re-export 
   assert.deepEqual([doc.querySelectorAll('.settings-tab-btn').length, doc.querySelectorAll('.settings-tab-panel').length], [4, 4]);
   assert.ok(doc.getElementById('settings-tab-sync').querySelector('#settings-tag-profiles-block') && vs.indexOf('id="settings-emby-block"') < vs.indexOf('id="settings-tag-profiles-block"'));
   const imps = (s, re) => [...s.matchAll(re)].map((m) => m[1]);
+  const v = getStaticAssetVersion();
   const aI = imps(app, /from\s+['"](\.\/js\/[^'"]+)['"]/g), fI = imps(film, /from\s+['"](\.\/[^'"]+)['"]/g), sI = imps(sw, /from\s+['"](\.\/[^'"]+)['"]/g);
-  assert.deepEqual([aI.length, fI.length, aI.every((i) => i.endsWith('?v=172')), fI.every((i) => i.endsWith('?v=172')), sI.every((i) => i.endsWith('?v=172'))], [12, 3, true, true, true]);
-  assert.match(nfoUi, /tags_settings_ui\.js\?v=172/); assert.match(nfoUi, /series_wizard\.js\?v=172/); assert.match(nfo, /collections_ui\.js\?v=172/);
+  assert.deepEqual([aI.length, fI.length, aI.every((i) => i.endsWith(`?v=${v}`)), fI.every((i) => i.endsWith(`?v=${v}`)), sI.every((i) => i.endsWith(`?v=${v}`))], [12, 3, true, true, true]);
+  assert.match(nfoUi, new RegExp(`tags_settings_ui\\.js\\?v=${v}`)); assert.match(nfoUi, new RegExp(`series_wizard\\.js\\?v=${v}`)); assert.match(nfo, new RegExp(`collections_ui\\.js\\?v=${v}`));
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
-  assert.match(html, /href="style\.css\?v=172"/); assert.match(html, /src="app\.js\?v=172"/);
+  assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`)); assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
 });
 
 test('E1-AK5(b): CRUD profiles & quick tags, Emby import Blacklist guard, save-bar, discard & theme snapshot isolation', async () => {

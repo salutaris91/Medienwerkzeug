@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSeriesWizard } from '../../gui/static/js/series_wizard.js';
+import { getStaticAssetVersion } from './_cache_version.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readRepo = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -219,12 +220,13 @@ test('E3-AK3 & E3-AK4: 5-theme WCAG AA (>=4.5:1 / >=3.0:1), <640px CSS, CSS inva
       assert.ok(cr(cmp(col(pOf(sel, 'outline', th).replace(/^\d+px\s+\w+\s+/, ''), vs), bg), bg) >= 3.0, `${th} ${sel} < 3.0`);
   }
 
+  const v = getStaticAssetVersion();
   const imp = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
   const appImps = imp(appJs, /from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g), filmImps = imp(filmJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g), swImps = imp(swJs, /from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g);
-  assert.match(html, /style\.css\?v=172/); assert.match(html, /app\.js\?v=172/);
-  assert.deepStrictEqual([appImps.length, appImps.every((v) => v === '172'), filmImps.length, filmImps.every((v) => v === '172'), swImps.every((v) => v === '172')], [12, true, 3, true, true]);
-  assert.match(nfoJs, /collections_ui\.js\?v=172/); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
-  assert.match(readRepo('gui/static/js/nfo_ui.js'), /series_wizard\.js\?v=172/); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /collections_ui\.js\?v=172/);
+  assert.match(html, new RegExp(`style\\.css\\?v=${v}`)); assert.match(html, new RegExp(`app\\.js\\?v=${v}`));
+  assert.deepStrictEqual([appImps.length, appImps.every((ver) => ver === v), filmImps.length, filmImps.every((ver) => ver === v), swImps.every((ver) => ver === v)], [12, true, 3, true, true]);
+  assert.match(nfoJs, new RegExp(`collections_ui\\.js\\?v=${v}`)); assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073);
+  assert.match(readRepo('gui/static/js/nfo_ui.js'), new RegExp(`series_wizard\\.js\\?v=${v}`)); assert.match(readRepo('tests/frontend/roadmap_117_118_e3_collections_split.test.js'), /importStaticModule\(['"]js\/collections_ui\.js['"]\)/);
 
   const rm = readRepo('ROADMAP.md'), r93 = rm.slice(rm.indexOf('## 93.'), rm.indexOf('## 94.')), r123 = rm.slice(rm.indexOf('## 123.'));
   assert.match(r93, /Stufe 2 Serien-Assistent \(Serien & Doku-Serien\) — Kette 1 erledigt/);

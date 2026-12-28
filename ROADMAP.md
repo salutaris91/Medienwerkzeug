@@ -65,7 +65,7 @@ die aktive After-Release-Roadmap übernommen.
 | 58 | Auth-Härtung: offener Default-Endpoint + fehlende Server-Whitelist | geplant | mittel |
 | 59 | API-Key löschen: expliziter UI-Weg (statt nur Ersetzen) | erledigt (2026-09-14) | klein–mittel |
 | 60 | Theme-Autosave: Fehler sichtbar statt nur in Browser-Konsole | erledigt | klein |
-| 61 | Cache-Busting-Test erzwingt keine Erhöhung bei geänderter Datei | geplant | klein–mittel |
+| 61 | Cache-Busting-Test erzwingt keine Erhöhung bei geänderter Datei | erledigt (2026-12-28) | klein–mittel |
 | 62 | Theme-Autosave: kein Request-Guard bei schnellen Themenwechseln | erledigt (2026-09-10) | klein |
 
 ---
@@ -1759,6 +1759,8 @@ Ein zentrales Hilfsskript (z. B. `scripts/bump_version.sh` oder ähnlich), das d
 ---
 
 ## 61. Cache-Busting-Test erzwingt keine Erhöhung bei geänderter Datei
+
+- [x] **Status:** erledigt (2026-12-28 — zentraler Cache-Busting-Guard in `tests/frontend/cache_busting.test.js` prüft alle relativen ES-Modul-Importe/-Re-Exports und Literal-`?v=`-Reste rekursiv unter `gui/static/`, erzwingt bei geänderten JS-/CSS-Dateien strikt steigende `?v=`-Version gegenüber `origin/main` bzw. `origin/${GITHUB_BASE_REF}` mit konkretem Selbstreparatur-Hinweis auf die nächste `?v=`-Nummer und überspringt sauber in isolierten Gate-A2-Containern ohne `origin`-Remote; `fetch-depth: 0` in `.github/workflows/tests.yml`; `17` Frontend-Testdateien über `tests/frontend/_cache_version.js` vom starren `?v=172`-Pinning entkoppelt)
 
 **Einordnung / Priorität:** Aufgefallen beim Deployment von Item #60 (10.09.2026) — real durchgeschlüpft, nicht theoretisch.
 

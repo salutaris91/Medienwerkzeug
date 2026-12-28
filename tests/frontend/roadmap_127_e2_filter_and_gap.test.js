@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=172';
+import { importStaticModule } from './_cache_version.js';
+
+const { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } = await importStaticModule('js/tags_batch_ui.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'), rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8'), VOID = new Set(['img', 'input', 'br', 'hr']), ok = (d) => ({ ok: true, status: 200, json: async () => d }), tick = () => new Promise((r) => setTimeout(r, 10));
 

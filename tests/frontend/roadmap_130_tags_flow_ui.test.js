@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
+import { getStaticAssetVersion, importStaticModule } from './_cache_version.js';
+
+const {
   initTagsBatchUI,
   filterBatchPreviewItems,
   renderTagsBatchApplyReport,
   hasApplyIssues,
-} from '../../gui/static/js/tags_batch_ui.js?v=172';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=172';
-import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=172';
+} = await importStaticModule('js/tags_batch_ui.js');
+const { invalidateEmbyTagsCache } = await importStaticModule('js/tags_modal_ui.js');
+const nfoMod = await importStaticModule('js/nfo_editor.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -552,7 +554,7 @@ test('E2-AK3: Tag exclusion 1A (XSS-safe, minDom-safe), unified pre-filter butto
   assert.match($('tags-batch-list').textContent, /Tag-Ausschluss/);
 });
 
-test('E2-AK4: 5-theme WCAG-AA CSS, strict forced-colors, ?v=172 sync, project invariants & ROADMAP #130 erledigt', () => {
+test('E2-AK4: 5-theme WCAG-AA CSS, strict forced-colors, synchronous ?v=, project invariants & ROADMAP #130 erledigt', () => {
   const css = rd('gui/static/style.css');
   for (const m of [
     'ROADMAP #126 E1:', 'ROADMAP #126 E3', 'ROADMAP #127 E1:', 'ROADMAP #127 E2:',
@@ -588,19 +590,20 @@ test('E2-AK4: 5-theme WCAG-AA CSS, strict forced-colors, ?v=172 sync, project in
     assert.match(m[2].trim(), sysCol, `forced-colors ${m[1]} must be single system color keyword, got: ${m[2]}`);
   }
 
-  // ?v=172 sync & all project invariants
+  // Synchronous ?v= & all project invariants
+  const v = getStaticAssetVersion();
   const app = rd('gui/static/app.js'), film = rd('gui/static/js/film_wizard.js'), sw = rd('gui/static/js/series_wizard.js');
   const nfo = rd('gui/static/js/nfo_editor.js'), nfoUi = rd('gui/static/js/nfo_ui.js'), ts = rd('gui/static/js/tags_settings_ui.js');
   const appImps = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const filmImps = [...film.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const swImps = [...sw.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.match(html, /href="style\.css\?v=172"/);
-  assert.match(html, /src="app\.js\?v=172"/);
-  assert.deepEqual([appImps.length, appImps.every((v) => v === '172'), filmImps.length, filmImps.every((v) => v === '172'), swImps.every((v) => v === '172')], [12, true, 3, true, true]);
+  assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
+  assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
+  assert.deepEqual([appImps.length, appImps.every((ver) => ver === v), filmImps.length, filmImps.every((ver) => ver === v), swImps.every((ver) => ver === v)], [12, true, 3, true, true]);
   assert.ok(!/^\s*import\s+/m.test(ts));
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
   assert.equal(Object.keys(nfoMod).filter((k) => k !== 'default').length, 32);
-  assert.match(nfoUi, /tags_batch_ui\.js\?v=172/);
+  assert.match(nfoUi, new RegExp(`tags_batch_ui\\.js\\?v=${v}`));
 
   // Footer invariant: exactly ['btn-tags-batch-cancel', 'btn-tags-batch-apply']
   const doc = minDom(batchHtml);
