@@ -364,6 +364,19 @@ class TestE1AK2PreSliceFiltersAndAvailableAll(_TagsBatch130Base):
             (1, 0, 0, 0, 0, 0, "error"),
         )
 
+    def test_e3_ak1_exclude_tags_cleans_control_chars_like_avail_tags(self):
+        lib = [
+            _em("m-ctrl", "Movie", "CtrlTagFilm", f"{self.filme}/Ctrl/m.mkv", "DE-6", ["emilia\x00\n", "  \x07 "], ["Familie"]),
+            _em("m-clean", "Movie", "CleanFilm", f"{self.filme}/Clean/m.mkv", "DE-6", ["gast-ok"], ["Familie"]),
+        ]
+        with patch.object(ek.EmbyConnector, "fetch_library_items_with_tags", return_value=lib):
+            resp = self._post("preview", {"scope": "all_categories", "tags": ["emilia_ab_11"], "exclude_tags": ["EMILIA"]})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual([i["emby_id"] for i in data["items"]], ["m-clean"])
+        self.assertEqual(data["summary"]["hidden_excluded_tags"], 1)
+        self.assertEqual(data["summary"]["available_tags_all"], ["emilia", "gast-ok"])
+
 
 class TestE1AK3Docs(unittest.TestCase):
     def test_api_md_and_roadmap_md_updated(self):

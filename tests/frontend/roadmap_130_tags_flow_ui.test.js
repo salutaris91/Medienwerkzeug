@@ -618,3 +618,298 @@ test('E2-AK4: 5-theme WCAG-AA CSS, strict forced-colors, ?v=168 sync, project in
   assert.match(sec130, /- \[x\] \*\*Status:\*\* erledigt/);
   assert.ok(sec130.includes('E1 Backend'));
 });
+
+test('E3-AK1: Local filter extensions survive keepFilters reload, pageSizeSel reverts on error, server chip/preset removal reloads, restoreSkipped & autoClamp tot=0', async () => {
+  invalidateEmbyTagsCache();
+  const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id), reqs = [];
+  let previewMode = 'normal';
+  const ctrl = initTagsBatchUI({
+    doc, getSettings: () => baseCfg,
+    fetch: async (u, o = {}) => {
+      const b = o.body ? JSON.parse(o.body) : null;
+      reqs.push({ u, b });
+      if (u === '/api/collections') return ok({ collections: [] });
+      if (u === '/api/emby/tags') return ok({ ok: true, emby_available: true, tags: ['emilia', 'alt', 'other'] });
+      if (u.endsWith('/preview')) {
+        if (previewMode === 'http_500') return ok({ ok: false, error: 'Serverfehler' }, 500);
+        if (previewMode === 'network_err') throw new Error('Verbindung getrennt');
+        if (previewMode === 'empty_tot_zero') {
+          return ok(mkRes([], { total_found: 0, page_size: b?.page_size || 50, offset: b?.offset || 0, has_more: false }));
+        }
+        return ok(mkRes([
+          mkItem('Film Keep', 'movie', 'm1', 'will_add', 6, { genres: ['Familie'], current_tags: [] }),
+          mkItem('Film Alt', 'movie', 'm2', 'will_add', 12, { genres: ['Horror'], current_tags: ['alt'] }),
+        ], {
+          total_found: 120, page_size: b?.page_size || 50, offset: b?.offset || 0, has_more: (b?.offset || 0) < 50,
+          available_genres_all: ['Familie', 'Horror'], available_tags_all: ['emilia', 'alt', 'other'],
+          only_prebooked: Boolean(b?.only_prebooked), fsk_filter: b?.fsk_filter || 'all', media_type_filter: b?.media_type || 'all',
+          include_genres: b?.include_genres || [], exclude_genres: b?.exclude_genres || [], exclude_tags: b?.exclude_tags || [],
+        }));
+      }
+      if (u.endsWith('/apply')) return ok({ ok: true, emby_available: true, summary: { applied: 1, error: 0 }, items: [], failed_items: [] });
+      if (u.endsWith('/skipped/restore')) return ok({ ok: true, tag: b.tag, restored: 1, remaining: 0, skipped_items: [] });
+      return ok({});
+    },
+  });
+
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  ctrl.setSelectedTags(['emilia_ab_11']);
+  $('btn-tags-batch-presence-missing').dispatchEvent('click');
+  await ctrl.runPreview({
+    offset: 0, pageSize: 50, fskFilter: '12', mediaTypeFilter: 'movie',
+    includeGenres: ['Familie', 'Horror'], excludeGenres: [], excludeTags: ['emilia'], keepFilters: true,
+  });
+
+  // Add local extensions ON TOP of server filter: FSK '6', exclude tag 'alt', exclude genre 'Horror' (switches from include -> exclude via server reload first, so add 'other' locally)
+  $('tags-batch-filter-fsk').value = '6'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  $('tags-batch-filter-exclude-tag-select').value = 'alt'; $('tags-batch-filter-exclude-tag-select').dispatchEvent('change');
+  // m2 ('alt', FSK 12) is locally excluded -> only m1 is selected
+  assert.deepEqual(ctrl.getSelectedItemIds(), ['m1']);
+
+  // Pager reload (keepFilters=true, server filter unchanged) preserves local FSK='6' and local excludeTags=['emilia','alt']!
+  $('btn-tags-batch-next-page').dispatchEvent('click'); await tick();
+  assert.equal($('tags-batch-filter-fsk').value, '6');
+  assert.equal($('tags-batch-filter-exclude-tags').children.length, 2);
+  assert.deepEqual(ctrl.getSelectedItemIds(), ['m1']);
+
+  // Option A auto-reload ALSO preserves local FSK='6' and local excludeTag 'alt' without re-selecting m2!
+  await ctrl.runApply();
+  assert.equal($('tags-batch-filter-fsk').value, '6');
+  assert.equal($('tags-batch-filter-exclude-tags').children.length, 2);
+  assert.deepEqual(ctrl.getSelectedItemIds(), ['m1']);
+
+  // Removing server-active excludeTag 'emilia' via × triggers requestPreviewReload (confirm on manual selection, keeps 'alt' on confirm!)
+  const cbM1 = $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0];
+  cbM1.checked = false; cbM1.dispatchEvent('change'); // selectionManual = true
+  const rmEmilia = $('tags-batch-filter-exclude-tags')._all((e) => e.getAttribute('data-remove-exclude-tag') === 'emilia')[0];
+  rmEmilia.dispatchEvent('click');
+  assert.equal($('tags-batch-pager-confirm').classList.contains('hidden'), false);
+  $('btn-tags-batch-pager-confirm-no').dispatchEvent('click');
+  assert.equal($('tags-batch-filter-exclude-tags').children.length, 2);
+  rmEmilia.dispatchEvent('click');
+  $('btn-tags-batch-pager-confirm-yes').dispatchEvent('click'); await tick();
+  assert.deepEqual(reqs.at(-1).b.exclude_tags, undefined);
+  assert.equal($('tags-batch-filter-exclude-tags').children.length, 1);
+  assert.match($('tags-batch-filter-exclude-tags').textContent, /− alt/);
+
+  // Removing server-active includeGenre ('Familie') via chip click -> triggers preview reload without 'Familie' in include_genres
+  const famBtn = $('tags-batch-filter-genres').children.find((b) => b.textContent.includes('Familie'));
+  famBtn.dispatchEvent('click'); await tick();
+  assert.deepEqual(reqs.at(-1).b.include_genres, ['Horror']);
+
+  // Toggling btnKidsPreset OFF when server exclude_genres contains 'Horror' -> triggers preview reload removing 'Horror' from server exclude_genres
+  await ctrl.runPreview({ offset: 0, pageSize: 50, excludeGenres: ['Horror'], keepFilters: true });
+  $('btn-tags-batch-kids-preset').dispatchEvent('click'); await tick();
+  assert.equal(reqs.at(-1).b.exclude_genres, undefined);
+
+  // runPreview HTTP 500 and network error revert pageSizeSel.value to curPageSize (50)
+  previewMode = 'http_500';
+  $('tags-batch-page-size').value = '100'; $('tags-batch-page-size').dispatchEvent('change'); await tick();
+  assert.equal($('tags-batch-page-size').value, '50');
+  previewMode = 'network_err';
+  await ctrl.runPreview({ offset: 0, pageSize: 100 });
+  assert.equal($('tags-batch-page-size').value, '50');
+
+  // restoreSkipped forwards isOnlyPrebookedActive() even when prebooked was toggled locally on a single block
+  previewMode = 'normal';
+  await ctrl.runPreview({ offset: 0, pageSize: 200, keepFilters: false });
+  // Simulate single-block result with prebooked=1 and skipped_items=[sk1]
+  // Directly test via a single-block server response
+  const reqsBeforeSkip = reqs.length;
+  const doc2 = minDom(batchHtml), $2 = (id) => doc2.getElementById(id), reqs2 = [];
+  const ctrl2 = initTagsBatchUI({
+    doc: doc2, getSettings: () => baseCfg,
+    fetch: async (u, o = {}) => {
+      const b = o.body ? JSON.parse(o.body) : null;
+      reqs2.push({ u, b });
+      if (u === '/api/collections') return ok({ collections: [] });
+      if (u === '/api/emby/tags') return ok({ ok: true, emby_available: true, tags: [] });
+      if (u.endsWith('/preview')) {
+        return ok(mkRes([mkItem('PB', 'movie', 'p1', 'will_add', 16, { prebooked: true })], {
+          total_found: 1, page_size: 200, offset: 0, has_more: false, prebooked: 1, prebooked_total: 1,
+          only_prebooked: Boolean(b?.only_prebooked),
+        }, { skipped_items: [{ emby_id: 'sk1', title: 'Skipped', media_type: 'movie', fsk: 6 }] }));
+      }
+      if (u.endsWith('/skipped/restore')) return ok({ ok: true, tag: b.tag, restored: 1, remaining: 0, skipped_items: [] });
+      return ok({});
+    },
+  });
+  await ctrl2.open({ triggerEl: $2('btn-open-tags-batch') });
+  ctrl2.setSelectedTags(['emilia_ab_11']);
+  $2('btn-tags-batch-presence-missing').dispatchEvent('click');
+  await ctrl2.runPreview();
+  $2('btn-tags-batch-prebooked-filter').dispatchEvent('click'); // local toggle only!
+  $2('btn-tags-batch-restore-all-skipped').dispatchEvent('click'); await tick();
+  assert.equal(reqs2.at(-1).b.only_prebooked, true);
+
+  // autoClamp with off > 0 && itemsLen === 0 && tot === 0 resets curOff = 0 (no "Block 2 (0 von 0)" pager!)
+  await ctrl.runPreview({ offset: 50, pageSize: 50 });
+  previewMode = 'empty_tot_zero';
+  await ctrl.runApply();
+  assert.equal($('tags-batch-pager').classList.contains('hidden'), true);
+});
+
+test('E3-AK2: Top layout placement, auto-next hint lifecycle, failed /apply keeps offset + error emptyText + retryable async continue', async () => {
+  invalidateEmbyTagsCache();
+  const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
+
+  // 1) Layout placement: #tags-batch-report, #tags-batch-continue-wrap, #tags-batch-auto-next-hint at top of .mw-tb-col-right right after #tags-batch-error-inline
+  const rightCol = doc.querySelector('.mw-tb-col-right');
+  const errIdx = rightCol.children.indexOf($('tags-batch-error-inline'));
+  const repIdx = rightCol.children.indexOf($('tags-batch-report'));
+  const contIdx = rightCol.children.indexOf($('tags-batch-continue-wrap'));
+  const hintIdx = rightCol.children.indexOf($('tags-batch-auto-next-hint'));
+  assert.deepEqual([repIdx, contIdx, hintIdx], [errIdx + 1, errIdx + 2, errIdx + 3]);
+  assert.equal($('tags-batch-report')._all((e) => e.id === 'tags-batch-auto-next-hint').length, 0);
+
+  // #btn-tags-batch-fsk-server-search sits at the very end of #tags-batch-filters directly after #tags-batch-filter-exclude-tags-wrap
+  const fltChildren = $('tags-batch-filters').children;
+  const exWrapIdx = fltChildren.indexOf($('tags-batch-filter-exclude-tags-wrap'));
+  assert.equal(exWrapIdx, fltChildren.length - 2);
+  assert.equal(fltChildren.at(-1)._all((e) => e.id === 'btn-tags-batch-fsk-server-search').length, 1);
+
+  let previewMode = 'paged';
+  let applyMode = 'ok';
+  const reqs = [];
+  const ctrl = initTagsBatchUI({
+    doc, getSettings: () => baseCfg,
+    fetch: async (u, o = {}) => {
+      const b = o.body ? JSON.parse(o.body) : null;
+      reqs.push({ u, b });
+      if (u === '/api/collections') return ok({ collections: [] });
+      if (u === '/api/emby/tags') return ok({ ok: true, emby_available: true, tags: [] });
+      if (u.endsWith('/preview')) {
+        if (previewMode === 'fail_500') return ok({ ok: false, error: 'Retry-Fehler' }, 500);
+        if (previewMode === 'done') return ok(mkRes([], { total_found: 0, page_size: 50, offset: 0, has_more: false }));
+        return ok(mkRes([mkItem('Film', 'movie', 'm1', 'will_add', 6)], {
+          total_found: 120, page_size: 50, offset: b?.offset || 0, has_more: (b?.offset || 0) < 50,
+        }));
+      }
+      if (u.endsWith('/apply')) {
+        if (applyMode === 'fail_500') return ok({ ok: false, error: 'Apply HTTP 500' }, 500);
+        if (applyMode === 'net_err') throw new Error('Netzwerk weg');
+        return ok({ ok: true, emby_available: true, summary: { applied: 1, error: 0 }, items: [], failed_items: [] });
+      }
+      return ok({});
+    },
+  });
+
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  ctrl.setSelectedTags(['emilia_ab_11']);
+  $('btn-tags-batch-presence-missing').dispatchEvent('click');
+  await ctrl.runPreview({ offset: 0, pageSize: 50 });
+
+  // Option A auto-reload sets #tags-batch-auto-next-hint ("nächster Block" when > 0, "erledigt" when 0) and clears on filter reset & manual preview
+  await ctrl.runApply();
+  assert.deepEqual([$('tags-batch-auto-next-hint').classList.contains('hidden'), $('tags-batch-auto-next-hint').textContent], [false, 'Gerade gespeichert — der nächste Block steht darunter bereit.']);
+  $('btn-tags-batch-filter-reset').dispatchEvent('click');
+  assert.equal($('tags-batch-auto-next-hint').classList.contains('hidden'), true);
+
+  previewMode = 'done';
+  await ctrl.runApply();
+  assert.deepEqual([$('tags-batch-auto-next-hint').classList.contains('hidden'), $('tags-batch-auto-next-hint').textContent], [false, 'Gerade gespeichert — alle offenen Titel in diesem Bereich sind erledigt.']);
+  ctrl.close({ restoreFocus: false });
+  assert.equal($('tags-batch-auto-next-hint').classList.contains('hidden'), true);
+
+  // Failed /apply (HTTP 500 AND catch) in presence='all' (hadMore=true) keeps offset=0, shows error emptyText (not idle guide), shows & focuses continue button
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  previewMode = 'paged';
+  $('btn-tags-batch-presence-all').dispatchEvent('click');
+  await ctrl.runPreview({ offset: 0, pageSize: 50 });
+  $('btn-tags-batch-select-visible').dispatchEvent('click');
+  applyMode = 'fail_500';
+  await ctrl.runApply();
+  assert.deepEqual([
+    $('tags-batch-continue-wrap').classList.contains('hidden'),
+    doc.activeElement,
+    $('tags-batch-list')._all((e) => e.classList.contains('mw-tb-idle-guide')).length,
+  ], [false, $('btn-tags-batch-continue-next'), 0]);
+  assert.match($('tags-batch-list').textContent, /Anwenden fehlgeschlagen/);
+
+  // Clicking continue reloads offset=0 (not 50!)
+  previewMode = 'fail_500';
+  $('btn-tags-batch-continue-next').dispatchEvent('click'); await tick();
+  assert.equal(reqs.at(-1).b.offset, undefined);
+  // Failed retry keeps continue button visible & focused (repeatable!)
+  assert.deepEqual([$('tags-batch-continue-wrap').classList.contains('hidden'), doc.activeElement], [false, $('btn-tags-batch-continue-next')]);
+
+  // Successful retry hides continue button & focuses preview button (since appBtn is disabled in presence='all' before selection)
+  previewMode = 'paged';
+  $('btn-tags-batch-continue-next').dispatchEvent('click'); await tick();
+  assert.deepEqual([$('tags-batch-continue-wrap').classList.contains('hidden'), doc.activeElement], [true, $('btn-tags-batch-preview')]);
+
+  // Network catch on /apply also keeps offset, renders error emptyText, shows & focuses continue button
+  $('btn-tags-batch-select-visible').dispatchEvent('click');
+  applyMode = 'net_err';
+  await ctrl.runApply();
+  assert.deepEqual([
+    $('tags-batch-continue-wrap').classList.contains('hidden'),
+    doc.activeElement,
+    $('tags-batch-list')._all((e) => e.classList.contains('mw-tb-idle-guide')).length,
+  ], [false, $('btn-tags-batch-continue-next'), 0]);
+  assert.match($('tags-batch-error-inline').textContent, /Netzwerk weg/);
+});
+
+test('E3-AK3: Tag-exclusion keyboard focus, mobile-neutral & prebooked combo empty texts, forced-colors disabled opacity:1', async () => {
+  invalidateEmbyTagsCache();
+  const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
+  let emptyKind = 'paged_local';
+  const ctrl = initTagsBatchUI({
+    doc, getSettings: () => ({ ...baseCfg, tag_profiles: [], quick_tags: [] }),
+    fetch: async (u) => {
+      if (u === '/api/collections') return ok({ collections: [] });
+      if (u === '/api/emby/tags') return ok({ ok: true, emby_available: true, tags: [] });
+      if (u.endsWith('/preview')) {
+        if (emptyKind === 'pb_fsk') return ok(mkRes([], { total_found: 0, hidden_fsk: 3, hidden_not_prebooked: 2 }));
+        if (emptyKind === 'pb_mt') return ok(mkRes([], { total_found: 0, hidden_media_type: 3, hidden_not_prebooked: 2 }));
+        if (emptyKind === 'pb_gen') return ok(mkRes([], { total_found: 0, hidden_genres: 3, hidden_not_prebooked: 2 }));
+        if (emptyKind === 'pb_ext') return ok(mkRes([], { total_found: 0, hidden_excluded_tags: 3, hidden_not_prebooked: 2 }));
+        if (emptyKind === 'pb_multi') return ok(mkRes([], { total_found: 0, hidden_fsk: 2, hidden_media_type: 1, hidden_not_prebooked: 2 }));
+        return ok(mkRes([
+          mkItem('Film 1', 'movie', 'm1', 'will_add', 6, { current_tags: ['alpha', 'beta'] }),
+        ], { total_found: 240, page_size: 200, offset: 0, has_more: true, available_tags_all: ['alpha', 'beta'] }));
+      }
+      return ok({});
+    },
+  });
+
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  ctrl.setSelectedTags(['custom-tag']);
+  $('btn-tags-batch-presence-missing').dispatchEvent('click');
+  await ctrl.runPreview();
+
+  // Pick alpha (select still enabled with beta), then pick beta (last entry -> select disables -> focus moves to beta × button!)
+  const exSel = $('tags-batch-filter-exclude-tag-select');
+  exSel.value = 'alpha'; exSel.dispatchEvent('change');
+  exSel.value = 'beta'; exSel.dispatchEvent('change');
+  assert.equal(exSel.disabled, true);
+  assert.equal(doc.activeElement?.getAttribute('data-remove-exclude-tag'), 'beta');
+
+  // Remove alpha × -> focus moves to remaining beta ×; remove beta × -> focus moves to re-enabled select!
+  $('tags-batch-filter-exclude-tags')._all((e) => e.getAttribute('data-remove-exclude-tag') === 'alpha')[0].dispatchEvent('click');
+  assert.equal(doc.activeElement?.getAttribute('data-remove-exclude-tag'), 'beta');
+  $('tags-batch-filter-exclude-tags')._all((e) => e.getAttribute('data-remove-exclude-tag') === 'beta')[0].dispatchEvent('click');
+  assert.equal(doc.activeElement, exSel);
+
+  // Mobile-neutral empty text when local filter hides all items on paged result (no "links")
+  $('tags-batch-filter-fsk').value = '18'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  // m1 is FSK 6 so m1 matches <= 18; use eq:18!
+  $('tags-batch-filter-fsk').value = 'eq:18'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  assert.match($('tags-batch-list').textContent, /unter ‚Filter‘ ‚Filter auf alle Blöcke anwenden‘ nutzen/);
+  assert.equal($('tags-batch-list').textContent.includes('links'), false);
+
+  // Combined hiddenNotPrebooked empty texts
+  for (const kind of ['pb_fsk', 'pb_mt', 'pb_gen', 'pb_ext', 'pb_multi']) {
+    emptyKind = kind;
+    await ctrl.runPreview({ onlyPrebooked: true, fskFilter: '12', keepFilters: true });
+    const txt = $('tags-batch-list').textContent;
+    assert.match(txt, /vorgemerkten/);
+    assert.equal(txt.includes('Gesamtfilter aufheben'), false);
+    assert.match(txt, /Zurücksetzen/);
+  }
+
+  // CSS: .mw-tb-auto-next-hint.hidden & opacity:1 in forced-colors
+  const s130 = rd('gui/static/style.css').slice(rd('gui/static/style.css').indexOf('/* ROADMAP #130 Durcharbeits-Fluss & Blockgröße (5-Theme WCAG-AA) */'));
+  assert.match(s130, /\.mw-tb-auto-next-hint\.hidden/);
+  assert.match(s130, /@media\s*\(forced-colors:\s*active\)[\s\S]*opacity:1/);
+});

@@ -6745,7 +6745,9 @@ body.theme-superfood-light #modal-tags-batch-preview #tags-batch-count-prebooked
 /* ROADMAP #130 Durcharbeits-Fluss & Blockgröße (5-Theme WCAG-AA) */
 #modal-tags-batch-preview .mw-tb-page-size-wrap{margin-top:4px}
 #modal-tags-batch-preview .mw-tb-continue-wrap{display:flex;align-items:center;justify-content:flex-start;gap:8px;margin-top:6px}
+#modal-tags-batch-preview .mw-tb-auto-next-hint{margin-top:4px;margin-bottom:2px}
 #modal-tags-batch-preview .mw-tb-continue-wrap.hidden,
+#modal-tags-batch-preview .mw-tb-auto-next-hint.hidden,
 #modal-tags-batch-preview #tags-batch-filter-exclude-tags-wrap.hidden{display:none}
 #modal-tags-batch-preview .mw-tb-continue-btn{font-weight:600;border:1px solid var(--tag-chip-border);background:var(--tag-chip-bg);color:var(--tag-chip-fg)}
 #modal-tags-batch-preview .mw-tb-continue-btn:hover:not(:disabled){border-color:var(--text-main);filter:brightness(1.06)}
@@ -6773,5 +6775,6 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
   #modal-tags-batch-preview #tags-batch-filter-exclude-tag-select{background:Field;color:FieldText;border:1px solid CanvasText;forced-color-adjust:auto}
   #modal-tags-batch-preview .mw-tb-extag-chip{background:Canvas;color:CanvasText;border:1px solid CanvasText;forced-color-adjust:auto}
   #modal-tags-batch-preview #btn-tags-batch-continue-next:disabled,
-  #modal-tags-batch-preview .mw-tb-extag-chip-rm:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder}
+  #modal-tags-batch-preview .mw-tb-extag-chip-rm:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder;opacity:1}
+  #modal-tags-batch-preview button:disabled{opacity:1}
 }

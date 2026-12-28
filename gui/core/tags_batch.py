@@ -292,7 +292,11 @@ def _matches_genre_filters(item: dict, include_cf: set[str], exclude_cf: set[str
 def _matches_exclude_tags(item: dict, exclude_tags_cf: set[str]) -> bool:
     if not exclude_tags_cf or item.get("status") == "error":
         return True
-    item_tags = {t.strip().casefold() for t in (item.get("current_tags") or []) if isinstance(t, str) and t.strip()}
+    item_tags = {
+        cleaned.casefold()
+        for t in (item.get("current_tags") or [])
+        if isinstance(t, str) and (cleaned := _CTRL_RE.sub("", t).strip())
+    }
     return not bool(item_tags & exclude_tags_cf)
 
 

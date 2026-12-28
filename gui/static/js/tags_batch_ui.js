@@ -207,7 +207,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const $ = (id) => d.getElementById(id), tb = (s) => $(`tags-batch-${s}`);
   const [trg, prevBtn, appBtn] = ['btn-open-tags-batch', 'btn-tags-batch-preview', 'btn-tags-batch-apply'].map($);
   const [scSel, colSel, catSel, fldIn, profList, qWrap, qList, embyDetails, embySummary, embyList, freeIn, freeLb, remCb, cChips, selSum, multiTagHint, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-wrap', 'quick-list', 'emby-tags-details', 'emby-tags-summary', 'emby-tags-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'multi-tag-hint', 'error-inline', 'loader', 'report', 'list'].map(tb);
-  const [presenceWrap, presenceFilterBox, pageSizeSel, step1Title, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, fltExTagsWrap, fltExTagSel, fltExTagsBox, selBar, selCnt, addActBox, remActBox, remSkipWrap, remSkipCb, remSkipLbl, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText, skippedDetails, skippedSummary, skippedHint, skippedList, skippedStatusBox, continueWrap, remConfirmBox, remConfirmText, countPrebookedBtn] = ['presence-wrap', 'presence-filter', 'page-size', 'step1-title', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'filter-exclude-tags-wrap', 'filter-exclude-tag-select', 'filter-exclude-tags', 'selection-bar', 'selection-count', 'add-actions', 'remove-actions', 'remember-skipped-wrap', 'remember-skipped', 'remember-skipped-label', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text', 'skipped-details', 'skipped-summary', 'skipped-hint', 'skipped-list', 'skipped-status', 'continue-wrap', 'remove-confirm', 'remove-confirm-text', 'count-prebooked'].map(tb);
+  const [presenceWrap, presenceFilterBox, pageSizeSel, step1Title, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, fltExTagsWrap, fltExTagSel, fltExTagsBox, selBar, selCnt, addActBox, remActBox, remSkipWrap, remSkipCb, remSkipLbl, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText, skippedDetails, skippedSummary, skippedHint, skippedList, skippedStatusBox, continueWrap, autoNextHint, remConfirmBox, remConfirmText, countPrebookedBtn] = ['presence-wrap', 'presence-filter', 'page-size', 'step1-title', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'filter-exclude-tags-wrap', 'filter-exclude-tag-select', 'filter-exclude-tags', 'selection-bar', 'selection-count', 'add-actions', 'remove-actions', 'remember-skipped-wrap', 'remember-skipped', 'remember-skipped-label', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text', 'skipped-details', 'skipped-summary', 'skipped-hint', 'skipped-list', 'skipped-status', 'continue-wrap', 'auto-next-hint', 'remove-confirm', 'remove-confirm-text', 'count-prebooked'].map(tb);
   const [btnPrevPg, btnNextPg, btnPagerConfirmYes, btnPagerConfirmNo, btnRemConfirmYes, btnRemConfirmNo, btnMarkRemVis, btnClearRem, btnKidsPreset, btnKeepVis, btnPrebookedFlt, btnFskServerSearch, btnFilterReset, btnRestoreAllSkipped, btnContinueNext] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-pager-confirm-yes', 'btn-tags-batch-pager-confirm-no', 'btn-tags-batch-remove-confirm-yes', 'btn-tags-batch-remove-confirm-no', 'btn-tags-batch-mark-remove-visible', 'btn-tags-batch-clear-remove', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible', 'btn-tags-batch-prebooked-filter', 'btn-tags-batch-fsk-server-search', 'btn-tags-batch-filter-reset', 'btn-tags-batch-restore-all-skipped', 'btn-tags-batch-continue-next'].map($);
   let sel = [], profs = [], quick = [], embyTags = [], embyLoaded = false, embyActive = false;
   let lastPl = null, lastRes = null, mode = 'idle', curPresence = 'present', previewAutoSelect = false;
@@ -226,6 +226,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const setErr = (m) => { if (errBox) { const t = String(m || '').trim(); errBox.textContent = t; errBox.classList?.toggle?.('hidden', !t); } };
   const setLimitInfo = (m) => { if (limitInfoBox) { const t = String(m || '').trim(); limitInfoBox.textContent = t; limitInfoBox.classList?.toggle?.('hidden', !t); } };
   const setSkippedStatus = (m) => { if (skippedStatusBox) { const t = String(m || '').trim(); skippedStatusBox.textContent = t; skippedStatusBox.classList?.toggle?.('hidden', !t); } };
+  const setAutoNextHint = (m = '') => { if (autoNextHint) { const t = String(m || '').trim(); autoNextHint.textContent = t; autoNextHint.classList?.toggle?.('hidden', !t); } };
   const clearPagerConfirm = ({ cancelled = true } = {}) => {
     const act = pendingPreviewAction;
     pendingPreviewAction = null; lastPagerBtn = null;
@@ -508,6 +509,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (!keepReport) {
       repBox?.classList?.add?.('hidden');
       if (repBox) repBox.innerHTML = '';
+      setAutoNextHint('');
     }
     hideChrome(); syncActionButtons();
     if (!keep) renderIdleGuide();
@@ -652,6 +654,11 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     return { entries, displayByKey };
   };
   const resolveDisplayList = (keySet, displayMap) => [...keySet].map((k) => displayMap.get(k) || k);
+  const focusAfterExcludeTagRemove = (removedIdx) => {
+    const nextBtns = Array.from(fltExTagsBox?.querySelectorAll?.('.mw-tb-extag-chip-rm') || []);
+    if (nextBtns.length > 0) foc(nextBtns[Math.min(Math.max(0, removedIdx), nextBtns.length - 1)]);
+    else if (fltExTagSel && !fltExTagSel.disabled) foc(fltExTagSel);
+  };
   const renderExcludeTagsControl = () => {
     if (!fltExTagsWrap || !fltExTagSel || !fltExTagsBox) return;
     const { entries, displayByKey } = getTagPool(lastRes);
@@ -666,7 +673,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     fltExTagSel.value = '';
     fltExTagSel.disabled = busy || selectableEntries.length === 0;
     fltExTagsBox.innerHTML = '';
-    [...flt.excludeTags].forEach((k) => {
+    [...flt.excludeTags].forEach((k, idx) => {
       const displayTag = displayByKey.get(k) || k;
       const rm = mk(d, 'button', {
         type: 'button',
@@ -676,10 +683,29 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       });
       rm.disabled = busy;
       rm.addEventListener('click', () => {
+        if (mode === 'preview' && curServerExcludeTags.has(k)) {
+          const nextServerSet = new Set([...curServerExcludeTags].filter((x) => x !== k));
+          requestPreviewReload({
+            type: 'server_filter',
+            offset: 0,
+            pageSize: curPageSize,
+            onlyPrebooked: isOnlyPrebookedActive(),
+            fskFilter: curServerFskFilter,
+            mediaTypeFilter: curServerMediaType,
+            includeGenres: resolveDisplayList(curServerIncludeGenres, getGenreDisplayMap()),
+            excludeGenres: resolveDisplayList(curServerExcludeGenres, getGenreDisplayMap()),
+            excludeTags: resolveDisplayList(nextServerSet, displayByKey),
+            keepFilters: true,
+            onSuccess: () => focusAfterExcludeTagRemove(idx),
+            triggerBtn: rm,
+          });
+          return;
+        }
         clearConfirms();
         flt.excludeTags.delete(k);
         syncAutoSelection();
         renderView();
+        focusAfterExcludeTagRemove(idx);
       });
       fltExTagsBox.appendChild(mk(d, 'span', { cls: 'mw-tb-extag-chip' }, [
         mk(d, 'span', { cls: 'mw-tb-extag-chip-label', text: `− ${displayTag}` }),
@@ -690,7 +716,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const getEmptyPreviewText = ({ allLen, visLen, isPaged, ps, hasFilterDiff, hasLocalStructural, hiddenFsk, hiddenMediaType, hiddenGenres, hiddenExcludedTags, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi }) => {
     if (allLen && !visLen) {
       if (isPaged && hasFilterDiff && hasLocalStructural) {
-        return `Keine Treffer für die aktiven Filter im aktuellen ${ps}er-Block — links „Filter auf alle Blöcke anwenden“ nutzen, um alle Blöcke zu durchsuchen.`;
+        return `Keine Treffer für die aktiven Filter im aktuellen ${ps}er-Block — unter ‚Filter‘ ‚Filter auf alle Blöcke anwenden‘ nutzen, um alle Blöcke zu durchsuchen.`;
       }
       return 'Keine Treffer für die Filter.';
     }
@@ -701,23 +727,32 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (hiddenGenres > 0) activeStructuralReasons.push('Genres');
     if (hiddenExcludedTags > 0) activeStructuralReasons.push('Tag-Ausschluss');
     if (activeStructuralReasons.length > 1) {
-      if (hiddenNotPrebooked > 0) activeStructuralReasons.push('Nur Vorgemerkte');
+      if (hiddenNotPrebooked > 0) {
+        activeStructuralReasons.push('Nur Vorgemerkte');
+        return `Keine vorgemerkten Titel für die aktiven Gesamtfilter (${activeStructuralReasons.join(', ')}) gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.`;
+      }
       return `Keine Titel für die aktiven Gesamtfilter (${activeStructuralReasons.join(', ')}) gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.`;
     }
     if (hiddenFsk > 0 && hiddenNotPrebooked > 0) {
-      return 'Keine vorgemerkten Titel für die gewählte FSK-Stufe gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+      return 'Keine vorgemerkten Titel für die gewählte FSK-Stufe gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
     }
     if (hiddenFsk > 0) {
       return 'Keine Titel für die gewählte FSK-Stufe im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
     }
     if (hiddenMediaType > 0) {
-      return 'Keine Titel für den gewählten Medientyp im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+      return hiddenNotPrebooked > 0
+        ? 'Keine vorgemerkten Titel für den gewählten Medientyp im gesamten Bereich gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.'
+        : 'Keine Titel für den gewählten Medientyp im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
     }
     if (hiddenGenres > 0) {
-      return 'Keine Titel für die gewählten Genre-Filter im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+      return hiddenNotPrebooked > 0
+        ? 'Keine vorgemerkten Titel für die gewählten Genre-Filter im gesamten Bereich gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.'
+        : 'Keine Titel für die gewählten Genre-Filter im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
     }
     if (hiddenExcludedTags > 0) {
-      return 'Alle passenden Titel wurden durch den Tag-Ausschluss ausgeblendet. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+      return hiddenNotPrebooked > 0
+        ? 'Alle passenden vorgemerkten Titel wurden durch den Tag-Ausschluss ausgeblendet. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.'
+        : 'Alle passenden Titel wurden durch den Tag-Ausschluss ausgeblendet. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
     }
     if (hiddenNotPrebooked > 0) {
       return 'Keine vorgemerkten Titel (über FSK-Grenze) im gewählten Bereich gefunden. Über „Nur Vorgemerkte“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
@@ -774,7 +809,47 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       gs.forEach((g) => {
         const k = g.toLowerCase(), st = flt.includeGenres.has(k) ? 'include' : (flt.excludeGenres.has(k) ? 'exclude' : 'off');
         const b = mk(d, 'button', { type: 'button', cls: `mw-tb-gbtn${st === 'off' ? '' : ` is-${st}`}`, text: `${st === 'include' ? '+ ' : (st === 'exclude' ? '− ' : '')}${g}`, attrs: { 'aria-pressed': String(st !== 'off'), 'data-genre-mode': st } });
-        b.addEventListener('click', () => { clearConfirms(); st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); syncAutoSelection(); renderView(); });
+        b.addEventListener('click', () => {
+          if (mode === 'preview' && st === 'include' && curServerIncludeGenres.has(k)) {
+            const gMap = getGenreDisplayMap();
+            const nextServerInc = new Set([...curServerIncludeGenres].filter((x) => x !== k));
+            requestPreviewReload({
+              type: 'server_filter',
+              offset: 0,
+              pageSize: curPageSize,
+              onlyPrebooked: isOnlyPrebookedActive(),
+              fskFilter: curServerFskFilter,
+              mediaTypeFilter: curServerMediaType,
+              includeGenres: resolveDisplayList(nextServerInc, gMap),
+              excludeGenres: resolveDisplayList(curServerExcludeGenres, gMap),
+              excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+              keepFilters: true,
+              onApplyLocal: () => { flt.includeGenres.delete(k); flt.excludeGenres.add(k); },
+              triggerBtn: b,
+            });
+            return;
+          }
+          if (mode === 'preview' && st === 'exclude' && curServerExcludeGenres.has(k)) {
+            const gMap = getGenreDisplayMap();
+            const nextServerExc = new Set([...curServerExcludeGenres].filter((x) => x !== k));
+            requestPreviewReload({
+              type: 'server_filter',
+              offset: 0,
+              pageSize: curPageSize,
+              onlyPrebooked: isOnlyPrebookedActive(),
+              fskFilter: curServerFskFilter,
+              mediaTypeFilter: curServerMediaType,
+              includeGenres: resolveDisplayList(curServerIncludeGenres, gMap),
+              excludeGenres: resolveDisplayList(nextServerExc, gMap),
+              excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+              keepFilters: true,
+              onApplyLocal: () => { flt.excludeGenres.delete(k); },
+              triggerBtn: b,
+            });
+            return;
+          }
+          clearConfirms(); st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); syncAutoSelection(); renderView();
+        });
         fltGenBox.appendChild(b);
       });
     }
@@ -1029,13 +1104,17 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     setBusy(true);
     try {
       let usedOff = off;
+      let forceZeroOffset = false;
       let { r, j } = await post('/api/nas/tags-batch/preview', previewBody);
       if (autoClamp && usedOff > 0 && r?.ok && j?.ok) {
         const itemsLen = Array.isArray(j.items) ? j.items.length : 0;
         const tot = Number(j.summary?.total_found || 0);
         const rawPs = Number(j.summary?.page_size ?? j.summary?.max_batch_items ?? effPageSize);
         const ps = Number.isFinite(rawPs) && rawPs > 0 ? rawPs : effPageSize;
-        if (itemsLen === 0 && tot > 0) {
+        if (itemsLen === 0 && tot === 0) {
+          usedOff = 0;
+          forceZeroOffset = true;
+        } else if (itemsLen === 0 && tot > 0) {
           const clampedOff = Math.max(0, Math.floor((tot - 1) / ps) * ps);
           if (clampedOff < usedOff) {
             usedOff = clampedOff;
@@ -1043,10 +1122,15 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
             if (clampedOff > 0) clampedBody.offset = clampedOff;
             else delete clampedBody.offset;
             ({ r, j } = await post('/api/nas/tags-batch/preview', clampedBody));
+            if (r?.ok && j?.ok && (Array.isArray(j.items) ? j.items.length : 0) === 0 && Number(j.summary?.total_found || 0) === 0) {
+              usedOff = 0;
+              forceZeroOffset = true;
+            }
           }
         }
       }
       if (!r?.ok || !j?.ok) {
+        if (pageSizeSel) pageSizeSel.value = String(curPageSize);
         setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`);
         setLimitInfo('');
         setCounts(j?.summary || null);
@@ -1055,47 +1139,43 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       }
       curPageSize = effPageSize;
       if (pageSizeSel) pageSizeSel.value = String(curPageSize);
-      curOff = Number.isInteger(j.summary?.offset) ? j.summary.offset : usedOff;
+      curOff = forceZeroOffset ? 0 : (Number.isInteger(j.summary?.offset) ? j.summary.offset : usedOff);
       curServerOnlyPrebooked = scope === 'profile_gap' ? false : Boolean(j.summary?.only_prebooked ?? nextOnlyPb);
       curServerFskFilter = String(j.summary?.fsk_filter || nextFsk || 'all').trim().toLowerCase();
       curServerMediaType = String(j.summary?.media_type_filter || nextMt || 'all').trim().toLowerCase();
       curServerIncludeGenres = toGSet(j.summary?.include_genres ?? nextInc);
       curServerExcludeGenres = toGSet(j.summary?.exclude_genres ?? nextExc);
       curServerExcludeTags = toGSet(j.summary?.exclude_tags ?? nextExcTags);
+      const syncSetFilter = (fltSet, curServerSet, prevServerSet) => {
+        for (const k of prevServerSet) {
+          if (!curServerSet.has(k)) fltSet.delete(k);
+        }
+        for (const k of curServerSet) {
+          fltSet.add(k);
+        }
+      };
       if (curServerOnlyPrebooked) {
         flt.onlyPrebooked = true;
-      } else if (onlyPrebooked === false || prevServerOnlyPrebooked || scope === 'profile_gap' || usedOff > 0) {
+      } else if (onlyPrebooked === false || prevServerOnlyPrebooked || scope === 'profile_gap' || (usedOff > 0 && !keepFilters)) {
         flt.onlyPrebooked = false;
       }
-      if (curServerFskFilter !== 'all') {
+      if (curServerFskFilter !== prevServerFskFilter) {
+        if (curServerFskFilter === 'all') flt.fsk = 'all';
+        else if (!keepFilters || flt.fsk === 'all') flt.fsk = curServerFskFilter;
+      } else if (!keepFilters && curServerFskFilter !== 'all') {
         flt.fsk = curServerFskFilter;
-        if (fltFsk) fltFsk.value = flt.fsk;
-      } else if (prevServerFskFilter !== 'all') {
-        flt.fsk = 'all';
-        if (fltFsk) fltFsk.value = 'all';
       }
-      if (curServerMediaType !== 'all') {
+      if (fltFsk) fltFsk.value = flt.fsk;
+      if (curServerMediaType !== prevServerMediaType) {
+        if (curServerMediaType === 'all') flt.mediaType = 'all';
+        else if (!keepFilters || flt.mediaType === 'all') flt.mediaType = curServerMediaType;
+      } else if (!keepFilters && curServerMediaType !== 'all') {
         flt.mediaType = curServerMediaType;
-        if (fltMt) fltMt.value = flt.mediaType;
-      } else if (prevServerMediaType !== 'all') {
-        flt.mediaType = 'all';
-        if (fltMt) fltMt.value = 'all';
       }
-      if (curServerIncludeGenres.size > 0) {
-        flt.includeGenres = new Set(curServerIncludeGenres);
-      } else if (prevServerIncludeGenres.size > 0) {
-        flt.includeGenres = new Set();
-      }
-      if (curServerExcludeGenres.size > 0) {
-        flt.excludeGenres = new Set(curServerExcludeGenres);
-      } else if (prevServerExcludeGenres.size > 0) {
-        flt.excludeGenres = new Set();
-      }
-      if (curServerExcludeTags.size > 0) {
-        flt.excludeTags = new Set(curServerExcludeTags);
-      } else if (prevServerExcludeTags.size > 0) {
-        flt.excludeTags = new Set();
-      }
+      if (fltMt) fltMt.value = flt.mediaType;
+      syncSetFilter(flt.includeGenres, curServerIncludeGenres, prevServerIncludeGenres);
+      syncSetFilter(flt.excludeGenres, curServerExcludeGenres, prevServerExcludeGenres);
+      syncSetFilter(flt.excludeTags, curServerExcludeTags, prevServerExcludeTags);
       lastRes = j; lastPl = base; mode = 'preview'; selectionManual = false; removeIds = new Set();
       rememberSkippedManual = false; bulkDeselectUsed = false; hadManualDeselect = false; rememberSkipped = false;
       previewAutoSelect = scope === 'profile_gap' || curPresence === 'missing';
@@ -1107,10 +1187,25 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       if (scope === 'profile_gap' && usedOff === 0 && !keepFilters) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
       selIds = new Set(j.emby_available && previewAutoSelect ? selIdsOf(filterBatchPreviewItems(j.items || [], { ...flt, query: '' })) : []);
       renderView(); return j;
-    } catch (e) { setErr(`Vorschau konnte nicht geladen werden: ${e?.message || e}`); setLimitInfo(''); return null; } finally { setBusy(false); }
+    } catch (e) {
+      if (pageSizeSel) pageSizeSel.value = String(curPageSize);
+      setErr(`Vorschau konnte nicht geladen werden: ${e?.message || e}`);
+      setLimitInfo('');
+      return null;
+    } finally { setBusy(false); }
   }
-  const executePreviewAction = (action) => {
+  const executePreviewAction = async (action) => {
     if (!action) return null;
+    const prevFltSnap = {
+      status: flt.status,
+      mediaType: flt.mediaType,
+      fsk: flt.fsk,
+      query: flt.query,
+      onlyPrebooked: flt.onlyPrebooked,
+      includeGenres: new Set(flt.includeGenres),
+      excludeGenres: new Set(flt.excludeGenres),
+      excludeTags: new Set(flt.excludeTags),
+    };
     if (action.resetLocalFilters) resetFlt();
     if (action.clearStructuralFilters) {
       flt.fsk = 'all';
@@ -1131,7 +1226,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       flt.mediaType = action.nextLocalMediaType;
       if (fltMt) fltMt.value = flt.mediaType;
     }
-    return runPreview({
+    if (typeof action.onApplyLocal === 'function') action.onApplyLocal();
+    const res = await runPreview({
       offset: action.offset ?? 0,
       pageSize: action.pageSize !== undefined ? action.pageSize : curPageSize,
       onlyPrebooked: action.onlyPrebooked !== undefined ? action.onlyPrebooked : curServerOnlyPrebooked,
@@ -1143,6 +1239,12 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       keepFilters: action.keepFilters !== undefined ? action.keepFilters : true,
       keepReport: false,
     });
+    if (res && res.ok) {
+      if (typeof action.onSuccess === 'function') action.onSuccess(res);
+    } else {
+      restoreFiltersFromSnapshot(prevFltSnap);
+    }
+    return res;
   };
   const requestPreviewReload = (action) => {
     clearRemoveConfirm();
@@ -1250,7 +1352,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       await runPreview({
         offset: curOff,
         pageSize: curPageSize,
-        onlyPrebooked: curServerOnlyPrebooked,
+        onlyPrebooked: isOnlyPrebookedActive(),
         fskFilter: curServerFskFilter,
         mediaTypeFilter: curServerMediaType,
         includeGenres: [...curServerIncludeGenres],
@@ -1317,7 +1419,10 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       inv(); mode = 'apply';
       if (!r?.ok) {
         setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`);
-        continueCtx.nextOffset = computeContinueOffset(continueCtx, j);
+        renderTagsBatchPreview(listBox, j, d, {
+          emptyText: 'Anwenden fehlgeschlagen — der aktuelle Block lässt sich über den Knopf oben erneut laden.',
+        });
+        continueCtx.nextOffset = continueCtx.offset;
         showContinueAction(continueCtx);
         shouldFocusContinue = true;
       } else {
@@ -1325,7 +1430,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         if (embyDetails?.open) ensureEmby(true);
         if (j.emby_error || j.skipped_error) setErr(j.emby_error || j.skipped_error);
         setCounts(j.summary); renderTagsBatchApplyReport(repBox, j, d);
-        continueCtx.nextOffset = computeContinueOffset(continueCtx, j);
+        continueCtx.nextOffset = !j?.ok ? continueCtx.offset : computeContinueOffset(continueCtx, j);
         if (!hasApplyIssues(j, r.ok)) {
           shouldAutoReload = true;
         } else {
@@ -1340,8 +1445,14 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       }
     } catch (e) {
       inv();
+      mode = 'apply';
       setErr(`Änderungen konnten nicht angewendet werden: ${e?.message || e}`);
-      return null;
+      renderTagsBatchPreview(listBox, null, d, {
+        emptyText: 'Anwenden fehlgeschlagen — der aktuelle Block lässt sich über den Knopf oben erneut laden.',
+      });
+      continueCtx.nextOffset = continueCtx.offset;
+      showContinueAction(continueCtx);
+      shouldFocusContinue = true;
     } finally {
       setBusy(false);
     }
@@ -1368,9 +1479,17 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         mode = 'apply';
         setCounts(applyJson.summary);
         renderTagsBatchApplyReport(repBox, applyJson, d);
+        setAutoNextHint('');
         showContinueAction(continueCtx);
         syncActionButtons();
         foc(btnContinueNext);
+      } else {
+        const nextLen = Array.isArray(nextRes.items) ? nextRes.items.length : 0;
+        setAutoNextHint(
+          nextLen > 0
+            ? 'Gerade gespeichert — der nächste Block steht darunter bereit.'
+            : 'Gerade gespeichert — alle offenen Titel in diesem Bereich sind erledigt.'
+        );
       }
     }
     return applyJson;
@@ -1415,7 +1534,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     ensureEmby(false);
     await populate(); return ctrl;
   }
-  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; clearPagerConfirm(); clearRemoveConfirm(); clearContinueAction(); ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
+  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; clearPagerConfirm(); clearRemoveConfirm(); clearContinueAction(); setAutoNextHint(''); ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
   trg?.addEventListener('click', () => open({ triggerEl: trg, initialScope: scSel?.value === 'profile_gap' ? 'all_categories' : null }));
   $('btn-tags-batch-card-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-card-manage')));
   $('btn-tags-batch-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-manage')));
@@ -1474,12 +1593,12 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (pageSizeSel) pageSizeSel.value = String(nextPs);
     clearContinueAction();
   });
-  btnContinueNext?.addEventListener('click', () => {
+  btnContinueNext?.addEventListener('click', async () => {
     if (busy || !lastContinueCtx) return;
     const ctx = lastContinueCtx;
     clearContinueAction();
     restoreFiltersFromSnapshot(ctx.fltSnapshot);
-    runPreview({
+    const nextRes = await runPreview({
       offset: ctx.nextOffset ?? computeContinueOffset(ctx, null),
       pageSize: ctx.pageSize,
       onlyPrebooked: ctx.serverOnlyPrebooked,
@@ -1492,6 +1611,12 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       keepReport: false,
       autoClamp: true,
     });
+    if (!nextRes || !nextRes.ok) {
+      showContinueAction(ctx);
+      foc(btnContinueNext);
+      return;
+    }
+    foc(appBtn && !appBtn.disabled ? appBtn : prevBtn);
   });
   appBtn?.addEventListener('click', () => runApply());
   btnRemConfirmYes?.addEventListener('click', () => { if (pendingRemoveConfirm) executeApply(); });
@@ -1567,10 +1692,16 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const picked = cln(fltExTagSel.value);
     fltExTagSel.value = '';
     if (!picked) return;
+    const pickedKey = picked.toLowerCase();
     clearConfirms();
-    flt.excludeTags.add(picked.toLowerCase());
+    flt.excludeTags.add(pickedKey);
     syncAutoSelection();
     renderView();
+    if (fltExTagSel.disabled) {
+      const rmBtns = Array.from(fltExTagsBox?.querySelectorAll?.('.mw-tb-extag-chip-rm') || []);
+      const matchBtn = rmBtns.find((b) => cln(b.getAttribute?.('data-remove-exclude-tag')).toLowerCase() === pickedKey) || rmBtns.at(-1);
+      foc(matchBtn);
+    }
   });
   fltQ?.addEventListener('input', () => { clearConfirms(); flt.query = fltQ.value || ''; renderView(); });
   countPrebookedBtn?.addEventListener('click', () => togglePrebookedFilter(countPrebookedBtn));
@@ -1634,6 +1765,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     clearConfirms(); clearContinueAction();
     repBox?.classList?.add?.('hidden');
     if (repBox) repBox.innerHTML = '';
+    setAutoNextHint('');
     resetFlt(); syncAutoSelection(); renderView();
   });
   remSkipCb?.addEventListener('change', () => {
@@ -1647,8 +1779,47 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (mode !== 'preview' || !lastRes) return;
     const kidsKeys = computeKidsExcludedGenres(getResultGenres()).map((g) => g.toLowerCase());
     if (!kidsKeys.length) return;
-    clearConfirms();
+    const kidsSet = new Set(kidsKeys);
     const allOn = kidsKeys.every((k) => flt.excludeGenres.has(k));
+    if (allOn && kidsKeys.some((k) => curServerExcludeGenres.has(k))) {
+      const gMap = getGenreDisplayMap();
+      const nextServerExc = new Set([...curServerExcludeGenres].filter((k) => !kidsSet.has(k)));
+      requestPreviewReload({
+        type: 'server_filter',
+        offset: 0,
+        pageSize: curPageSize,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: curServerFskFilter,
+        mediaTypeFilter: curServerMediaType,
+        includeGenres: resolveDisplayList(curServerIncludeGenres, gMap),
+        excludeGenres: resolveDisplayList(nextServerExc, gMap),
+        excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+        keepFilters: true,
+        onApplyLocal: () => { kidsKeys.forEach((k) => flt.excludeGenres.delete(k)); },
+        triggerBtn: btnKidsPreset,
+      });
+      return;
+    }
+    if (!allOn && kidsKeys.some((k) => curServerIncludeGenres.has(k))) {
+      const gMap = getGenreDisplayMap();
+      const nextServerInc = new Set([...curServerIncludeGenres].filter((k) => !kidsSet.has(k)));
+      requestPreviewReload({
+        type: 'server_filter',
+        offset: 0,
+        pageSize: curPageSize,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: curServerFskFilter,
+        mediaTypeFilter: curServerMediaType,
+        includeGenres: resolveDisplayList(nextServerInc, gMap),
+        excludeGenres: resolveDisplayList(curServerExcludeGenres, gMap),
+        excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+        keepFilters: true,
+        onApplyLocal: () => { kidsKeys.forEach((k) => { flt.includeGenres.delete(k); flt.excludeGenres.add(k); }); },
+        triggerBtn: btnKidsPreset,
+      });
+      return;
+    }
+    clearConfirms();
     kidsKeys.forEach((k) => { if (allOn) flt.excludeGenres.delete(k); else { flt.includeGenres.delete(k); flt.excludeGenres.add(k); } });
     syncAutoSelection(); renderView();
   });
