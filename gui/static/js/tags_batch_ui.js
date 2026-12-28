@@ -1,5 +1,5 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=172';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=172';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=173';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=173';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };

@@ -3208,3 +3208,18 @@ Kuratierte Kinder-Tags (z. B. `Emilia_ab_11` mit ausgewählten FSK-12-Titeln) la
 
 ### Aufwand (grob)
 Klein (`gui/core/tags_batch.py`, `gui/static/index.html`, `gui/static/js/tags_batch_ui.js`, `API.md`, `ROADMAP.md`, synchrones `?v=171` & Backend-/Frontend-Tests).
+
+---
+
+## 134. Film-Assistent Schritt 2 weiter straffen (Ansatz A: Kompakte Metadaten-Vorschaukarte)
+
+- [x] **Status:** erledigt (2026-12-28 — **Reine Frontend-Änderung:** `#mw-wizard-meta-compact-card` mit 1:1-DOM-Parität in `gui/static/index.html` & `gui/static/js/film_wizard.js`, Live-Vorschau `renderMetaCompactPreview()` via `.textContent` inkl. ruhiger Leertexte `Keine Genres` / `Keine Handlung hinterlegt`, Zustandsmaschine `shouldAutoExpandMetaEditor()` + `syncMetaEditorDisclosure()` mit smartem Auto-Öffnen nur bei manueller Eingabe, Mehr-Quellen-Vergleich, Metadaten-Ladefehler oder leerem Titel, klickbarem `FSK fehlt · ergänzen`-Knopf mit Fokus auf `#mw-wizard-nfo-fsk`, Hintergrund-Schutz gegen verzögerte `/api/scan-project`-/`setProjectContext()`-Updates und sauberem Reset bei Film-/Queue-Wechsel; 5-Theme-WCAG-AA-CSS inkl. Mobile `<= 640px` & Single-Keyword-`forced-colors` in `gui/static/style.css`; `gui/static/js/nfo_editor.js` funktional unangetastet (`1070 <= 1073`, 7-Dateien-Budget `<= 7105`); synchrones `?v=173` & `tests/frontend/roadmap_134_film_wizard_step2_compact.test.js`)
+
+**Ausgangslage & Ziel:**
+In Schritt 2 des Film-Assistenten stehen im Regelfall (einzelner TMDb-Treffer) alle Metadaten bereits fest; Sammlungen und Tags sind oft das eigentliche Ziel. Die neue kompakte Metadaten-Vorschaukarte (`#mw-wizard-meta-compact-card`) zeigt Titel (Jahr), FSK, Genres und einen 2-Zeilen-Handlungsauszug auf einen Blick und klappt die Eingabefelder (`#mw-wizard-nfo-editor-container`) erst per 1-Klick-Schalter (*„Metadaten bearbeiten ▾“*) oder bei echtem Handlungsbedarf automatisch auf:
+
+1. **Ruhige Erstansicht & 1-Klick-Aufklappen:** Bei regulären Einzel-Treffern bleibt `#mw-wizard-nfo-editor-container` per `.hidden` eingeklappt, bleibt aber jederzeit live im DOM (null Eingabeverlust, volle Schritt-4-/`buildWizardMovieOverrides()`-Kompatibilität).
+2. **Smartes Auto-Öffnen & `FSK fehlt · ergänzen`:** Automatisch geöffnet wird nur bei manueller Eingabe, Mehr-Quellen-Vergleich (`tmdb` + `ofdb`), Metadaten-Ladefehler oder leerem Titel nach Ladeabschluss. Fehlt bei einem regulären Treffer nur die FSK, bleibt die Ansicht kompakt mit klickbarem `FSK fehlt · ergänzen`-Knopf (klappt auf & fokussiert `#mw-wizard-nfo-fsk`).
+
+### Aufwand (grob)
+Klein (`gui/static/index.html`, `gui/static/js/film_wizard.js`, `gui/static/style.css`, `ROADMAP.md`, synchrones `?v=173` & `tests/frontend/roadmap_134_film_wizard_step2_compact.test.js`).

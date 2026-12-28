@@ -6799,3 +6799,131 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
   #modal-tags-batch-preview #btn-tags-batch-setup-toggle{background:ButtonFace;color:ButtonText;border:1px solid CanvasText;forced-color-adjust:auto}
   #modal-tags-batch-preview #btn-tags-batch-setup-toggle:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder;opacity:1}
 }
+
+/* ROADMAP #134: Film-Wizard Step 2 Compact Metadata Preview */
+.mw-wizard-editor-host.hidden { display: none; }
+.mw-wizard-meta-compact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-sm);
+}
+.mw-wizard-meta-compact-card .hidden { display: none; }
+.mw-wizard-meta-compact-card.is-expanded .mw-wizard-meta-compact-facts,
+.mw-wizard-meta-compact-card.is-expanded .mw-wizard-meta-compact-plot { display: none; }
+.mw-wizard-meta-compact-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mw-wizard-meta-compact-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.mw-wizard-meta-compact-title {
+  font-weight: 600;
+  color: var(--text-main);
+  word-break: break-word;
+}
+.mw-wizard-meta-compact-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+}
+.mw-wizard-meta-compact-pill-warn {
+  background: var(--warning-strong);
+  color: var(--text-on-warning);
+  border: 1px solid var(--warning-border);
+  cursor: pointer;
+  font-family: inherit;
+}
+.mw-wizard-meta-compact-pill-warn:hover {
+  background: var(--warning-strong-hover);
+}
+.mw-wizard-meta-compact-genres {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.mw-wizard-meta-compact-genres.is-empty { font-style: italic; }
+.mw-wizard-meta-compact-plot {
+  margin: 0;
+  font-size: 0.83rem;
+  line-height: 1.38;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.mw-wizard-meta-compact-plot.is-empty { font-style: italic; }
+.mw-wizard-meta-compact-edit-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-main);
+  align-self: center;
+}
+.mw-wizard-meta-toggle-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.mw-wizard-meta-toggle-btn:focus-visible,
+.mw-wizard-meta-compact-pill-warn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .mw-wizard-meta-compact-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mw-wizard-meta-toggle-btn,
+  .mw-wizard-meta-compact-pill-warn {
+    min-height: 36px;
+  }
+}
+@media (forced-colors: active) {
+  .mw-wizard-meta-compact-card {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+  }
+  .mw-wizard-meta-compact-title,
+  .mw-wizard-meta-compact-genres,
+  .mw-wizard-meta-compact-plot,
+  .mw-wizard-meta-compact-edit-label {
+    color: CanvasText;
+  }
+  .mw-wizard-meta-compact-pill {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .mw-wizard-meta-compact-pill-warn,
+  .mw-wizard-meta-toggle-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonBorder;
+    forced-color-adjust: auto;
+  }
+  .mw-wizard-meta-compact-pill-warn:focus-visible,
+  .mw-wizard-meta-toggle-btn:focus-visible {
+    outline-color: Highlight;
+  }
+}
