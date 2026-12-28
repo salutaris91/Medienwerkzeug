@@ -1,6 +1,7 @@
-"""Dry-run preview and idempotent Emby bulk tagging & targeted removal (ROADMAP #126–#128)."""
+"""Dry-run preview and idempotent Emby bulk tagging & targeted removal (ROADMAP #126–#129)."""
 from __future__ import annotations
-import os, re, xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+import json, os, re, shutil, xml.etree.ElementTree as ET
 from gui.core.collections import CollectionNotFoundError, CollectionValidationError, get_collection, validate_collection_id
 from gui.core.emby_client import EmbyError, EmbyNotFoundError
 from gui.core.emby_connector import (
@@ -9,11 +10,21 @@ from gui.core.emby_connector import (
 )
 from gui.core.helpers import is_path_allowed, log_message
 from gui.core.nfo_mutation import NfoConflictError, make_nfo_fingerprint, patch_nfo_fields
-from gui.core.persistence import load_settings, normalize_quick_tags, normalize_tag_profiles
+from gui.core.persistence import (
+    get_tags_batch_skipped_file_path, load_settings, normalize_quick_tags,
+    normalize_tag_profiles, tags_batch_skipped_lock,
+)
 
 MAX_BATCH_ITEMS = 200
 VALID_SCOPES = ("collection", "category", "folder", "profile_gap", "all_categories")
 VALID_PRESENCE_FILTERS = ("all", "missing", "present")
+VALID_FSK_FILTERS = ("all", "0", "6", "12", "16", "18", "eq:0", "eq:6", "eq:12", "eq:16", "eq:18", "missing", "unrated", "other")
+MAX_SKIPPED_TAGS = 200
+MAX_SKIPPED_PER_TAG = 5000
+MAX_RESTORE_EMBY_IDS = 500
+MAX_RESTORE_RAW_IDS = 2000
+MAX_SKIPPED_TITLE_LEN = 200
+MAX_SKIPPED_RAW_RATING_LEN = 40
 NFO_ASYMMETRY_NOTE = "Bestehende fremde Tags bleiben unberührt. Filme speichert Emby selbst in movie.nfo; bei Serien aktualisiert Medienwerkzeug die tvshow.nfo mit (mit .bak-Sicherungskopie, ohne Staffel-/Episoden-NFOs)."
 SERIES_NFO_FSK_HINT, _CTRL_RE = "FSK aus lokaler tvshow.nfo gelesen — in Emby ggf. prüfen.", re.compile(r"[\x00-\x1f\x7f]")
 _FSK_RE, _FSK_PRE, _FSK_OK = re.compile(r"(?:(?:DE|GER|FSK)\s*[-:]?\s*)?(0|6|12|16|18)\+?", re.I), re.compile(r"(?:DE|FSK)\s*[-:]?\s*(0|6|12|16|18)\b", re.I), frozenset({0, 6, 12, 16, 18})
@@ -162,6 +173,231 @@ def _parse_presence_filter(p: dict) -> str:
         raise TagsBatchValidationError("Widersprüchliche Kombination aus 'presence_filter' und 'only_missing'.")
     return pf
 
+
+def _parse_only_prebooked(params: dict) -> bool:
+    raw = params.get("only_prebooked")
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise TagsBatchValidationError("'only_prebooked' muss ein Wahrheitswert (bool) sein.")
+    return raw
+
+
+def _parse_fsk_filter(params: dict) -> str:
+    raw = params.get("fsk_filter")
+    if raw is None:
+        return "all"
+    if not isinstance(raw, str):
+        raise TagsBatchValidationError("'fsk_filter' ungültig.")
+    cleaned = raw.strip().lower()
+    if cleaned not in VALID_FSK_FILTERS:
+        raise TagsBatchValidationError("'fsk_filter' ungültig.")
+    return cleaned
+
+
+def _matches_fsk_filter(item: dict, fsk_filter: str) -> bool:
+    if fsk_filter == "all" or item.get("status") == "error":
+        return True
+    fsk = item.get("fsk")
+    is_other = bool(item.get("other_rating"))
+    if fsk_filter == "missing":
+        return fsk is None
+    if fsk_filter == "unrated":
+        return fsk is None and not is_other
+    if fsk_filter == "other":
+        return fsk is None and is_other
+    if fsk_filter.startswith("eq:"):
+        target = int(fsk_filter[3:])
+        return fsk is not None and fsk == target
+    limit = int(fsk_filter)
+    return fsk is not None and fsk <= limit
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clean_skipped_title(raw) -> str:
+    cleaned = _CTRL_RE.sub("", str(raw or "")).strip()[:MAX_SKIPPED_TITLE_LEN].strip()
+    return cleaned or "Unbenannt"
+
+
+def _clean_skipped_raw_rating(raw) -> str | None:
+    cleaned = _CTRL_RE.sub("", str(raw or "")).strip()[:MAX_SKIPPED_RAW_RATING_LEN].strip()
+    return cleaned or None
+
+
+def _clean_skipped_fsk(raw) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw not in _FSK_OK:
+        return None
+    return raw
+
+
+def _clean_skipped_media_type(raw) -> str:
+    return "tvshow" if raw == "tvshow" else "movie"
+
+
+def _clean_skipped_at(raw) -> str:
+    if isinstance(raw, str) and (cleaned := _CTRL_RE.sub("", raw).strip()):
+        return cleaned[:40]
+    return ""
+
+
+def _enforce_skipped_caps(store: dict) -> None:
+    """Drop empty buckets and deterministically evict oldest entries/tags over cap."""
+    by_tag = store.get("by_tag")
+    if not isinstance(by_tag, dict):
+        store["by_tag"] = {}
+        return
+    for tag_key in list(by_tag.keys()):
+        bucket = by_tag.get(tag_key)
+        b_items = bucket.get("items") if isinstance(bucket, dict) else None
+        if not isinstance(b_items, dict) or not b_items:
+            by_tag.pop(tag_key, None)
+            continue
+        if len(b_items) > MAX_SKIPPED_PER_TAG:
+            ordered = sorted(b_items.keys(), key=lambda eid: (b_items[eid].get("skipped_at") or "", eid))
+            for drop_eid in ordered[: len(b_items) - MAX_SKIPPED_PER_TAG]:
+                b_items.pop(drop_eid, None)
+    if len(by_tag) > MAX_SKIPPED_TAGS:
+        ordered_tags = sorted(
+            by_tag.keys(),
+            key=lambda tkey: (
+                max((entry.get("skipped_at") or "" for entry in by_tag[tkey]["items"].values()), default=""),
+                tkey,
+            ),
+        )
+        for drop_tkey in ordered_tags[: len(by_tag) - MAX_SKIPPED_TAGS]:
+            by_tag.pop(drop_tkey, None)
+
+
+def _normalize_skipped_store(raw) -> dict:
+    """Defensively normalize a parsed skipped-store dict without mutating disk."""
+    if not isinstance(raw, dict):
+        return {"version": 1, "by_tag": {}}
+    raw_by_tag = raw.get("by_tag")
+    if not isinstance(raw_by_tag, dict):
+        return {"version": 1, "by_tag": {}}
+    by_tag: dict[str, dict] = {}
+    for raw_key, raw_bucket in raw_by_tag.items():
+        if not isinstance(raw_bucket, dict):
+            continue
+        raw_tag = raw_bucket.get("tag") if isinstance(raw_bucket.get("tag"), str) else (raw_key if isinstance(raw_key, str) else "")
+        norm_tags = normalize_quick_tags([raw_tag], strict=False)
+        if not norm_tags:
+            continue
+        tag_disp = norm_tags[0]
+        tag_key = tag_disp.casefold()
+        raw_items = raw_bucket.get("items")
+        if not isinstance(raw_items, dict):
+            continue
+        bucket = by_tag.get(tag_key)
+        if bucket is None:
+            bucket = {"tag": tag_disp, "items": {}}
+        items_map = bucket["items"]
+        for raw_eid, raw_entry in raw_items.items():
+            if not isinstance(raw_entry, dict):
+                continue
+            eid = _CTRL_RE.sub("", str(raw_entry.get("emby_id") or raw_eid or "")).strip()
+            if not eid:
+                continue
+            normalized_entry = {
+                "emby_id": eid,
+                "title": _clean_skipped_title(raw_entry.get("title")),
+                "media_type": _clean_skipped_media_type(raw_entry.get("media_type")),
+                "fsk": _clean_skipped_fsk(raw_entry.get("fsk")),
+                "raw_rating": _clean_skipped_raw_rating(raw_entry.get("raw_rating")),
+                "skipped_at": _clean_skipped_at(raw_entry.get("skipped_at")),
+            }
+            existing = items_map.get(eid)
+            if existing is None or normalized_entry["skipped_at"] >= existing["skipped_at"]:
+                items_map[eid] = normalized_entry
+        if items_map:
+            by_tag[tag_key] = bucket
+    store = {"version": 1, "by_tag": by_tag}
+    _enforce_skipped_caps(store)
+    return store
+
+
+def _load_json_dict_readonly(file_path: str) -> dict | None:
+    try:
+        with open(file_path, "r", encoding="utf-8") as fh:
+            parsed = json.load(fh)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _read_skipped_store_readonly(path: str | None = None) -> dict:
+    """Read tags_batch_skipped.json strictly read-only (never writes or copies .bak to disk)."""
+    store_path = path or get_tags_batch_skipped_file_path()
+    with tags_batch_skipped_lock:
+        raw = _load_json_dict_readonly(store_path)
+        if raw is None:
+            raw = _load_json_dict_readonly(store_path + ".bak")
+        return _normalize_skipped_store(raw)
+
+
+def _update_skipped_store(mutate_fn, path: str | None = None):
+    """Thread-safe atomic Read-Modify-Write with valid-dict .bak protection and visible OSError propagation."""
+    store_path = path or get_tags_batch_skipped_file_path()
+    backup_path = store_path + ".bak"
+    temp_path = store_path + ".tmp"
+    with tags_batch_skipped_lock:
+        store = _read_skipped_store_readonly(store_path)
+        changed, result = mutate_fn(store)
+        if not changed:
+            return result
+        _enforce_skipped_caps(store)
+        parent_dir = os.path.dirname(store_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        if os.path.exists(store_path):
+            if _load_json_dict_readonly(store_path) is not None:
+                shutil.copy2(store_path, backup_path)
+        try:
+            with open(temp_path, "w", encoding="utf-8") as fh:
+                json.dump(store, fh, indent=2, ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp_path, store_path)
+        except OSError:
+            try:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+            except OSError:
+                pass
+            raise
+        return result
+
+
+def _format_skipped_items(store: dict, tag: str, *, exclude_ids: set[str] | None = None) -> list[dict]:
+    bucket = (store.get("by_tag") or {}).get(tag.casefold())
+    if not isinstance(bucket, dict):
+        return []
+    raw_items = bucket.get("items")
+    if not isinstance(raw_items, dict):
+        return []
+    excluded = exclude_ids or set()
+    formatted = []
+    for eid, entry in raw_items.items():
+        if eid in excluded:
+            continue
+        fsk = entry.get("fsk")
+        raw_rating = entry.get("raw_rating")
+        formatted.append({
+            "emby_id": entry["emby_id"],
+            "title": entry["title"],
+            "media_type": entry["media_type"],
+            "fsk": fsk,
+            "raw_rating": raw_rating,
+            "other_rating": bool(fsk is None and raw_rating),
+            "skipped_at": entry["skipped_at"],
+        })
+    formatted.sort(key=lambda item: (item["title"].casefold(), item["media_type"], item["emby_id"]))
+    return formatted
+
+
 def _validate_id_list(raw, field: str, *, allow_empty: bool = False) -> list[str]:
     if not isinstance(raw, list) or len(raw) > MAX_BATCH_ITEMS * 4 or (not raw and not allow_empty):
         raise TagsBatchValidationError(f"'{field}' ungültig (1–{MAX_BATCH_ITEMS}).")
@@ -173,21 +409,35 @@ def _validate_id_list(raw, field: str, *, allow_empty: bool = False) -> list[str
     if len(out) > MAX_BATCH_ITEMS: raise TagsBatchValidationError(f"'{field}' Limit ({MAX_BATCH_ITEMS}) überschritten.")
     return out
 
-def _validate_apply_ids(p: dict, scope: str, tags: list[str]) -> tuple[list[str] | None, list[str] | None]:
-    raw_add, raw_rem = p.get("emby_ids"), p.get("remove_emby_ids")
-    if raw_rem is None:
-        return (_validate_id_list(raw_add, "emby_ids") if raw_add is not None else None), None
-    if scope == "profile_gap":
-        raise TagsBatchValidationError("Entfernen ist im Familien-Check nicht erlaubt.")
-    if len(tags) != 1:
-        raise TagsBatchValidationError("Gezieltes Entfernen ist nur bei genau einem gewählten Tag erlaubt.")
-    rem_ids = _validate_id_list(raw_rem, "remove_emby_ids")
+
+def _validate_apply_ids(p: dict, scope: str, tags: list[str]) -> tuple[list[str] | None, list[str] | None, list[str] | None]:
+    raw_add, raw_rem, raw_skip = p.get("emby_ids"), p.get("remove_emby_ids"), p.get("skipped_emby_ids")
+    if raw_rem is None and raw_skip is None:
+        return (_validate_id_list(raw_add, "emby_ids") if raw_add is not None else None), None, None
+    rem_ids: list[str] | None = None
+    if raw_rem is not None:
+        if scope == "profile_gap":
+            raise TagsBatchValidationError("Entfernen ist im Familien-Check nicht erlaubt.")
+        if len(tags) != 1:
+            raise TagsBatchValidationError("Gezieltes Entfernen ist nur bei genau einem gewählten Tag erlaubt.")
+        rem_ids = _validate_id_list(raw_rem, "remove_emby_ids")
+    skip_ids: list[str] | None = None
+    if raw_skip is not None:
+        if len(tags) != 1:
+            raise TagsBatchValidationError("Übersprungene Titel merken ist nur bei genau einem gewählten Tag erlaubt.")
+        skip_ids = _validate_id_list(raw_skip, "skipped_emby_ids")
+    # Never fall back to Legacy-All-Add (None) when remove_emby_ids or skipped_emby_ids is provided.
     add_ids = [] if raw_add is None else _validate_id_list(raw_add, "emby_ids", allow_empty=True)
-    if set(add_ids) & set(rem_ids):
+    add_set, rem_set, skip_set = set(add_ids), set(rem_ids or ()), set(skip_ids or ())
+    if add_set & rem_set:
         raise TagsBatchValidationError("'emby_ids' und 'remove_emby_ids' dürfen sich nicht überschneiden.")
-    if len(add_ids) + len(rem_ids) > MAX_BATCH_ITEMS:
+    if add_set & skip_set:
+        raise TagsBatchValidationError("'emby_ids' und 'skipped_emby_ids' dürfen sich nicht überschneiden.")
+    if rem_set & skip_set:
+        raise TagsBatchValidationError("'remove_emby_ids' und 'skipped_emby_ids' dürfen sich nicht überschneiden.")
+    if len(add_ids) + len(rem_ids or ()) > MAX_BATCH_ITEMS:
         raise TagsBatchValidationError(f"Gesamtlimit ({MAX_BATCH_ITEMS}) für 'emby_ids' + 'remove_emby_ids' überschritten.")
-    return add_ids, rem_ids
+    return add_ids, rem_ids, skip_ids
 
 def _resolve_gap(p: dict, cfg: dict) -> tuple[list[str], list[dict], dict]:
     if not isinstance(p, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
@@ -236,27 +486,39 @@ def _gap_dirs(p: dict, cfg: dict) -> tuple[list[tuple[str, dict]], str, str, str
 
 def _item(title, mtype, tags, profs, *, emby=None, nfo=None, ns=None, nreal="", err=None) -> dict:
     em = emby if isinstance(emby, dict) else {}
-    eid, erat = str(em.get("Id") or "").strip(), str(em.get("OfficialRating") or "").strip()
+    eid = str(em.get("Id") or "").strip()
+    clean_erat = _CTRL_RE.sub("", str(em.get("OfficialRating") or "")).strip()
+    clean_nfo_rat = _CTRL_RE.sub("", str((ns or {}).get("raw_rating") or "")).strip()
+    clean_raw = clean_erat or clean_nfo_rat or None
     cur = _extract_emby_tag_items(em, include_tags_fallback=True) if em else []
     cur_map = {x.casefold(): x for x in cur}
     add = [t for t in tags if t.casefold() not in cur_map]
     rem = [cur_map[t.casefold()] for t in tags if t.casefold() in cur_map] if (eid and not err) else []
-    ef, nf = parse_fsk_number(erat), (ns or {}).get("fsk")
+    ef, nf = parse_fsk_number(clean_erat), (ns or {}).get("fsk")
     fsk, genres = (ef if ef is not None else nf), (_norm_genres(em.get("Genres")) or _norm_genres((ns or {}).get("genres")))
     st = "error" if err else ("not_in_emby" if not eid else ("already_present" if not add else "will_add"))
     mt = "tvshow" if mtype == "tvshow" else "movie"
-    hints = ["Ohne FSK blockt Emby diesen Titel trotz Tag."] if fsk is None else [f"Vorgemerkt ({p['name']}): FSK {fsk} > FSK {p['max_fsk']} — erst ab FSK {fsk} sichtbar." for p in profs if p.get("max_fsk") is not None and fsk > p["max_fsk"]]
+    other_rating = bool(fsk is None and clean_raw is not None)
+    if fsk is None:
+        if other_rating:
+            disp_raw = f"{clean_raw[:40]}…" if len(clean_raw) > 40 else clean_raw
+            hints = [f"Keine deutsche FSK („{disp_raw}“) — in Emby/NFO prüfen."]
+        else:
+            hints = ["Ohne FSK blockt Emby diesen Titel trotz Tag."]
+    else:
+        hints = [f"Vorgemerkt ({p['name']}): FSK {fsk} > FSK {p['max_fsk']} — erst ab FSK {fsk} sichtbar." for p in profs if p.get("max_fsk") is not None and fsk > p["max_fsk"]]
     pre = fsk is not None and bool(hints)
     if mt == "tvshow" and ef is None and nf is not None: hints.append(SERIES_NFO_FSK_HINT)
     if mt == "tvshow": hints.append("Serie: Tag gilt für die ganze Serie; Altersfreigaben einzelner Folgen bleiben unverändert.")
-    return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "tags_to_remove": rem, "status": st, "fsk": fsk, "raw_rating": erat or (ns or {}).get("raw_rating"), "missing_fsk": fsk is None, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
+    return {"title": title or str(em.get("Name") or "").strip() or "Unbenannt", "media_type": mt, "emby_id": eid or None, "nfo_path": nfo, "relative_path": os.path.relpath(nfo, nreal) if (nfo and nreal and _under(nreal, nfo)) else (nfo or ""), "current_tags": cur, "target_tags": list(tags), "tags_to_add": add if st == "will_add" else [], "tags_to_remove": rem, "status": st, "fsk": fsk, "raw_rating": clean_raw, "missing_fsk": fsk is None, "other_rating": other_rating, "prebooked": pre, "genres": genres, "hints": hints, "error": err}
 
 
-def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], profs: list[dict], *, offset: int = 0, gap_prof: dict | None = None, presence_filter: str = "all") -> dict:
+def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], profs: list[dict], *, offset: int = 0, gap_prof: dict | None = None, presence_filter: str = "all", only_prebooked: bool = False, fsk_filter: str = "all", apply_skipped_filter: bool = False) -> dict:
     if scope not in VALID_SCOPES: raise TagsBatchValidationError(f"Ungültiger Bereich: '{scope}'.")
     is_emby = isinstance(conn, EmbyConnector)
     avail, err = is_emby, (None if is_emby else str(getattr(conn, "reason", "Emby deaktiviert.")))
     label, nreal, items, extra_sum = "", "", [], {}
+    present_in_scope_ids: set[str] = set()
 
     def _lib():
         nonlocal avail, err
@@ -320,7 +582,10 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
                 if eid and eid not in seen_e and ep and any(_emby_confined(mp := conn.map_emby_to_local_path(ep), sr, nr, nreal) for sr, _ in sdirs):
                     seen_e.add(eid); cands.append(_emby_only(it, conn, mp, tags, profs, nreal, nr))
             for c in cands:
-                if c["status"] == "already_present": extra_sum["gap_already_tagged"] += 1
+                if c["status"] == "already_present":
+                    if c.get("emby_id"):
+                        present_in_scope_ids.add(c["emby_id"])
+                    extra_sum["gap_already_tagged"] += 1
                 elif c["fsk"] is None: extra_sum["gap_excluded_missing_fsk"] += 1
                 elif c["fsk"] > mf: extra_sum["gap_excluded_above_fsk"] += 1
                 elif c["emby_id"] and c["status"] == "will_add": items.append(c)
@@ -360,6 +625,11 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
             if eid and eid not in seen_e and ep and _emby_confined(mp := conn.map_emby_to_local_path(ep), sreal, nr, nreal):
                 seen_e.add(eid); items.append(_emby_only(it, conn, mp, tags, profs, nreal, nr))
 
+    if scope != "profile_gap":
+        present_in_scope_ids.update(
+            i["emby_id"] for i in items if i["status"] == "already_present" and i.get("emby_id")
+        )
+
     hidden_already_present = hidden_missing = 0
     if scope != "profile_gap":
         if presence_filter == "missing":
@@ -368,11 +638,53 @@ def _resolve_scope(scope: str, params: dict, cfg: dict, conn, tags: list[str], p
         elif presence_filter == "present":
             hidden_missing = sum(1 for i in items if not (i["tags_to_remove"] or i["status"] == "error"))
             items = [i for i in items if i["tags_to_remove"] or i["status"] == "error"]
+
+    skipped_items: list[dict] = []
+    hidden_skipped = 0
+    if apply_skipped_filter and len(tags) == 1:
+        skipped_store = _read_skipped_store_readonly()
+        skipped_items = _format_skipped_items(skipped_store, tags[0], exclude_ids=present_in_scope_ids)
+        if avail and (scope == "profile_gap" or presence_filter == "missing") and skipped_items:
+            skipped_id_set = {entry["emby_id"] for entry in skipped_items}
+            hidden_skipped = sum(1 for i in items if i["status"] == "will_add" and i.get("emby_id") in skipped_id_set)
+            if hidden_skipped:
+                items = [i for i in items if not (i["status"] == "will_add" and i.get("emby_id") in skipped_id_set)]
+    skipped_total_for_tag = len(skipped_items)
+
+    # Base-set totals across the entire resolved scope before only_prebooked, fsk_filter & 200-slice
+    prebooked_total = sum(1 for i in items if i.get("prebooked"))
+    missing_fsk_total = sum(1 for i in items if i.get("missing_fsk"))
+    other_rating_total = sum(1 for i in items if i.get("other_rating"))
+
+    eff_only_prebooked = False if scope == "profile_gap" else bool(only_prebooked)
+    hidden_not_prebooked = 0
+    if eff_only_prebooked:
+        hidden_not_prebooked = sum(1 for i in items if not (i.get("prebooked") or i["status"] == "error"))
+        items = [i for i in items if i.get("prebooked") or i["status"] == "error"]
+
+    hidden_fsk = 0
+    if fsk_filter != "all":
+        hidden_fsk = sum(1 for i in items if not _matches_fsk_filter(i, fsk_filter))
+        items = [i for i in items if _matches_fsk_filter(i, fsk_filter)]
+
     items.sort(key=lambda i: (i["title"].casefold(), i["media_type"], i["relative_path"], i["emby_id"] or ""))
     tot, page = len(items), items[offset : offset + MAX_BATCH_ITEMS]
     hm, trunc = (offset + len(page)) < tot, (tot > MAX_BATCH_ITEMS or offset > 0)
     lw = (f"Zeige {offset + 1}–{offset + len(page)} von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block)." if page else f"Zeige 0 von {tot} Titeln (Limit: {MAX_BATCH_ITEMS} pro Block).") if trunc else None
-    return {"scope": scope, "scope_label": label, "nas_real": nreal, "emby_available": avail, "emby_error": err, "target_tags": tags, "items": page, "all_items": items, "total_found": tot, "truncated": trunc, "limit_warning": lw, "page_meta": {"offset": offset, "has_more": hm, "presence_filter": presence_filter, "hidden_already_present": hidden_already_present, "hidden_missing": hidden_missing, **extra_sum}}
+    return {
+        "scope": scope, "scope_label": label, "nas_real": nreal, "emby_available": avail, "emby_error": err,
+        "target_tags": tags, "items": page, "all_items": items, "total_found": tot, "truncated": trunc,
+        "limit_warning": lw, "present_in_scope_ids": present_in_scope_ids, "skipped_items": skipped_items,
+        "page_meta": {
+            "offset": offset, "has_more": hm, "presence_filter": presence_filter,
+            "only_prebooked": eff_only_prebooked, "fsk_filter": fsk_filter,
+            "hidden_already_present": hidden_already_present, "hidden_missing": hidden_missing,
+            "hidden_skipped": hidden_skipped, "hidden_not_prebooked": hidden_not_prebooked, "hidden_fsk": hidden_fsk,
+            "prebooked_total": prebooked_total, "missing_fsk_total": missing_fsk_total,
+            "other_rating_total": other_rating_total, "skipped_total_for_tag": skipped_total_for_tag,
+            **extra_sum,
+        },
+    }
 
 
 def _env(res: dict, ok: bool, summary: dict, items: list[dict], extra=None) -> dict:
@@ -383,10 +695,24 @@ def preview_tags_batch(params: dict, *, settings: dict | None = None, connector=
     cfg, pl = (settings if isinstance(settings, dict) else load_settings()), (params or {})
     if not isinstance(pl, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
     sc, off, pf = str(pl.get("scope") or "").strip().lower(), _parse_offset(pl), _parse_presence_filter(pl)
+    opb, ff = _parse_only_prebooked(pl), _parse_fsk_filter(pl)
     tags, profs, gp = _resolve_gap(pl, cfg) if sc == "profile_gap" else (*_resolve_tags(pl, cfg), None)
-    res = _resolve_scope(sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg), tags, profs, offset=off, gap_prof=gp, presence_filter=pf)
+    res = _resolve_scope(sc, pl, cfg, connector if connector is not None else get_media_server_connector(cfg), tags, profs, offset=off, gap_prof=gp, presence_filter=pf, only_prebooked=opb, fsk_filter=ff, apply_skipped_filter=True)
     its = res["items"]
-    return _env(res, True, {**res["page_meta"], **{k: sum(1 for i in its if i["status"] == k) for k in ("will_add", "already_present", "not_in_emby", "error")}, "removable": sum(1 for i in its if i.get("tags_to_remove")), "prebooked": sum(1 for i in its if i.get("prebooked")), "missing_fsk": sum(1 for i in its if i.get("missing_fsk")), "available_genres": _avail_genres(its)}, its)
+    return _env(
+        res, True,
+        {
+            **res["page_meta"],
+            **{k: sum(1 for i in its if i["status"] == k) for k in ("will_add", "already_present", "not_in_emby", "error")},
+            "removable": sum(1 for i in its if i.get("tags_to_remove")),
+            "prebooked": sum(1 for i in its if i.get("prebooked")),
+            "missing_fsk": sum(1 for i in its if i.get("missing_fsk")),
+            "other_rating": sum(1 for i in its if i.get("other_rating")),
+            "available_genres": _avail_genres(its),
+        },
+        its,
+        {"skipped_items": res["skipped_items"]},
+    )
 
 
 def _mirror_tvshow_nfo(p: str | None, tag_vals: list[str], *, nreal: str, remove: bool = False) -> dict:
@@ -411,18 +737,19 @@ def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=No
     if not isinstance(pl, dict): raise TagsBatchValidationError("JSON-Objekt erwartet.")
     sc = str(pl.get("scope") or "").strip().lower()
     tags, profs, gp = _resolve_gap(pl, cfg) if sc == "profile_gap" else (*_resolve_tags(pl, cfg), None)
-    add_list, rem_list = _validate_apply_ids(pl, sc, tags)
+    add_list, rem_list, skip_list = _validate_apply_ids(pl, sc, tags)
     conn = connector if connector is not None else get_media_server_connector(cfg)
-    res = _resolve_scope(sc, pl, cfg, conn, tags, profs, offset=0, gap_prof=gp)
+    res = _resolve_scope(sc, pl, cfg, conn, tags, profs, offset=0, gap_prof=gp, apply_skipped_filter=False)
     key, out, seen_w, targets = getattr(conn, "api_key", None), [], set(), []
     if rem_list is None:
         eids = set(add_list) if add_list is not None else None
-        for x in (res["all_items"] if eids is not None else res["items"]):
-            xe = x.get("emby_id") or ""
-            if (eids is not None and xe not in eids) or (xe and xe in seen_w): continue
-            if xe: seen_w.add(xe)
-            targets.append((x, "add"))
-            if len(targets) >= MAX_BATCH_ITEMS: break
+        if eids is None or eids:
+            for x in (res["all_items"] if eids is not None else res["items"]):
+                xe = x.get("emby_id") or ""
+                if (eids is not None and xe not in eids) or (xe and xe in seen_w): continue
+                if xe: seen_w.add(xe)
+                targets.append((x, "add"))
+                if len(targets) >= MAX_BATCH_ITEMS: break
     else:
         add_set, rem_set = set(add_list or ()), set(rem_list)
         for x in res["all_items"]:
@@ -467,6 +794,161 @@ def apply_tags_batch(params: dict, *, settings: dict | None = None, connector=No
             out.append({**row, **nr, "status": "applied" if nr["nfo_ok"] else "applied_nfo_warning", "emby_ok": True, "added_tags": to_add, "error": nr["nfo_error"]})
         else:
             out.append({**row, "status": "applied", "emby_ok": True, "added_tags": to_add, "nfo_ok": True, "nfo_status": "emby_managed", "nfo_message": "movie.nfo speichert Emby."})
+
+    # Record local skipped markers (scope will_add only) and auto-cleanup newly tagged / already present items
+    to_skip_items: list[dict] = []
+    if skip_list and len(tags) == 1 and res["emby_available"]:
+        will_add_by_id = {
+            x["emby_id"]: x for x in res["all_items"]
+            if x.get("emby_id") and x.get("status") == "will_add"
+        }
+        to_skip_items = [will_add_by_id[eid] for eid in skip_list if eid in will_add_by_id]
+    cleanup_ids = {
+        r["emby_id"] for r in out
+        if r.get("emby_id") and r["status"] in ("applied", "applied_nfo_warning", "already_present")
+    } | (set(add_list or ()) & res["present_in_scope_ids"])
+
+    skipped_recorded = 0
+    skipped_error: str | None = None
+    if to_skip_items or cleanup_ids:
+        def _mutate_skipped(store: dict):
+            by_tag = store["by_tag"]
+            changed = False
+            recorded = 0
+            now_iso = _utc_now_iso()
+            if to_skip_items and len(tags) == 1:
+                tag_disp = tags[0]
+                tag_key = tag_disp.casefold()
+                bucket = by_tag.setdefault(tag_key, {"tag": tag_disp, "items": {}})
+                bucket["tag"] = tag_disp
+                b_items = bucket["items"]
+                for item in to_skip_items:
+                    eid = item["emby_id"]
+                    b_items[eid] = {
+                        "emby_id": eid,
+                        "title": _clean_skipped_title(item.get("title")),
+                        "media_type": _clean_skipped_media_type(item.get("media_type")),
+                        "fsk": _clean_skipped_fsk(item.get("fsk")),
+                        "raw_rating": _clean_skipped_raw_rating(item.get("raw_rating")),
+                        "skipped_at": now_iso,
+                    }
+                    recorded += 1
+                    changed = True
+            if cleanup_ids:
+                for tag_disp in tags:
+                    tag_key = tag_disp.casefold()
+                    bucket = by_tag.get(tag_key)
+                    if not isinstance(bucket, dict):
+                        continue
+                    b_items = bucket.get("items")
+                    if not isinstance(b_items, dict):
+                        continue
+                    for eid in cleanup_ids:
+                        if eid in b_items:
+                            b_items.pop(eid, None)
+                            changed = True
+                    if not b_items:
+                        by_tag.pop(tag_key, None)
+            return changed, recorded
+
+        try:
+            skipped_recorded = _update_skipped_store(_mutate_skipped)
+        except OSError as exc:
+            if not targets:
+                raise
+            skipped_error = f"Lokaler Übersprungen-Merker konnte nicht gespeichert werden: {sanitize_emby_error_safe(exc, key)}"
+            log_message(f"⚠️ [Stapel-Tagging] {skipped_error}")
+
     cnt = {k: sum(1 for r in out if r["status"] == k) for k in ("applied", "applied_nfo_warning", "already_present", "removed", "removed_nfo_warning", "not_present", "not_in_emby", "error")}
-    log_message(f"🏷️ [Stapel-Tagging] {res['scope_label']}: {cnt['applied'] + cnt['applied_nfo_warning']} ergänzt ({cnt['applied_nfo_warning']} NFO-Hinweis), {cnt['removed'] + cnt['removed_nfo_warning']} entfernt ({cnt['removed_nfo_warning']} NFO-Hinweis), {cnt['already_present']} bereits vorhanden, {cnt['not_present']} nicht vorhanden, {cnt['error']} Fehler.")
-    return _env(res, bool(res["emby_available"] and cnt["error"] == 0), {**cnt, "emby_succeeded": cnt["applied"] + cnt["applied_nfo_warning"] + cnt["removed"] + cnt["removed_nfo_warning"], "nfo_synced": sum(1 for r in out if r["nfo_status"] == "synced"), "nfo_failed": sum(1 for r in out if r["nfo_status"] in ("missing", "error"))}, out, {"partial": bool(cnt["error"] or cnt["applied_nfo_warning"] or cnt["removed_nfo_warning"]), "failed_items": [r for r in out if r["status"] in ("error", "applied_nfo_warning", "removed_nfo_warning")]})
+    skip_log = f", {skipped_recorded} übersprungen gemerkt" if skipped_recorded else ""
+    log_message(f"🏷️ [Stapel-Tagging] {res['scope_label']}: {cnt['applied'] + cnt['applied_nfo_warning']} ergänzt ({cnt['applied_nfo_warning']} NFO-Hinweis), {cnt['removed'] + cnt['removed_nfo_warning']} entfernt ({cnt['removed_nfo_warning']} NFO-Hinweis), {cnt['already_present']} bereits vorhanden, {cnt['not_present']} nicht vorhanden{skip_log}, {cnt['error']} Fehler.")
+    extra_payload = {
+        "partial": bool(cnt["error"] or cnt["applied_nfo_warning"] or cnt["removed_nfo_warning"] or skipped_error),
+        "failed_items": [r for r in out if r["status"] in ("error", "applied_nfo_warning", "removed_nfo_warning")],
+    }
+    if skipped_error:
+        extra_payload["skipped_error"] = skipped_error
+        extra_payload["error"] = skipped_error
+    return _env(
+        res,
+        bool(res["emby_available"] and cnt["error"] == 0 and not skipped_error),
+        {
+            **cnt,
+            "emby_succeeded": cnt["applied"] + cnt["applied_nfo_warning"] + cnt["removed"] + cnt["removed_nfo_warning"],
+            "nfo_synced": sum(1 for r in out if r["nfo_status"] == "synced"),
+            "nfo_failed": sum(1 for r in out if r["nfo_status"] in ("missing", "error")),
+            "skipped_recorded": skipped_recorded,
+        },
+        out,
+        extra_payload,
+    )
+
+
+def restore_tags_batch_skipped(params: dict) -> dict:
+    """Restore one, several, or all locally skipped titles for a single tag (no Emby/NFO access)."""
+    if not isinstance(params, dict):
+        raise TagsBatchValidationError("JSON-Objekt erwartet.")
+    raw_tag = params.get("tag")
+    if not isinstance(raw_tag, str):
+        raise TagsBatchValidationError("Gültiges Tag ('tag') angeben.")
+    try:
+        norm_tags = normalize_quick_tags([raw_tag], strict=True)
+    except ValueError as exc:
+        raise TagsBatchValidationError(str(exc)) from exc
+    if len(norm_tags) != 1:
+        raise TagsBatchValidationError("Gültiges Tag ('tag') angeben.")
+    tag_disp = norm_tags[0]
+    tag_key = tag_disp.casefold()
+
+    raw_all = params.get("restore_all")
+    raw_ids = params.get("emby_ids")
+    if raw_all is not None and not isinstance(raw_all, bool):
+        raise TagsBatchValidationError("'restore_all' muss ein Wahrheitswert (bool) sein.")
+
+    ids_to_restore: list[str] = []
+    if raw_all is True:
+        if raw_ids is not None:
+            raise TagsBatchValidationError("Entweder 'restore_all' oder 'emby_ids' angeben, nicht beides.")
+    else:
+        if raw_ids is None:
+            raise TagsBatchValidationError("Entweder 'restore_all: true' oder 'emby_ids' angeben.")
+        if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > MAX_RESTORE_RAW_IDS:
+            raise TagsBatchValidationError(f"'emby_ids' ungültig (1–{MAX_RESTORE_EMBY_IDS}).")
+        seen: set[str] = set()
+        for raw_entry in raw_ids:
+            if not isinstance(raw_entry, str) or not (cleaned_id := raw_entry.strip()):
+                raise TagsBatchValidationError("'emby_ids' erfordert nicht-leere Strings.")
+            if cleaned_id not in seen:
+                seen.add(cleaned_id)
+                ids_to_restore.append(cleaned_id)
+        if len(ids_to_restore) > MAX_RESTORE_EMBY_IDS:
+            raise TagsBatchValidationError(f"'emby_ids' Limit ({MAX_RESTORE_EMBY_IDS}) überschritten.")
+
+    def _mutate_restore(store: dict):
+        by_tag = store["by_tag"]
+        bucket = by_tag.get(tag_key)
+        if not isinstance(bucket, dict) or not bucket.get("items"):
+            return False, (0, [])
+        b_items = bucket["items"]
+        if raw_all is True:
+            restored_count = len(b_items)
+            by_tag.pop(tag_key, None)
+            return (restored_count > 0), (restored_count, [])
+        restored_count = 0
+        for eid in ids_to_restore:
+            if eid in b_items:
+                b_items.pop(eid, None)
+                restored_count += 1
+        if not b_items:
+            by_tag.pop(tag_key, None)
+        remaining_items = _format_skipped_items(store, tag_disp)
+        return (restored_count > 0), (restored_count, remaining_items)
+
+    restored, skipped_items = _update_skipped_store(_mutate_restore)
+    return {
+        "ok": True,
+        "tag": tag_disp,
+        "restored": restored,
+        "remaining": len(skipped_items),
+        "skipped_items": skipped_items,
+    }

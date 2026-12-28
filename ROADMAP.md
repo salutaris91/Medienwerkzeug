@@ -3129,3 +3129,19 @@ Nach dem Live-Rollout von `v165` (`ROADMAP #127`) rückt das Stapel-Tagging das 
 
 ### Aufwand (grob)
 Klein bis mittel (E1: Emby `Tags/Delete` + Read-back, byte-genaues NFO `tags_remove`, `all_categories`, `presence_filter` & kombiniertes Apply; E2: „Tag im Mittelpunkt“-Dialog, sichtbare Emby-Tags, 3-Wege-Filter, `+`/`−`-Zeilenaktionen & Inline-Bestätigung).
+
+---
+
+## 129. Stapel-Tagging Feinschliff — Vorgemerkt-Schalter, exakte FSK / fremde Einstufungen & dauerhafter Übersprungen-Merker
+
+- [ ] **Status:** in Arbeit — **E1 Backend umgesetzt** (`2026-12-28`: Pre-Slice-Filter `only_prebooked` & `fsk_filter` inkl. exakter FSK-Stufen, `unrated` & `other`, Steuerzeichen-bereinigtes `other_rating` + Hinweis, Gesamtzähler `prebooked_total`/`missing_fsk_total`/`other_rating_total`, strikt read-only ladender & atomar + `.bak` schreibender lokaler Übersprungen-Merker `data/tags_batch_skipped.json` unter `tags_batch_skipped_lock` mit Eviction-Policy, `skipped_emby_ids` + Auto-Cleanup in `apply_tags_batch()`, `POST /api/nas/tags-batch/skipped/restore` mit Rate-Limit `15/60s`, `API.md` & `tests/test_roadmap_129_tags_polish_and_skipped.py`; **E2 Frontend** ausstehend)
+
+**Ausgangslage & Ziel:**
+Auf Basis des Live-Handtests zu `v166` (`ROADMAP #128`) verfeinert dieses Item drei Alltagsabläufe im Stapel-Tagging:
+
+1. **Unabhängiger „Vorgemerkt“-Schalter inkl. Pre-Slice vor dem 200er-Schnitt:** Gesamtzähler `summary.prebooked_total` über den gesamten Bereich sowie serverseitiger Pre-Slice-Filter `only_prebooked`, frei kombinierbar mit `fsk_filter` (z. B. *Nur Vorgemerkte* + *Nur FSK 16/18*).
+2. **Exakte FSK-Stufen & klare Trennung fremder Einstufungen (`PG-13`, `TV-14`, `R`):** Steuerzeichen-bereinigtes `other_rating: bool`, eigene Filterwerte (`eq:0/6/12/16/18`, `unrated`, `other`, `missing`) lokal wie serverseitig (`fsk_filter`), ohne das strikte Ausschlussverhalten im Familien-Check (`profile_gap`) aufzuweichen.
+3. **Dauerhafter lokaler Übersprungen-Merker (`data/tags_batch_skipped.json`) & Zurückholen:** Bewusst abgewählte, sichtbare Titel im Ergänzen-Modus (1 Tag) lokal atomar + `.bak` merken (ohne Emby-/NFO-Zugriff), in Folgedurchläufen vor dem 200er-Schnitt ausblenden (`summary.hidden_skipped`), bei späterem Taggen automatisch bereinigen und jederzeit einzeln oder gesammelt über `POST /api/nas/tags-batch/skipped/restore` zurückholen.
+
+### Aufwand (grob)
+Klein bis mittel (E1: Backend-Pre-Slice-Filter, `other_rating`, atomare `.bak`-Persistenz, Skip-Apply/Auto-Cleanup & Restore-Endpunkt; E2: Vorgemerkt-Toggle, gegliedertes FSK-Dropdown + Gesamtsuche, sichtbarer Übersprungen-Merker & Aufklapp-Ansicht, 5-Theme-WCAG-AA-CSS & `?v=167`).

@@ -12,9 +12,9 @@ import gui.core.trash as trash
 
 nas_api = Blueprint('nas_api', __name__)
 
-# Rate limiting for Emby bulk-tagging endpoints (ROADMAP #126 E3)
-TAGS_BATCH_PREVIEW_RATE_LIMIT_MAX, TAGS_BATCH_APPLY_RATE_LIMIT_MAX, TAGS_BATCH_RATE_LIMIT_WINDOW_SECONDS = 15, 5, 60.0
-_tags_batch_preview_hits, _tags_batch_apply_hits, _tags_batch_rate_limit_lock = {}, {}, threading.Lock()
+# Rate limiting for Emby bulk-tagging endpoints (ROADMAP #126 E3, #129 E1)
+TAGS_BATCH_PREVIEW_RATE_LIMIT_MAX, TAGS_BATCH_APPLY_RATE_LIMIT_MAX, TAGS_BATCH_SKIPPED_RATE_LIMIT_MAX, TAGS_BATCH_RATE_LIMIT_WINDOW_SECONDS = 15, 5, 15, 60.0
+_tags_batch_preview_hits, _tags_batch_apply_hits, _tags_batch_skipped_hits, _tags_batch_rate_limit_lock = {}, {}, {}, threading.Lock()
 
 
 def _check_tags_batch_rate_limit(bucket: dict, max_calls: int) -> bool:
@@ -2308,3 +2308,6 @@ def handle_api_tags_batch_preview(): return _run_tags_batch_endpoint("preview_ta
 
 @nas_api.route('/nas/tags-batch/apply', methods=['POST'])
 def handle_api_tags_batch_apply(): return _run_tags_batch_endpoint("apply_tags_batch", _tags_batch_apply_hits, TAGS_BATCH_APPLY_RATE_LIMIT_MAX, "Stapel")
+
+@nas_api.route('/nas/tags-batch/skipped/restore', methods=['POST'])
+def handle_api_tags_batch_skipped_restore(): return _run_tags_batch_endpoint("restore_tags_batch_skipped", _tags_batch_skipped_hits, TAGS_BATCH_SKIPPED_RATE_LIMIT_MAX, "Merker")

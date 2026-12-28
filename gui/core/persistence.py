@@ -16,6 +16,7 @@ action_log_lock = threading.Lock()
 sync_ledger_lock = threading.Lock()
 profiles_lock = threading.RLock()
 env_lock = threading.RLock()
+tags_batch_skipped_lock = threading.RLock()
 
 # Support mocking settings in legacy unit tests
 _MOCK_SETTINGS = None
@@ -139,6 +140,9 @@ def get_data_dir_path():
 
 def get_sync_ledger_file_path():
     return os.path.join(get_data_dir_path(), "sync_ledger.json")
+
+def get_tags_batch_skipped_file_path():
+    return os.path.join(get_data_dir_path(), "tags_batch_skipped.json")
 
 def get_env_file_path():
     return os.environ.get("MW_ENV_FILE", os.path.join(APP_ROOT, ".env"))
