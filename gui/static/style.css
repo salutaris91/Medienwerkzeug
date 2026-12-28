@@ -6778,3 +6778,24 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
   #modal-tags-batch-preview .mw-tb-extag-chip-rm:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder;opacity:1}
   #modal-tags-batch-preview button:disabled{opacity:1}
 }
+
+/* ROADMAP #131 Stapel-Tagging Wizard-Einklappen & Blockgröße-Fix (5-Theme WCAG-AA) */
+#modal-tags-batch-preview .mw-tb-step > .mw-tb-fld{flex:0 0 auto}
+#modal-tags-batch-preview .mw-tb-setup-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px}
+#modal-tags-batch-preview .mw-tb-setup-bar-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+#modal-tags-batch-preview .mw-tb-setup-bar-kicker{font-size:.72rem;font-weight:700;letter-spacing:.03em;text-transform:uppercase;color:var(--text-muted);line-height:1.2}
+#modal-tags-batch-preview .mw-tb-setup-summary{font-size:.82rem;font-weight:600;color:var(--text-main);line-height:1.35;overflow-wrap:anywhere}
+#modal-tags-batch-preview .mw-tb-setup-toggle{flex:0 0 auto;white-space:nowrap}
+#modal-tags-batch-preview .mw-tb-setup-body{display:flex;flex-direction:column;gap:10px}
+#modal-tags-batch-preview .mw-tb-setup-bar.hidden,
+#modal-tags-batch-preview .mw-tb-setup-body.hidden{display:none}
+#modal-tags-batch-preview #btn-tags-batch-setup-toggle:focus-visible{outline:2px solid var(--artwork-focus-ring,var(--primary));outline-offset:2px}
+@media (max-width: 640px){
+  #modal-tags-batch-preview .mw-tb-setup-bar{flex-direction:column;align-items:stretch}
+  #modal-tags-batch-preview #btn-tags-batch-setup-toggle{min-height:36px;padding:6px 11px}
+}
+@media (forced-colors: active){
+  #modal-tags-batch-preview .mw-tb-setup-bar{background:Canvas;color:CanvasText;border:1px solid CanvasText;forced-color-adjust:auto}
+  #modal-tags-batch-preview #btn-tags-batch-setup-toggle{background:ButtonFace;color:ButtonText;border:1px solid CanvasText;forced-color-adjust:auto}
+  #modal-tags-batch-preview #btn-tags-batch-setup-toggle:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder;opacity:1}
+}

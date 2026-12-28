@@ -3161,3 +3161,18 @@ Auf Basis des Live-Handtests zu `v167` (`ROADMAP #129`) bündelt dieses Item dre
 
 ### Aufwand (grob)
 Klein bis mittel (E1: Backend-Validierung, Pre-Slice-Filter, `available_*_all`, `page_size`, `API.md` & Tests; E2: Auto-Reload-Zustandsmaschine, Geschwister-Weiter-Knopf, Tag-Ausschluss 1A, Vorfilter-Knopf 2A, Blockgrößen-Dropdown, 5-Theme-WCAG-AA-CSS & `?v=168`).
+
+---
+
+## 131. Stapel-Tagging Wizard-Einklappen (Ansatz A) & Blockgröße-Leerraum-Fix
+
+- [x] **Status:** erledigt (2026-12-28 — **Reine Frontend-Änderung:** `#tags-batch-setup-bar` + `#tags-batch-setup-body` in `gui/static/index.html` mit Filterbereich `#tags-batch-filters` direkt darunter und Hinweisen darunter; Auto-Einklappen nach erfolgreicher Vorschau mit Treffern oder aktiven Server-Filtern, Klartext-Zusammenfassung `formatSetupSummary()`, `keepCollapsedWhileBusy`-Flackerschutz, Harte-Invariante gegen leere linke Spalte bei Fehlern/0-Treffern, `page_size`-Confirm-Bereinigung beim Einklappen und Real-Browser-sicherer Fokus-Fallback auf `#btn-tags-batch-setup-toggle` in `gui/static/js/tags_batch_ui.js`; Flex-Basis-Fix `#modal-tags-batch-preview .mw-tb-step > .mw-tb-fld{flex:0 0 auto}`, ID-gescopete `.hidden`-Regel, 5-Theme-WCAG-AA & striktes `forced-colors: active` in `gui/static/style.css`; synchrones `?v=169` & `tests/frontend/roadmap_131_tags_wizard_collapse_ui.test.js`)
+
+**Ausgangslage & Ziel:**
+Auf Basis des Live-Handtests zu `v168` (`ROADMAP #130`) behebt dieses Item zwei Usability-Probleme in der linken Spalte von `#modal-tags-batch-preview`:
+
+1. **Sofort sichtbarer Filterbereich nach „Vorschau berechnen“ (Ansatz A):** Schritt 1, Schritt 2 und der Vorschau-Knopf klappen nach erfolgreicher Vorschau automatisch zu einer kompakten Auswahlzeile (`#tags-batch-setup-bar` mit „Ändern“-Knopf) ein; `#tags-batch-filters` rückt direkt darunter an die erste Stelle. Bei Fehlern oder 0-Treffern ohne Server-Filter bleibt das Setup offen.
+2. **Blockgröße-Leerraum-Fix:** `#modal-tags-batch-preview .mw-tb-step > .mw-tb-fld{flex:0 0 auto}` verhindert, dass `flex-basis` (`210px` / `300px`) in vertikalen `.mw-tb-step`-Spalten als unnötige Mindesthöhe wirkt.
+
+### Aufwand (grob)
+Klein (reine Frontend-Änderung in `index.html`, `style.css`, `tags_batch_ui.js`, synchrones `?v=169` & `tests/frontend/roadmap_131_tags_wizard_collapse_ui.test.js`).

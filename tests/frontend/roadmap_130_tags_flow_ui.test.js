@@ -8,9 +8,9 @@ import {
   filterBatchPreviewItems,
   renderTagsBatchApplyReport,
   hasApplyIssues,
-} from '../../gui/static/js/tags_batch_ui.js?v=168';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=168';
-import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=168';
+} from '../../gui/static/js/tags_batch_ui.js?v=169';
+import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=169';
+import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=169';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -552,7 +552,7 @@ test('E2-AK3: Tag exclusion 1A (XSS-safe, minDom-safe), unified pre-filter butto
   assert.match($('tags-batch-list').textContent, /Tag-Ausschluss/);
 });
 
-test('E2-AK4: 5-theme WCAG-AA CSS, strict forced-colors, ?v=168 sync, project invariants & ROADMAP #130 erledigt', () => {
+test('E2-AK4: 5-theme WCAG-AA CSS, strict forced-colors, ?v=169 sync, project invariants & ROADMAP #130 erledigt', () => {
   const css = rd('gui/static/style.css');
   for (const m of [
     'ROADMAP #126 E1:', 'ROADMAP #126 E3', 'ROADMAP #127 E1:', 'ROADMAP #127 E2:',
@@ -588,19 +588,19 @@ test('E2-AK4: 5-theme WCAG-AA CSS, strict forced-colors, ?v=168 sync, project in
     assert.match(m[2].trim(), sysCol, `forced-colors ${m[1]} must be single system color keyword, got: ${m[2]}`);
   }
 
-  // ?v=168 sync & all project invariants
+  // ?v=169 sync & all project invariants
   const app = rd('gui/static/app.js'), film = rd('gui/static/js/film_wizard.js'), sw = rd('gui/static/js/series_wizard.js');
   const nfo = rd('gui/static/js/nfo_editor.js'), nfoUi = rd('gui/static/js/nfo_ui.js'), ts = rd('gui/static/js/tags_settings_ui.js');
   const appImps = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const filmImps = [...film.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const swImps = [...sw.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.match(html, /href="style\.css\?v=168"/);
-  assert.match(html, /src="app\.js\?v=168"/);
-  assert.deepEqual([appImps.length, appImps.every((v) => v === '168'), filmImps.length, filmImps.every((v) => v === '168'), swImps.every((v) => v === '168')], [12, true, 3, true, true]);
+  assert.match(html, /href="style\.css\?v=169"/);
+  assert.match(html, /src="app\.js\?v=169"/);
+  assert.deepEqual([appImps.length, appImps.every((v) => v === '169'), filmImps.length, filmImps.every((v) => v === '169'), swImps.every((v) => v === '169')], [12, true, 3, true, true]);
   assert.ok(!/^\s*import\s+/m.test(ts));
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
   assert.equal(Object.keys(nfoMod).filter((k) => k !== 'default').length, 32);
-  assert.match(nfoUi, /tags_batch_ui\.js\?v=168/);
+  assert.match(nfoUi, /tags_batch_ui\.js\?v=169/);
 
   // Footer invariant: exactly ['btn-tags-batch-cancel', 'btn-tags-batch-apply']
   const doc = minDom(batchHtml);
@@ -833,10 +833,10 @@ test('E3-AK2: Top layout placement, auto-next hint lifecycle, failed /apply keep
   // Failed retry keeps continue button visible & focused (repeatable!)
   assert.deepEqual([$('tags-batch-continue-wrap').classList.contains('hidden'), doc.activeElement], [false, $('btn-tags-batch-continue-next')]);
 
-  // Successful retry hides continue button & focuses preview button (since appBtn is disabled in presence='all' before selection)
+  // Successful retry hides continue button & focuses setup toggle button (since setup auto-collapses and appBtn is disabled in presence='all' before selection)
   previewMode = 'paged';
   $('btn-tags-batch-continue-next').dispatchEvent('click'); await tick();
-  assert.deepEqual([$('tags-batch-continue-wrap').classList.contains('hidden'), doc.activeElement], [true, $('btn-tags-batch-preview')]);
+  assert.deepEqual([$('tags-batch-continue-wrap').classList.contains('hidden'), doc.activeElement], [true, $('btn-tags-batch-setup-toggle')]);
 
   // Network catch on /apply also keeps offset, renders error emptyText, shows & focuses continue button
   $('btn-tags-batch-select-visible').dispatchEvent('click');

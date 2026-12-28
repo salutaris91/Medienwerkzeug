@@ -1,5 +1,5 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=168';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=168';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=169';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=169';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
@@ -207,11 +207,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const $ = (id) => d.getElementById(id), tb = (s) => $(`tags-batch-${s}`);
   const [trg, prevBtn, appBtn] = ['btn-open-tags-batch', 'btn-tags-batch-preview', 'btn-tags-batch-apply'].map($);
   const [scSel, colSel, catSel, fldIn, profList, qWrap, qList, embyDetails, embySummary, embyList, freeIn, freeLb, remCb, cChips, selSum, multiTagHint, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-wrap', 'quick-list', 'emby-tags-details', 'emby-tags-summary', 'emby-tags-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'multi-tag-hint', 'error-inline', 'loader', 'report', 'list'].map(tb);
-  const [presenceWrap, presenceFilterBox, pageSizeSel, step1Title, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, fltExTagsWrap, fltExTagSel, fltExTagsBox, selBar, selCnt, addActBox, remActBox, remSkipWrap, remSkipCb, remSkipLbl, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText, skippedDetails, skippedSummary, skippedHint, skippedList, skippedStatusBox, continueWrap, autoNextHint, remConfirmBox, remConfirmText, countPrebookedBtn] = ['presence-wrap', 'presence-filter', 'page-size', 'step1-title', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'filter-exclude-tags-wrap', 'filter-exclude-tag-select', 'filter-exclude-tags', 'selection-bar', 'selection-count', 'add-actions', 'remove-actions', 'remember-skipped-wrap', 'remember-skipped', 'remember-skipped-label', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text', 'skipped-details', 'skipped-summary', 'skipped-hint', 'skipped-list', 'skipped-status', 'continue-wrap', 'auto-next-hint', 'remove-confirm', 'remove-confirm-text', 'count-prebooked'].map(tb);
-  const [btnPrevPg, btnNextPg, btnPagerConfirmYes, btnPagerConfirmNo, btnRemConfirmYes, btnRemConfirmNo, btnMarkRemVis, btnClearRem, btnKidsPreset, btnKeepVis, btnPrebookedFlt, btnFskServerSearch, btnFilterReset, btnRestoreAllSkipped, btnContinueNext] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-pager-confirm-yes', 'btn-tags-batch-pager-confirm-no', 'btn-tags-batch-remove-confirm-yes', 'btn-tags-batch-remove-confirm-no', 'btn-tags-batch-mark-remove-visible', 'btn-tags-batch-clear-remove', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible', 'btn-tags-batch-prebooked-filter', 'btn-tags-batch-fsk-server-search', 'btn-tags-batch-filter-reset', 'btn-tags-batch-restore-all-skipped', 'btn-tags-batch-continue-next'].map($);
+  const [setupBar, setupSummary, setupBody, presenceWrap, presenceFilterBox, pageSizeSel, step1Title, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, fltExTagsWrap, fltExTagSel, fltExTagsBox, selBar, selCnt, addActBox, remActBox, remSkipWrap, remSkipCb, remSkipLbl, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText, skippedDetails, skippedSummary, skippedHint, skippedList, skippedStatusBox, continueWrap, autoNextHint, remConfirmBox, remConfirmText, countPrebookedBtn] = ['setup-bar', 'setup-summary', 'setup-body', 'presence-wrap', 'presence-filter', 'page-size', 'step1-title', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'filter-exclude-tags-wrap', 'filter-exclude-tag-select', 'filter-exclude-tags', 'selection-bar', 'selection-count', 'add-actions', 'remove-actions', 'remember-skipped-wrap', 'remember-skipped', 'remember-skipped-label', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text', 'skipped-details', 'skipped-summary', 'skipped-hint', 'skipped-list', 'skipped-status', 'continue-wrap', 'auto-next-hint', 'remove-confirm', 'remove-confirm-text', 'count-prebooked'].map(tb);
+  const [btnSetupToggle, btnPrevPg, btnNextPg, btnPagerConfirmYes, btnPagerConfirmNo, btnRemConfirmYes, btnRemConfirmNo, btnMarkRemVis, btnClearRem, btnKidsPreset, btnKeepVis, btnPrebookedFlt, btnFskServerSearch, btnFilterReset, btnRestoreAllSkipped, btnContinueNext] = ['btn-tags-batch-setup-toggle', 'btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-pager-confirm-yes', 'btn-tags-batch-pager-confirm-no', 'btn-tags-batch-remove-confirm-yes', 'btn-tags-batch-remove-confirm-no', 'btn-tags-batch-mark-remove-visible', 'btn-tags-batch-clear-remove', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible', 'btn-tags-batch-prebooked-filter', 'btn-tags-batch-fsk-server-search', 'btn-tags-batch-filter-reset', 'btn-tags-batch-restore-all-skipped', 'btn-tags-batch-continue-next'].map($);
+  const colLeft = modal.querySelector?.('.mw-tb-col-left') || setupBar?.parentNode || null;
   let sel = [], profs = [], quick = [], embyTags = [], embyLoaded = false, embyActive = false;
   let lastPl = null, lastRes = null, mode = 'idle', curPresence = 'present', previewAutoSelect = false;
   let selectionManual = false, pendingPreviewAction = null, lastPagerBtn = null, pendingRemoveConfirm = false;
+  let setupCollapsed = false, keepCollapsedWhileBusy = false;
   let curPageSize = 200;
   let curServerOnlyPrebooked = false, curServerFskFilter = 'all', curServerMediaType = 'all';
   let curServerIncludeGenres = new Set(), curServerExcludeGenres = new Set(), curServerExcludeTags = new Set();
@@ -235,7 +237,11 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (btnPagerConfirmNo) btnPagerConfirmNo.textContent = 'Bleiben';
     if (cancelled && typeof act?.onCancel === 'function') act.onCancel();
   };
-  const dismissPagerConfirm = ({ restoreFocus = false } = {}) => { const b = lastPagerBtn; clearPagerConfirm(); if (restoreFocus) foc(b || btnNextPg || btnPrevPg); };
+  const dismissPagerConfirm = ({ restoreFocus = false } = {}) => {
+    const b = lastPagerBtn;
+    clearPagerConfirm();
+    if (restoreFocus) foc((setupCollapsed && isInsideSetup(b)) ? (btnSetupToggle || btnNextPg || btnPrevPg) : (b || btnNextPg || btnPrevPg));
+  };
   const clearRemoveConfirm = () => { pendingRemoveConfirm = false; if (remConfirmText) remConfirmText.textContent = ''; remConfirmBox?.classList?.add?.('hidden'); };
   const clearConfirms = () => { clearPagerConfirm(); clearRemoveConfirm(); };
   const dismissRemoveConfirm = ({ restoreFocus = false } = {}) => { clearRemoveConfirm(); if (restoreFocus) foc(appBtn); };
@@ -338,6 +344,92 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     || curServerExcludeGenres.size > 0
     || curServerExcludeTags.size > 0
   );
+  const getSelectedOptionText = (selEl, fallback = '') => {
+    if (!selEl) return fallback;
+    const val = String(selEl.value ?? '');
+    const opts = Array.from(selEl.options || selEl.children || []);
+    const hit = opts.find((o) => String(o?.value ?? '') === val);
+    return cln(hit?.textContent) || fallback;
+  };
+  const isInsideSetup = (node) => {
+    if (!setupBody || !node) return false;
+    if (setupBody === node) return true;
+    if (typeof setupBody.contains === 'function') return Boolean(setupBody.contains(node));
+    let cur = node.parentNode;
+    while (cur) {
+      if (cur === setupBody) return true;
+      cur = cur.parentNode;
+    }
+    return node === prevBtn || node === pageSizeSel || node === freeIn || node === scSel || node === gapProfSel;
+  };
+  const canCollapseSetup = () => {
+    if (mode !== 'preview' || !lastRes) return false;
+    const itemsLen = Array.isArray(lastRes.items) ? lastRes.items.length : 0;
+    return itemsLen > 0 || curServerOnlyPrebooked || hasAnyServerViewFilter();
+  };
+  const formatSetupSummary = () => {
+    const scope = lastRes?.scope || lastPl?.scope || scSel?.value || 'all_categories';
+    if (scope === 'profile_gap') {
+      const pid = cln(lastPl?.profile_id || gapProfSel?.value);
+      const gp = profs.find((p) => p && String(p.id) === pid);
+      const profName = cln(gp?.name || gp?.tag || gp?.id);
+      const fskPart = gp?.max_fsk != null ? ` (FSK ≤ ${gp.max_fsk})` : '';
+      const catId = cln(lastPl?.category_id || gapCatSel?.value);
+      const catLbl = catId ? (cln(getSelectedOptionText(gapCatSel, 'Kategorie')) || 'Kategorie') : 'Alle Kategorien';
+      return `${profName ? `Familien-Check: ${profName}${fskPart}` : 'Familien-Check'} · ${catLbl} · ${curPageSize}er-Block`;
+    }
+    const rawTags = (Array.isArray(lastRes?.target_tags) && lastRes.target_tags.length > 0)
+      ? lastRes.target_tags
+      : (Array.isArray(lastPl?.tags) && lastPl.tags.length > 0 ? lastPl.tags : sel);
+    const cleanTags = rawTags.map(cln).filter(Boolean);
+    let tagPart = 'Tag';
+    if (cleanTags.length === 1) tagPart = cleanTags[0];
+    else if (cleanTags.length === 2) tagPart = `${cleanTags[0]}, ${cleanTags[1]}`;
+    else if (cleanTags.length > 2) tagPart = `${cleanTags[0]}, ${cleanTags[1]} (+${cleanTags.length - 2})`;
+    let scopePart = 'Alle Kategorien';
+    if (scope === 'collection') scopePart = cln(getSelectedOptionText(colSel, 'Sammlung')) || 'Sammlung';
+    else if (scope === 'category') scopePart = cln(getSelectedOptionText(catSel, 'Kategorie')) || 'Kategorie';
+    else if (scope === 'folder') {
+      const rawPath = cln(lastPl?.path || fldIn?.value);
+      scopePart = rawPath.split(/[\\/]+/).filter(Boolean).at(-1) || rawPath || 'Ordner';
+    }
+    const multi = cleanTags.length >= 2;
+    let presPart = 'Alle Titel';
+    if (curPresence === 'present') presPart = multi ? 'Mit gewählten Tags' : 'Nur mit diesem Tag';
+    else if (curPresence === 'missing') presPart = multi ? 'Noch nicht alle gewählten Tags' : 'Nur ohne dieses Tag';
+    return `${tagPart} · ${scopePart} · ${presPart} · ${curPageSize}er-Block`;
+  };
+  const syncSetupPanel = () => {
+    if (keepCollapsedWhileBusy) {
+      setupBar?.classList?.remove?.('hidden');
+      setupBody?.classList?.add?.('hidden');
+      if (btnSetupToggle) {
+        btnSetupToggle.textContent = 'Ändern';
+        btnSetupToggle.setAttribute('aria-expanded', 'false');
+        btnSetupToggle.disabled = true;
+      }
+      return;
+    }
+    if (!canCollapseSetup()) {
+      setupCollapsed = false;
+      setupBar?.classList?.add?.('hidden');
+      setupBody?.classList?.remove?.('hidden');
+      if (btnSetupToggle) {
+        btnSetupToggle.textContent = 'Ändern';
+        btnSetupToggle.setAttribute('aria-expanded', 'false');
+        btnSetupToggle.disabled = busy;
+      }
+      return;
+    }
+    setupBar?.classList?.remove?.('hidden');
+    if (setupSummary) setupSummary.textContent = formatSetupSummary();
+    setupBody?.classList?.toggle?.('hidden', setupCollapsed);
+    if (btnSetupToggle) {
+      btnSetupToggle.textContent = setupCollapsed ? 'Ändern' : 'Einklappen';
+      btnSetupToggle.setAttribute('aria-expanded', String(!setupCollapsed));
+      btnSetupToggle.disabled = busy;
+    }
+  };
   const hasAnyLocalStructuralFilter = () => (
     flt.fsk !== 'all'
     || flt.mediaType !== 'all'
@@ -447,6 +539,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     busy = Boolean(on);
     loader?.classList?.toggle?.('hidden', !busy);
     syncActionButtons(); syncPager(); syncPrebookedControls(); syncFskServerSearchBtn();
+    if (btnSetupToggle) btnSetupToggle.disabled = busy;
     if (pageSizeSel) pageSizeSel.disabled = busy;
     if (btnContinueNext) btnContinueNext.disabled = busy;
     if (fltExTagSel) fltExTagSel.disabled = busy || (fltExTagSel.children?.length || 0) <= 1;
@@ -512,6 +605,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       setAutoNextHint('');
     }
     hideChrome(); syncActionButtons();
+    if (!keepCollapsedWhileBusy) setupCollapsed = false;
+    syncSetupPanel();
     if (!keep) renderIdleGuide();
   };
   const updateGapHint = () => {
@@ -957,6 +1052,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       },
       onToggleRemove: (id, on) => { clearConfirms(); on ? removeIds.add(id) : removeIds.delete(id); renderView(); },
     });
+    syncSetupPanel();
   };
   const renderGapProfs = () => {
     const gp = profs.filter((p) => p && cln(p.id) && cln(p.tag) && p.max_fsk != null);
@@ -1070,16 +1166,16 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const keepF = off > 0 || Boolean(keepFilters);
     let base;
     if (scope === 'profile_gap') {
-      const pid = cln(gapProfSel?.value); if (!pid) { inv(); setErr('Bitte ein Kinder-Profil mit FSK-Grenze wählen.'); return null; }
+      const pid = cln(gapProfSel?.value); if (!pid) { keepCollapsedWhileBusy = false; inv(); setErr('Bitte ein Kinder-Profil mit FSK-Grenze wählen.'); return null; }
       const cid = cln(gapCatSel?.value); base = { scope: 'profile_gap', profile_id: pid, ...(cid ? { category_id: cid } : {}) };
     } else {
-      if (cln(freeIn?.value) && !addFree()) return null;
-      const tags = normalizeTagsList(sel); if (!tags.length) { inv(); setErr('Mindestens ein Profil oder Tag wählen.'); return null; }
+      if (cln(freeIn?.value) && !addFree()) { keepCollapsedWhileBusy = false; syncSetupPanel(); return null; }
+      const tags = normalizeTagsList(sel); if (!tags.length) { keepCollapsedWhileBusy = false; inv(); setErr('Mindestens ein Profil oder Tag wählen.'); return null; }
       if (scope === 'all_categories') {
         base = { scope: 'all_categories', tags };
       } else {
         const [k, v, lbl] = ({ collection: ['collection_id', cln(colSel?.value), 'Sammlung'], category: ['category_id', cln(catSel?.value), 'Kategorie'], folder: ['path', cln(fldIn?.value), 'Ordnerpfad'] })[scope] || ['path', '', 'Ordnerpfad'];
-        if (!v) { inv(); setErr(`Bitte ${lbl} wählen.`); return null; }
+        if (!v) { keepCollapsedWhileBusy = false; inv(); setErr(`Bitte ${lbl} wählen.`); return null; }
         base = { scope, tags, [k]: v };
       }
     }
@@ -1099,6 +1195,10 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const prevServerIncludeGenres = new Set(curServerIncludeGenres);
     const prevServerExcludeGenres = new Set(curServerExcludeGenres);
     const prevServerExcludeTags = new Set(curServerExcludeTags);
+    let result = null;
+    let didAutoCollapse = false;
+    const focusStartedInSetup = isInsideSetup(d?.activeElement);
+    keepCollapsedWhileBusy = Boolean(keepF && setupCollapsed);
     setErr(''); setLimitInfo(''); setSkippedStatus(''); clearPagerConfirm(); clearRemoveConfirm();
     inv(keepF, { keepReport: Boolean(keepReport) });
     setBusy(true);
@@ -1135,64 +1235,82 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         setLimitInfo('');
         setCounts(j?.summary || null);
         renderTagsBatchPreview(listBox, j, d);
-        return { ...(j && typeof j === 'object' ? j : {}), ok: false };
-      }
-      curPageSize = effPageSize;
-      if (pageSizeSel) pageSizeSel.value = String(curPageSize);
-      curOff = forceZeroOffset ? 0 : (Number.isInteger(j.summary?.offset) ? j.summary.offset : usedOff);
-      curServerOnlyPrebooked = scope === 'profile_gap' ? false : Boolean(j.summary?.only_prebooked ?? nextOnlyPb);
-      curServerFskFilter = String(j.summary?.fsk_filter || nextFsk || 'all').trim().toLowerCase();
-      curServerMediaType = String(j.summary?.media_type_filter || nextMt || 'all').trim().toLowerCase();
-      curServerIncludeGenres = toGSet(j.summary?.include_genres ?? nextInc);
-      curServerExcludeGenres = toGSet(j.summary?.exclude_genres ?? nextExc);
-      curServerExcludeTags = toGSet(j.summary?.exclude_tags ?? nextExcTags);
-      const syncSetFilter = (fltSet, curServerSet, prevServerSet) => {
-        for (const k of prevServerSet) {
-          if (!curServerSet.has(k)) fltSet.delete(k);
+        result = { ...(j && typeof j === 'object' ? j : {}), ok: false };
+      } else {
+        curPageSize = effPageSize;
+        if (pageSizeSel) pageSizeSel.value = String(curPageSize);
+        curOff = forceZeroOffset ? 0 : (Number.isInteger(j.summary?.offset) ? j.summary.offset : usedOff);
+        curServerOnlyPrebooked = scope === 'profile_gap' ? false : Boolean(j.summary?.only_prebooked ?? nextOnlyPb);
+        curServerFskFilter = String(j.summary?.fsk_filter || nextFsk || 'all').trim().toLowerCase();
+        curServerMediaType = String(j.summary?.media_type_filter || nextMt || 'all').trim().toLowerCase();
+        curServerIncludeGenres = toGSet(j.summary?.include_genres ?? nextInc);
+        curServerExcludeGenres = toGSet(j.summary?.exclude_genres ?? nextExc);
+        curServerExcludeTags = toGSet(j.summary?.exclude_tags ?? nextExcTags);
+        const syncSetFilter = (fltSet, curServerSet, prevServerSet) => {
+          for (const k of prevServerSet) {
+            if (!curServerSet.has(k)) fltSet.delete(k);
+          }
+          for (const k of curServerSet) {
+            fltSet.add(k);
+          }
+        };
+        if (curServerOnlyPrebooked) {
+          flt.onlyPrebooked = true;
+        } else if (onlyPrebooked === false || prevServerOnlyPrebooked || scope === 'profile_gap' || (usedOff > 0 && !keepFilters)) {
+          flt.onlyPrebooked = false;
         }
-        for (const k of curServerSet) {
-          fltSet.add(k);
+        if (curServerFskFilter !== prevServerFskFilter) {
+          if (curServerFskFilter === 'all') flt.fsk = 'all';
+          else if (!keepFilters || flt.fsk === 'all') flt.fsk = curServerFskFilter;
+        } else if (!keepFilters && curServerFskFilter !== 'all') {
+          flt.fsk = curServerFskFilter;
         }
-      };
-      if (curServerOnlyPrebooked) {
-        flt.onlyPrebooked = true;
-      } else if (onlyPrebooked === false || prevServerOnlyPrebooked || scope === 'profile_gap' || (usedOff > 0 && !keepFilters)) {
-        flt.onlyPrebooked = false;
+        if (fltFsk) fltFsk.value = flt.fsk;
+        if (curServerMediaType !== prevServerMediaType) {
+          if (curServerMediaType === 'all') flt.mediaType = 'all';
+          else if (!keepFilters || flt.mediaType === 'all') flt.mediaType = curServerMediaType;
+        } else if (!keepFilters && curServerMediaType !== 'all') {
+          flt.mediaType = curServerMediaType;
+        }
+        if (fltMt) fltMt.value = flt.mediaType;
+        syncSetFilter(flt.includeGenres, curServerIncludeGenres, prevServerIncludeGenres);
+        syncSetFilter(flt.excludeGenres, curServerExcludeGenres, prevServerExcludeGenres);
+        syncSetFilter(flt.excludeTags, curServerExcludeTags, prevServerExcludeTags);
+        lastRes = j; lastPl = base; mode = 'preview'; selectionManual = false; removeIds = new Set();
+        rememberSkippedManual = false; bulkDeselectUsed = false; hadManualDeselect = false; rememberSkipped = false;
+        previewAutoSelect = scope === 'profile_gap' || curPresence === 'missing';
+        clearPagerConfirm(); clearRemoveConfirm();
+        setErr(j.emby_error || '');
+        const { isPaged } = getPagerMeta();
+        setLimitInfo(isPaged ? '' : (j.limit_warning || ''));
+        setCounts(j.summary);
+        if (scope === 'profile_gap' && usedOff === 0 && !keepFilters) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
+        selIds = new Set(j.emby_available && previewAutoSelect ? selIdsOf(filterBatchPreviewItems(j.items || [], { ...flt, query: '' })) : []);
+        if (canCollapseSetup()) {
+          setupCollapsed = true;
+          didAutoCollapse = true;
+          if (colLeft) colLeft.scrollTop = 0;
+        }
+        renderView();
+        result = j;
       }
-      if (curServerFskFilter !== prevServerFskFilter) {
-        if (curServerFskFilter === 'all') flt.fsk = 'all';
-        else if (!keepFilters || flt.fsk === 'all') flt.fsk = curServerFskFilter;
-      } else if (!keepFilters && curServerFskFilter !== 'all') {
-        flt.fsk = curServerFskFilter;
-      }
-      if (fltFsk) fltFsk.value = flt.fsk;
-      if (curServerMediaType !== prevServerMediaType) {
-        if (curServerMediaType === 'all') flt.mediaType = 'all';
-        else if (!keepFilters || flt.mediaType === 'all') flt.mediaType = curServerMediaType;
-      } else if (!keepFilters && curServerMediaType !== 'all') {
-        flt.mediaType = curServerMediaType;
-      }
-      if (fltMt) fltMt.value = flt.mediaType;
-      syncSetFilter(flt.includeGenres, curServerIncludeGenres, prevServerIncludeGenres);
-      syncSetFilter(flt.excludeGenres, curServerExcludeGenres, prevServerExcludeGenres);
-      syncSetFilter(flt.excludeTags, curServerExcludeTags, prevServerExcludeTags);
-      lastRes = j; lastPl = base; mode = 'preview'; selectionManual = false; removeIds = new Set();
-      rememberSkippedManual = false; bulkDeselectUsed = false; hadManualDeselect = false; rememberSkipped = false;
-      previewAutoSelect = scope === 'profile_gap' || curPresence === 'missing';
-      clearPagerConfirm(); clearRemoveConfirm();
-      setErr(j.emby_error || '');
-      const { isPaged } = getPagerMeta();
-      setLimitInfo(isPaged ? '' : (j.limit_warning || ''));
-      setCounts(j.summary);
-      if (scope === 'profile_gap' && usedOff === 0 && !keepFilters) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
-      selIds = new Set(j.emby_available && previewAutoSelect ? selIdsOf(filterBatchPreviewItems(j.items || [], { ...flt, query: '' })) : []);
-      renderView(); return j;
     } catch (e) {
       if (pageSizeSel) pageSizeSel.value = String(curPageSize);
       setErr(`Vorschau konnte nicht geladen werden: ${e?.message || e}`);
       setLimitInfo('');
-      return null;
-    } finally { setBusy(false); }
+      result = null;
+    } finally {
+      keepCollapsedWhileBusy = false;
+      setBusy(false);
+      syncSetupPanel();
+    }
+    if (didAutoCollapse && setupCollapsed && btnSetupToggle) {
+      const ae = d?.activeElement;
+      if (isInsideSetup(ae) || (focusStartedInSetup && (!ae || ae === d?.body))) {
+        foc(btnSetupToggle);
+      }
+    }
+    return result;
   }
   const executePreviewAction = async (action) => {
     if (!action) return null;
@@ -1371,7 +1489,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       } else if (skippedStatusBox && !skippedStatusBox.classList?.contains?.('hidden')) {
         foc(skippedStatusBox);
       } else {
-        foc(prevBtn);
+        foc(setupCollapsed && btnSetupToggle ? btnSetupToggle : prevBtn);
       }
     }
     return result;
@@ -1409,6 +1527,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         excludeTags: new Set(flt.excludeTags),
       },
     };
+    const wasCollapsedBeforeApply = setupCollapsed;
     let applyJson = null;
     let shouldAutoReload = false;
     let shouldFocusContinue = false;
@@ -1416,6 +1535,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     try {
       const { r, j } = await post('/api/nas/tags-batch/apply', send);
       applyJson = j;
+      const willAutoReload = Boolean(r?.ok && !hasApplyIssues(j, r.ok));
+      if (willAutoReload) keepCollapsedWhileBusy = wasCollapsedBeforeApply;
       inv(); mode = 'apply';
       if (!r?.ok) {
         setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`);
@@ -1444,6 +1565,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         }
       }
     } catch (e) {
+      keepCollapsedWhileBusy = false;
       inv();
       mode = 'apply';
       setErr(`Änderungen konnten nicht angewendet werden: ${e?.message || e}`);
@@ -1461,6 +1583,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       return applyJson;
     }
     if (shouldAutoReload && applyJson) {
+      setupCollapsed = wasCollapsedBeforeApply;
+      keepCollapsedWhileBusy = wasCollapsedBeforeApply;
       restoreFiltersFromSnapshot(continueCtx.fltSnapshot);
       const nextRes = await runPreview({
         offset: continueCtx.nextOffset,
@@ -1482,6 +1606,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         setAutoNextHint('');
         showContinueAction(continueCtx);
         syncActionButtons();
+        syncSetupPanel();
         foc(btnContinueNext);
       } else {
         const nextLen = Array.isArray(nextRes.items) ? nextRes.items.length : 0;
@@ -1527,14 +1652,23 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   async function open({ triggerEl = null, initialScope = null, initialPath = null } = {}) {
     retFocus = triggerEl || d.activeElement || trg || null;
     if (initialScope && scSel) scSel.value = initialScope; if (initialPath && fldIn) fldIn.value = initialPath;
+    keepCollapsedWhileBusy = false; setupCollapsed = false;
     inv(); setErr(''); ac.close();
+    if (colLeft) colLeft.scrollTop = 0;
     syncScope(); syncPresenceButtons(); modal.classList?.remove?.('hidden'); d.addEventListener?.('keydown', onKey, true);
     const activeScope = scSel?.value || 'all_categories';
     foc((activeScope === 'profile_gap' ? gapProfSel : freeIn) || scSel || $('close-modal-tags-batch-preview'));
     ensureEmby(false);
     await populate(); return ctrl;
   }
-  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; clearPagerConfirm(); clearRemoveConfirm(); clearContinueAction(); setAutoNextHint(''); ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
+  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; keepCollapsedWhileBusy = false; clearPagerConfirm(); clearRemoveConfirm(); clearContinueAction(); setAutoNextHint(''); ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
+  btnSetupToggle?.addEventListener('click', () => {
+    if (busy || !canCollapseSetup()) return;
+    if (!setupCollapsed && pendingPreviewAction?.type === 'page_size') clearPagerConfirm({ cancelled: true });
+    setupCollapsed = !setupCollapsed;
+    syncSetupPanel();
+    foc(btnSetupToggle);
+  });
   trg?.addEventListener('click', () => open({ triggerEl: trg, initialScope: scSel?.value === 'profile_gap' ? 'all_categories' : null }));
   $('btn-tags-batch-card-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-card-manage')));
   $('btn-tags-batch-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-manage')));
@@ -1616,7 +1750,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       foc(btnContinueNext);
       return;
     }
-    foc(appBtn && !appBtn.disabled ? appBtn : prevBtn);
+    foc(appBtn && !appBtn.disabled ? appBtn : (setupCollapsed && btnSetupToggle ? btnSetupToggle : prevBtn));
   });
   appBtn?.addEventListener('click', () => runApply());
   btnRemConfirmYes?.addEventListener('click', () => { if (pendingRemoveConfirm) executeApply(); });
