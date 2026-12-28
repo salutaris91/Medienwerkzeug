@@ -1,6 +1,9 @@
 ---
 kind: plan
-status: draft
+status: approved
+approved_by: alex
+approved_on: 2026-12-28
+approval_quote: "ja go"
 alex_option_choice: "Komplettpaket: Option A nach Anwenden + Fehler-Weiter-Knopf + Pre-Slice für Genres/Typ/FSK/Tag-Ausschluss (1A + 2A) + wählbare Blockgröße (50/100/200)"
 alex_option_date: 2026-12-28
 ---
