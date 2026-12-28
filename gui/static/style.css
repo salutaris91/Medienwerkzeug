@@ -6695,3 +6695,49 @@ body.theme-superfood-light {
   #modal-tags-batch-preview #btn-tags-batch-apply.is-remove-only:not(:disabled),
   #modal-tags-batch-preview .mw-tb-remove-confirm-yes{background:ButtonFace;color:ButtonText;border:1px solid CanvasText;forced-color-adjust:auto}
 }
+
+/* ROADMAP #129 Stapel-Tagging Feinschliff (5-Theme WCAG-AA) */
+#modal-tags-batch-preview #tags-batch-count-prebooked{font:inherit;cursor:pointer;font-weight:600;padding:2px 9px;border-radius:999px;border:1px solid var(--tag-status-warn-border);background:var(--tag-status-warn-bg);color:var(--tag-status-warn-fg);line-height:1.35}
+#modal-tags-batch-preview #tags-batch-count-prebooked:hover:not(:disabled){border-color:var(--tag-status-warn-fg);filter:brightness(1.06)}
+body.theme-superfood-light #modal-tags-batch-preview #tags-batch-count-prebooked:hover:not(:disabled){background:#fef3c7;border-color:#d97706;filter:none}
+#modal-tags-batch-preview #tags-batch-count-prebooked.is-active{border-color:var(--tag-chip-border);background:var(--tag-chip-bg);color:var(--tag-chip-fg);font-weight:700}
+#modal-tags-batch-preview #tags-batch-count-prebooked:disabled{background:transparent;border-color:transparent;padding:0;cursor:default;filter:none}
+#modal-tags-batch-preview .mw-tb-prebooked-btn.is-active{border-color:var(--tag-status-warn-border);background:var(--tag-status-warn-bg);color:var(--tag-status-warn-fg);font-weight:700}
+#modal-tags-batch-preview .mw-tb-fsk-server-btn.is-active{border-color:var(--tag-chip-border);background:var(--tag-chip-bg);color:var(--tag-chip-fg);font-weight:700}
+#modal-tags-batch-preview .mw-tb-prebooked-btn.hidden,
+#modal-tags-batch-preview .mw-tb-fsk-server-btn.hidden,
+#modal-tags-batch-preview .mw-tb-remember-skipped.hidden,
+#modal-tags-batch-preview .mw-tb-skipped-details.hidden{display:none}
+#modal-tags-batch-preview .mw-tb-pill-other{border-color:var(--tag-status-warn-border);background:var(--tag-status-warn-bg);color:var(--tag-status-warn-fg)}
+#modal-tags-batch-preview .mw-tb-remember-skipped{padding-top:6px;border-top:1px solid var(--border-light);width:100%}
+#modal-tags-batch-preview .mw-tb-skipped-body{margin-top:8px;gap:8px}
+#modal-tags-batch-preview .mw-tb-skipped-list{max-height:180px;overflow-y:auto}
+#modal-tags-batch-preview .mw-tb-skipped-li{flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px}
+#modal-tags-batch-preview #tags-batch-count-prebooked:focus-visible,
+#modal-tags-batch-preview .mw-tb-prebooked-btn:focus-visible,
+#modal-tags-batch-preview .mw-tb-fsk-server-btn:focus-visible,
+#modal-tags-batch-preview .mw-tb-remember-skipped input:focus-visible,
+#modal-tags-batch-preview .mw-tb-restore-btn:focus-visible,
+#modal-tags-batch-preview #btn-tags-batch-restore-all-skipped:focus-visible{outline:2px solid var(--artwork-focus-ring,var(--primary));outline-offset:2px}
+@media (max-width: 640px){
+  #modal-tags-batch-preview #tags-batch-count-prebooked:not(:disabled),
+  #modal-tags-batch-preview .mw-tb-prebooked-btn,
+  #modal-tags-batch-preview .mw-tb-fsk-server-btn,
+  #modal-tags-batch-preview .mw-tb-restore-btn,
+  #modal-tags-batch-preview #btn-tags-batch-restore-all-skipped{min-height:36px;padding:6px 11px}
+  #modal-tags-batch-preview .mw-tb-remember-skipped{min-height:36px}
+  #modal-tags-batch-preview .mw-tb-skipped-li{flex-direction:column;align-items:stretch}
+}
+@media (forced-colors: active){
+  #modal-tags-batch-preview #tags-batch-count-prebooked,
+  #modal-tags-batch-preview .mw-tb-prebooked-btn,
+  #modal-tags-batch-preview .mw-tb-fsk-server-btn,
+  #modal-tags-batch-preview .mw-tb-restore-btn,
+  #modal-tags-batch-preview #btn-tags-batch-restore-all-skipped{background:ButtonFace;color:ButtonText;border:1px solid CanvasText;forced-color-adjust:auto}
+  #modal-tags-batch-preview .mw-tb-pill-other,
+  #modal-tags-batch-preview .mw-tb-skipped-details{background:Canvas;color:CanvasText;border:1px solid CanvasText;forced-color-adjust:auto}
+  #modal-tags-batch-preview #tags-batch-count-prebooked.is-active,
+  #modal-tags-batch-preview .mw-tb-prebooked-btn.is-active,
+  #modal-tags-batch-preview .mw-tb-fsk-server-btn.is-active{background:Highlight;color:HighlightText;border-color:Highlight}
+  #modal-tags-batch-preview #tags-batch-count-prebooked:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder}
+}
