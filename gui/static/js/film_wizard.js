@@ -9,12 +9,12 @@ import {
     renderTagsInlineBar,
     formatTagsSummary,
     isTagsModalOpen,
-} from './nfo_editor.js?v=172';
-import { formatBytes, formatConversionEstimate } from './format.js?v=172';
+} from './nfo_editor.js?v=173';
+import { formatBytes, formatConversionEstimate } from './format.js?v=173';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=172';
+} from './preview_render.js?v=173';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -464,6 +464,46 @@ function buildWizardDom(doc, modalOverlay) {
                 cls: "mw-wizard-duration-check hidden",
                 attrs: { role: "status", "aria-live": "polite" },
             }),
+            mkEl(
+                doc,
+                "div",
+                {
+                    id: "mw-wizard-meta-compact-card",
+                    cls: "mw-wizard-meta-compact-card",
+                    attrs: { "aria-label": "Metadaten-Vorschau" },
+                },
+                [
+                    mkEl(doc, "div", { cls: "mw-wizard-meta-compact-top" }, [
+                        mkEl(doc, "div", { cls: "mw-wizard-meta-compact-facts" }, [
+                            mkEl(doc, "span", { id: "mw-wizard-meta-compact-title", cls: "mw-wizard-meta-compact-title" }),
+                            mkEl(doc, "span", { id: "mw-wizard-meta-compact-fsk", cls: "mw-wizard-meta-compact-pill hidden" }),
+                            mkEl(doc, "button", {
+                                id: "mw-wizard-meta-compact-fsk-missing",
+                                cls: "mw-wizard-meta-compact-pill mw-wizard-meta-compact-pill-warn hidden",
+                                type: "button",
+                                text: "FSK fehlt · ergänzen",
+                            }),
+                            mkEl(doc, "span", { id: "mw-wizard-meta-compact-genres", cls: "mw-wizard-meta-compact-genres hidden" }),
+                        ]),
+                        mkEl(doc, "span", {
+                            id: "mw-wizard-meta-compact-edit-label",
+                            cls: "mw-wizard-meta-compact-edit-label hidden",
+                            text: "Metadaten bearbeiten",
+                        }),
+                        mkEl(doc, "button", {
+                            id: "mw-wizard-meta-toggle-btn",
+                            cls: "btn btn-secondary btn-sm mw-wizard-meta-toggle-btn",
+                            type: "button",
+                            text: "Metadaten bearbeiten ▾",
+                            attrs: {
+                                "aria-expanded": "false",
+                                "aria-controls": "mw-wizard-nfo-editor-container",
+                            },
+                        }),
+                    ]),
+                    mkEl(doc, "p", { id: "mw-wizard-meta-compact-plot", cls: "mw-wizard-meta-compact-plot hidden" }),
+                ]
+            ),
             mkEl(doc, "div", { id: "mw-wizard-nfo-editor-container", cls: "mw-wizard-editor-host" }),
             mkEl(
                 doc,
@@ -726,6 +766,14 @@ export function createFilmWizard(options = {}) {
     const searchResults = getEl("mw-wizard-search-results");
     const selectedInfo = getEl("mw-wizard-selected-info");
     const providerBadge = getEl("mw-wizard-provider-badge");
+    const metaCompactCard = getEl("mw-wizard-meta-compact-card");
+    const metaCompactTitle = getEl("mw-wizard-meta-compact-title");
+    const metaCompactFsk = getEl("mw-wizard-meta-compact-fsk");
+    const metaCompactFskMissing = getEl("mw-wizard-meta-compact-fsk-missing");
+    const metaCompactGenres = getEl("mw-wizard-meta-compact-genres");
+    const metaCompactEditLabel = getEl("mw-wizard-meta-compact-edit-label");
+    const metaToggleBtn = getEl("mw-wizard-meta-toggle-btn");
+    const metaCompactPlot = getEl("mw-wizard-meta-compact-plot");
     const editorContainer = getEl("mw-wizard-nfo-editor-container");
     const tmdbCollectionBannerEl = getEl("mw-wizard-tmdb-collection-banner");
     const tmdbCollectionTextEl = getEl("mw-wizard-tmdb-collection-text");
@@ -1028,14 +1076,133 @@ export function createFilmWizard(options = {}) {
         };
     }
 
+    let metaEditorExpanded = false;
+    let userTouchedMetaEditorToggle = false;
+    let metaLoadFailed = false;
+    let isMetaLoading = false;
+
     const nfoEditor = renderNfoEditor(editorContainer, {}, {
         idPrefix: "mw-wizard-nfo",
         onChange: () => {
+            if (nfoEditor.isDirty()) {
+                userTouchedMetaEditorToggle = true;
+            }
+            renderMetaCompactPreview();
             if (currentMatchSuggestions || currentShowcasePrefix || currentMatchExtra.keywords.length > 0) {
                 syncCollectionsMatchContext({ preserveEpoch: true });
             }
         },
     });
+
+    function resetMetaEditorDisclosureState() {
+        metaEditorExpanded = false;
+        userTouchedMetaEditorToggle = false;
+        metaLoadFailed = false;
+        isMetaLoading = false;
+    }
+
+    function shouldAutoExpandMetaEditor() {
+        if (!selectedMovie || selectedMovie.provider === "manual") return true;
+        if (selectedProviders.length > 1) return true;
+        if (metaLoadFailed) return true;
+        if (!isMetaLoading && !String(nfoEditor.getValues().title || "").trim()) return true;
+        return false;
+    }
+
+    function syncMetaEditorDisclosure({ fromUser = false, forceExpanded = null } = {}) {
+        if (fromUser) {
+            userTouchedMetaEditorToggle = true;
+            metaEditorExpanded = forceExpanded !== null ? Boolean(forceExpanded) : !metaEditorExpanded;
+        } else if (!userTouchedMetaEditorToggle && !nfoEditor.isDirty()) {
+            metaEditorExpanded = shouldAutoExpandMetaEditor();
+        }
+        editorContainer?.classList?.toggle("hidden", !metaEditorExpanded);
+        metaCompactCard?.classList?.toggle("is-expanded", metaEditorExpanded);
+        metaCompactEditLabel?.classList?.toggle("hidden", !metaEditorExpanded);
+        if (metaToggleBtn) {
+            if (typeof metaToggleBtn.setAttribute === "function") {
+                metaToggleBtn.setAttribute("aria-expanded", metaEditorExpanded ? "true" : "false");
+            }
+            metaToggleBtn.textContent = metaEditorExpanded ? "Vorschau einklappen ▴" : "Metadaten bearbeiten ▾";
+        }
+    }
+
+    function renderMetaCompactPreview() {
+        const vals = nfoEditor.getValues();
+        const cleanTitle = String(vals.title || "").trim();
+        const cleanYear = String(vals.year || "").trim();
+        const cleanFsk = String(vals.fsk ?? "").trim();
+        const cleanGenres = (Array.isArray(vals.genres) ? vals.genres : [])
+            .map((g) => String(g || "").trim())
+            .filter(Boolean);
+        const cleanPlot = String(vals.plot || "").trim();
+
+        if (metaCompactTitle) {
+            if (cleanTitle && cleanYear) {
+                metaCompactTitle.textContent = `${cleanTitle} (${cleanYear})`;
+            } else if (cleanTitle) {
+                metaCompactTitle.textContent = cleanTitle;
+            } else if (isMetaLoading) {
+                metaCompactTitle.textContent = "Metadaten werden geladen…";
+            } else {
+                metaCompactTitle.textContent = "Ohne Titel";
+            }
+        }
+
+        if (metaCompactFsk || metaCompactFskMissing) {
+            if (cleanFsk) {
+                if (metaCompactFsk) {
+                    metaCompactFsk.textContent = `FSK ${cleanFsk}`;
+                    metaCompactFsk.classList?.remove("hidden");
+                }
+                metaCompactFskMissing?.classList?.add("hidden");
+            } else if (!isMetaLoading) {
+                if (metaCompactFsk) {
+                    metaCompactFsk.textContent = "";
+                    metaCompactFsk.classList?.add("hidden");
+                }
+                metaCompactFskMissing?.classList?.remove("hidden");
+            } else {
+                if (metaCompactFsk) {
+                    metaCompactFsk.textContent = "";
+                    metaCompactFsk.classList?.add("hidden");
+                }
+                metaCompactFskMissing?.classList?.add("hidden");
+            }
+        }
+
+        if (metaCompactGenres) {
+            if (cleanGenres.length > 0) {
+                metaCompactGenres.textContent = cleanGenres.join(", ");
+                metaCompactGenres.classList?.remove("hidden");
+                metaCompactGenres.classList?.remove("is-empty");
+            } else if (!isMetaLoading) {
+                metaCompactGenres.textContent = "Keine Genres";
+                metaCompactGenres.classList?.remove("hidden");
+                metaCompactGenres.classList?.add("is-empty");
+            } else {
+                metaCompactGenres.textContent = "";
+                metaCompactGenres.classList?.add("hidden");
+                metaCompactGenres.classList?.remove("is-empty");
+            }
+        }
+
+        if (metaCompactPlot) {
+            if (cleanPlot) {
+                metaCompactPlot.textContent = cleanPlot;
+                metaCompactPlot.classList?.remove("hidden");
+                metaCompactPlot.classList?.remove("is-empty");
+            } else if (!isMetaLoading) {
+                metaCompactPlot.textContent = "Keine Handlung hinterlegt";
+                metaCompactPlot.classList?.remove("hidden");
+                metaCompactPlot.classList?.add("is-empty");
+            } else {
+                metaCompactPlot.textContent = "";
+                metaCompactPlot.classList?.add("hidden");
+                metaCompactPlot.classList?.remove("is-empty");
+            }
+        }
+    }
 
     let selectedCollections = [];
     let currentTmdbCollectionSuggestion = null;
@@ -1553,6 +1720,8 @@ export function createFilmWizard(options = {}) {
                 providers: mergedProviders,
                 provider_order: mergedOrder,
             });
+            renderMetaCompactPreview();
+            syncMetaEditorDisclosure({ fromUser: false });
             return;
         }
         if (!selectedMovie || selectedMovie.provider === "manual") {
@@ -1563,6 +1732,8 @@ export function createFilmWizard(options = {}) {
                 },
                 { preserveNonEmptyFields: true }
             );
+            renderMetaCompactPreview();
+            syncMetaEditorDisclosure({ fromUser: false });
         }
     }
 
@@ -4112,6 +4283,8 @@ export function createFilmWizard(options = {}) {
         if (currentStep === 2) {
             ensureLocalProjectMetadataForStep2();
             renderDurationPlausibilityCheck();
+            renderMetaCompactPreview();
+            syncMetaEditorDisclosure({ fromUser: false });
         }
         if (currentStep === 3) {
             artworkSkipped = false;
@@ -4182,6 +4355,10 @@ export function createFilmWizard(options = {}) {
         const providersToFetch = selectedProviders.length > 0
             ? selectedProviders.slice()
             : [{ id: String(movie.id || ""), name: movie.name || "", provider: movie.provider || "tmdb" }];
+        isMetaLoading = true;
+        metaLoadFailed = false;
+        renderMetaCompactPreview();
+        syncMetaEditorDisclosure({ fromUser: false });
         hideError();
         const headerBadgeText = providersToFetch.length > 1
             ? providersToFetch.map((p) => formatProviderLabel(p.provider)).join(" + ")
@@ -4271,6 +4448,10 @@ export function createFilmWizard(options = {}) {
                 if (okProviders.length === 0) {
                     const firstErrProv = errProviders[0];
                     const errMsg = (firstErrProv && data.providers[firstErrProv]?.error) || "Provider nicht erreichbar";
+                    isMetaLoading = false;
+                    metaLoadFailed = true;
+                    renderMetaCompactPreview();
+                    syncMetaEditorDisclosure({ fromUser: false });
                     if (queueActive) {
                         queueCurrentError = "Metadaten-Abruf fehlgeschlagen";
                         if (queueItems[queueIndex]) queueItems[queueIndex].hadError = true;
@@ -4281,6 +4462,10 @@ export function createFilmWizard(options = {}) {
                 }
 
                 if (errProviders.length > 0) {
+                    isMetaLoading = false;
+                    metaLoadFailed = false;
+                    renderMetaCompactPreview();
+                    syncMetaEditorDisclosure({ fromUser: false });
                     if (queueActive) {
                         queueCurrentError = `Teil-Erfolg (${errProviders.map(formatProviderLabel).join(", ")} nicht erreichbar)`;
                         if (queueItems[queueIndex]) queueItems[queueIndex].hadError = true;
@@ -4297,6 +4482,10 @@ export function createFilmWizard(options = {}) {
                     return;
                 }
 
+                isMetaLoading = false;
+                metaLoadFailed = false;
+                renderMetaCompactPreview();
+                syncMetaEditorDisclosure({ fromUser: false });
                 if (queueActive && queueCurrentError) {
                     queueCurrentError = "";
                     renderQueueHeader();
@@ -4367,8 +4556,16 @@ export function createFilmWizard(options = {}) {
             currentTmdbCollectionSuggestion = extractTmdbCollectionSuggestion(data);
             renderTmdbCollectionBanner();
             applyMatchMetadata(data);
+            isMetaLoading = false;
+            metaLoadFailed = false;
+            renderMetaCompactPreview();
+            syncMetaEditorDisclosure({ fromUser: false });
         } catch (err) {
             if (reqSeq !== metadataRequestSeq || selectedMovie !== expectedMovie) return;
+            isMetaLoading = false;
+            metaLoadFailed = true;
+            renderMetaCompactPreview();
+            syncMetaEditorDisclosure({ fromUser: false });
             if (queueActive) {
                 queueCurrentError = "Metadaten-Abruf fehlgeschlagen";
                 if (queueItems[queueIndex]) queueItems[queueIndex].hadError = true;
@@ -4462,11 +4659,16 @@ export function createFilmWizard(options = {}) {
             fsk: movie.fsk ?? "",
             genres: movie.genres ?? [],
         }, true, { loadedFields: initialLoaded });
+        resetMetaEditorDisclosureState();
+        const willFetchMeta = Boolean(fetchMeta && fetchFn && selectedMovie.provider !== "manual");
+        isMetaLoading = willFetchMeta;
+        renderMetaCompactPreview();
+        syncMetaEditorDisclosure({ fromUser: false });
         currentMatchSuggestions = null;
         currentMatchExtra = { keywords: [], title_en: "", plot_en: "" };
         syncCollectionsMatchContext();
         goToStep(2);
-        if (fetchMeta && selectedMovie.provider !== "manual") {
+        if (willFetchMeta) {
             await loadMovieMetadata(selectedMovie, reqSeq);
         }
     }
@@ -4706,6 +4908,9 @@ export function createFilmWizard(options = {}) {
         resetArtworkState();
         switchArtworkTab("poster");
         nfoEditor.clearProviderComparison();
+        resetMetaEditorDisclosureState();
+        renderMetaCompactPreview();
+        syncMetaEditorDisclosure({ fromUser: false });
         tmdbCollectionApplySeq += 1;
         isApplyingTmdbCollection = false;
         if (tmdbCollectionApplyBtn) tmdbCollectionApplyBtn.disabled = false;
@@ -4830,6 +5035,9 @@ export function createFilmWizard(options = {}) {
             true,
             { loadedFields: initialQuery ? ["title"] : [] }
         );
+        resetMetaEditorDisclosureState();
+        renderMetaCompactPreview();
+        syncMetaEditorDisclosure({ fromUser: false });
         renderQueueHeader();
         goToStep(1);
         updateExecuteButtonState();
@@ -4956,6 +5164,9 @@ export function createFilmWizard(options = {}) {
             true,
             { loadedFields: initialQuery ? ["title"] : [] }
         );
+        resetMetaEditorDisclosureState();
+        renderMetaCompactPreview();
+        syncMetaEditorDisclosure({ fromUser: false });
         goToStep(1);
         updateExecuteButtonState();
         modalOverlay.classList.remove("hidden");
@@ -5080,6 +5291,7 @@ export function createFilmWizard(options = {}) {
                 successfulProviders.clear();
                 nfoEditor.clearProviderComparison();
                 resetArtworkState();
+                resetMetaEditorDisclosureState();
                 if (selectedInfo) selectedInfo.textContent = selectedMovie.name;
                 if (providerBadge) {
                     providerBadge.textContent = "Metadaten manuell eintragen";
@@ -5090,6 +5302,8 @@ export function createFilmWizard(options = {}) {
                     true,
                     { loadedFields: ["title"] }
                 );
+                renderMetaCompactPreview();
+                syncMetaEditorDisclosure({ fromUser: false });
             }
             return goToStep(2);
         }
@@ -5105,6 +5319,7 @@ export function createFilmWizard(options = {}) {
         if (isExecutingProcess) return currentStep;
         if (currentStep === 2) {
             nfoEditor.resetToInitial();
+            renderMetaCompactPreview();
             return goToStep(3);
         }
         if (currentStep === 3) {
@@ -5153,6 +5368,18 @@ export function createFilmWizard(options = {}) {
     bindClick(artworkSearchBtn, () => triggerManualArtworkSearch());
     bindClick(artworkLocalResetBtn, () => resetToLocalDokuArtwork());
     bindClick(retryBtn, () => typeof lastRetryAction === "function" && lastRetryAction());
+    bindClick(metaToggleBtn, () => {
+        syncMetaEditorDisclosure({ fromUser: true });
+        renderMetaCompactPreview();
+        if (!metaEditorExpanded) {
+            metaToggleBtn?.focus?.();
+        }
+    });
+    bindClick(metaCompactFskMissing, () => {
+        syncMetaEditorDisclosure({ fromUser: true, forceExpanded: true });
+        renderMetaCompactPreview();
+        getEl("mw-wizard-nfo-fsk")?.focus?.();
+    });
 
     if (artworkSearchInputEl && typeof artworkSearchInputEl.addEventListener === "function") {
         artworkSearchInputEl.addEventListener("keydown", (e) => {

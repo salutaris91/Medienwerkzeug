@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=172">
+    <link rel="stylesheet" href="style.css?v=173">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -2425,7 +2425,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=172"></script>
+    <script type="module" src="app.js?v=173"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -3089,6 +3089,19 @@ group_add:
                         <span id="mw-wizard-provider-badge" class="mw-wizard-badge"></span>
                     </div>
                     <div id="mw-wizard-duration-check" class="mw-wizard-duration-check hidden" role="status" aria-live="polite"></div>
+                    <div id="mw-wizard-meta-compact-card" class="mw-wizard-meta-compact-card" aria-label="Metadaten-Vorschau">
+                        <div class="mw-wizard-meta-compact-top">
+                            <div class="mw-wizard-meta-compact-facts">
+                                <span id="mw-wizard-meta-compact-title" class="mw-wizard-meta-compact-title"></span>
+                                <span id="mw-wizard-meta-compact-fsk" class="mw-wizard-meta-compact-pill hidden"></span>
+                                <button type="button" id="mw-wizard-meta-compact-fsk-missing" class="mw-wizard-meta-compact-pill mw-wizard-meta-compact-pill-warn hidden">FSK fehlt · ergänzen</button>
+                                <span id="mw-wizard-meta-compact-genres" class="mw-wizard-meta-compact-genres hidden"></span>
+                            </div>
+                            <span id="mw-wizard-meta-compact-edit-label" class="mw-wizard-meta-compact-edit-label hidden">Metadaten bearbeiten</span>
+                            <button type="button" id="mw-wizard-meta-toggle-btn" class="btn btn-secondary btn-sm mw-wizard-meta-toggle-btn" aria-expanded="false" aria-controls="mw-wizard-nfo-editor-container">Metadaten bearbeiten ▾</button>
+                        </div>
+                        <p id="mw-wizard-meta-compact-plot" class="mw-wizard-meta-compact-plot hidden"></p>
+                    </div>
                     <div id="mw-wizard-nfo-editor-container" class="mw-wizard-editor-host"></div>
                     <div id="mw-wizard-tmdb-collection-banner" class="mw-wizard-tmdb-collection-banner hidden" role="status" aria-live="polite">
                         <span id="mw-wizard-tmdb-collection-text" class="mw-wizard-tmdb-collection-text"></span>
