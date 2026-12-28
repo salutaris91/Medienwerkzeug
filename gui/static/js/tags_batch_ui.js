@@ -201,7 +201,14 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const setErr = (m) => { if (errBox) { const t = String(m || '').trim(); errBox.textContent = t; errBox.classList?.toggle?.('hidden', !t); } };
   const setLimitInfo = (m) => { if (limitInfoBox) { const t = String(m || '').trim(); limitInfoBox.textContent = t; limitInfoBox.classList?.toggle?.('hidden', !t); } };
   const setSkippedStatus = (m) => { if (skippedStatusBox) { const t = String(m || '').trim(); skippedStatusBox.textContent = t; skippedStatusBox.classList?.toggle?.('hidden', !t); } };
-  const clearPagerConfirm = () => { pendingPreviewAction = null; lastPagerBtn = null; if (pagerConfirmText) pagerConfirmText.textContent = ''; pagerConfirmBox?.classList?.add?.('hidden'); };
+  const clearPagerConfirm = ({ cancelled = true } = {}) => {
+    const act = pendingPreviewAction;
+    pendingPreviewAction = null; lastPagerBtn = null;
+    if (pagerConfirmText) pagerConfirmText.textContent = '';
+    pagerConfirmBox?.classList?.add?.('hidden');
+    if (btnPagerConfirmNo) btnPagerConfirmNo.textContent = 'Bleiben';
+    if (cancelled && typeof act?.onCancel === 'function') act.onCancel();
+  };
   const dismissPagerConfirm = ({ restoreFocus = false } = {}) => { const b = lastPagerBtn; clearPagerConfirm(); if (restoreFocus) foc(b || btnNextPg || btnPrevPg); };
   const clearRemoveConfirm = () => { pendingRemoveConfirm = false; if (remConfirmText) remConfirmText.textContent = ''; remConfirmBox?.classList?.add?.('hidden'); };
   const clearConfirms = () => { clearPagerConfirm(); clearRemoveConfirm(); };
@@ -249,6 +256,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       countPrebookedBtn.disabled = mode !== 'preview' || busy;
       countPrebookedBtn.setAttribute('aria-pressed', String(active));
       countPrebookedBtn.classList?.toggle?.('is-active', active);
+      const pbTxt = countPrebookedBtn.textContent || `Vorgemerkt: ${prebookedCount}`;
+      countPrebookedBtn.setAttribute('title', active
+        ? 'Filter „Nur Vorgemerkte“ aufheben und wieder alle Titel zeigen'
+        : 'Klicken, um nur vorgemerkte Titel (über FSK-Grenze) anzuzeigen');
+      countPrebookedBtn.setAttribute('aria-label', active
+        ? `${pbTxt} — Filter „Nur Vorgemerkte“ aufheben`
+        : `${pbTxt} — nur vorgemerkte Titel filtern`);
     }
     if (btnPrebookedFlt) {
       const show = mode === 'preview' && (prebookedCount > 0 || curServerOnlyPrebooked);
@@ -256,9 +270,15 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       btnPrebookedFlt.textContent = `Nur Vorgemerkte (${prebookedCount})`;
       btnPrebookedFlt.setAttribute('aria-pressed', String(active));
       btnPrebookedFlt.classList?.toggle?.('is-active', active);
+      btnPrebookedFlt.setAttribute('title', active
+        ? 'Filter „Nur Vorgemerkte“ aufheben'
+        : 'Nur Titel anzeigen, die trotz höherer FSK dieses Tag vorgemerkt haben');
       btnPrebookedFlt.disabled = busy;
     }
   };
+  const getFskServerSearchLabel = (scope = lastRes?.scope || lastPl?.scope || scSel?.value || 'all_categories') => (
+    scope === 'all_categories' ? 'In gesamter Bibliothek danach suchen' : 'Im gesamten Bereich danach suchen'
+  );
   const syncFskServerSearchBtn = () => {
     if (!btnFskServerSearch) return;
     if (mode !== 'preview' || !lastRes) { btnFskServerSearch.classList?.add?.('hidden'); return; }
@@ -267,8 +287,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     btnFskServerSearch.classList?.toggle?.('hidden', !show);
     if (!show) return;
     const isCancel = curServerFskFilter !== 'all' && (flt.fsk === curServerFskFilter || flt.fsk === 'all');
-    btnFskServerSearch.textContent = isCancel ? 'FSK-Gesamtsuche aufheben' : 'In gesamter Bibliothek danach suchen';
-    btnFskServerSearch.setAttribute('aria-pressed', String(isCancel));
+    btnFskServerSearch.textContent = isCancel ? 'FSK-Gesamtsuche aufheben' : getFskServerSearchLabel();
+    btnFskServerSearch.removeAttribute?.('aria-pressed');
     btnFskServerSearch.classList?.toggle?.('is-active', isCancel);
     btnFskServerSearch.disabled = busy;
   };
@@ -333,8 +353,10 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const setCounts = (s = null) => {
     const nfoWarn = (s?.applied_nfo_warning ?? 0) + (s?.removed_nfo_warning ?? 0);
     const prebookedCnt = Number(s?.prebooked_total ?? s?.prebooked ?? 0);
-    const missingFskCnt = Number(s?.missing_fsk_total ?? s?.missing_fsk ?? 0);
+    const pagePrebookedCnt = Number(s?.prebooked ?? 0);
+    const missingFskRaw = Number(s?.missing_fsk_total ?? s?.missing_fsk ?? 0);
     const otherRatingCnt = Number(s?.other_rating_total ?? s?.other_rating ?? 0);
+    const unratedFskCnt = Math.max(0, missingFskRaw - otherRatingCnt);
     const rows = [
       ['will-add', mode === 'apply' ? 'Ergänzt' : 'Ohne Tag', Number(mode === 'apply' ? ((s?.applied ?? 0) + (s?.applied_nfo_warning ?? 0)) : (s?.will_add ?? 0))],
       ['removed', 'Entfernt', Number((s?.removed ?? 0) + (s?.removed_nfo_warning ?? 0))],
@@ -346,7 +368,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       ['nfo-warning', 'NFO-Hinweise', Number(nfoWarn)],
       ['error', 'Fehler', Number(s?.error ?? 0)],
       ['prebooked', 'Vorgemerkt', prebookedCnt],
-      ['missing-fsk', 'Ohne FSK', missingFskCnt],
+      ['missing-fsk', 'Ohne FSK', unratedFskCnt],
       ['other-rating', 'Andere Einstufung', otherRatingCnt],
     ];
     let anyVisible = false;
@@ -354,7 +376,9 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       const e = tb(`count-${k}`);
       if (!e) return;
       const show = Boolean(s) && n > 0;
-      e.textContent = `${l}: ${s ? n : 0}`;
+      e.textContent = k === 'prebooked' && s && prebookedCnt > pagePrebookedCnt
+        ? `${l}: ${n} gesamt`
+        : `${l}: ${s ? n : 0}`;
       e.classList?.toggle?.('hidden', !show);
       if (show) anyVisible = true;
     });
@@ -434,7 +458,11 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       return;
     }
     if (skippedSummary) skippedSummary.textContent = `Beim letzten Mal übersprungen (${list.length})`;
-    if (skippedHint) skippedHint.textContent = `Lokal für ‚${tag}‘ gemerkt — Emby und NFOs bleiben unberührt.`;
+    const activeScope = lastRes?.scope || lastPl?.scope || scSel?.value || 'all_categories';
+    const allHint = activeScope !== 'profile_gap' && curPresence === 'all'
+      ? ' Automatisches Ausblenden greift in „Nur ohne dieses Tag“ und im Familien-Check.'
+      : '';
+    if (skippedHint) skippedHint.textContent = `Lokal für ‚${tag}‘ gemerkt — Emby und NFOs bleiben unberührt.${allHint}`;
     if (btnRestoreAllSkipped) btnRestoreAllSkipped.disabled = busy;
     if (skippedList) {
       skippedList.innerHTML = '';
@@ -466,8 +494,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     [...(res?.summary?.available_genres || []), ...items.flatMap((i) => i?.genres || [])].forEach((g) => { const c = cln(g); if (c && !gm.has(c.toLowerCase())) gm.set(c.toLowerCase(), c); });
     return [...gm.values()];
   };
-  const getEmptyPreviewText = ({ allLen, visLen, hiddenFsk, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi }) => {
-    if (allLen && !visLen) return 'Keine Treffer für die Filter.';
+  const getEmptyPreviewText = ({ allLen, visLen, isPaged, fskFlt, serverFsk, scope, hiddenFsk, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi }) => {
+    if (allLen && !visLen) {
+      if (isPaged && fskFlt && fskFlt !== 'all' && serverFsk === 'all') {
+        return `Keine Treffer für diese FSK-Auswahl im aktuellen 200er-Block-Ausschnitt — links „${getFskServerSearchLabel(scope)}“ nutzen, um alle Blöcke zu durchsuchen.`;
+      }
+      return 'Keine Treffer für die Filter.';
+    }
     if (allLen) return 'Keine Filme oder Serien gefunden.';
     if (hiddenFsk > 0 && hiddenNotPrebooked > 0) {
       return 'Keine vorgemerkten Titel für die gewählte FSK-Stufe gefunden. Über „FSK-Gesamtsuche aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
@@ -558,13 +591,16 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       }
       if (selCnt) {
         const scopeBlk = isPaged ? ' im Block' : '';
+        const skipPlanN = rememberSkipped ? visDeselected.length : 0;
         if (allS.length > 0 && removeIds.size === 0) {
           const parts = [];
           if (isF) parts.push(`${vis.length} von ${all.length} sichtbar`);
           if (hid > 0) parts.push(`${hid} ausgefiltert`);
           selCnt.textContent = selIds.size > 0
             ? `Geplant: +${selIds.size} von ${allS.length}${scopeBlk} zum Ergänzen gewählt${parts.length ? ` (${parts.join(' · ')})` : ''}`
-            : `0 von ${allS.length}${scopeBlk} zum Ergänzen gewählt${parts.length ? ` (${parts.join(' · ')})` : ''}`;
+            : (skipPlanN > 0
+              ? `Geplant: ${skipPlanN === 1 ? '1 Titel' : `${skipPlanN} Titel`} lokal als übersprungen merken${parts.length ? ` (${parts.join(' · ')})` : ''}`
+              : `0 von ${allS.length}${scopeBlk} zum Ergänzen gewählt${parts.length ? ` (${parts.join(' · ')})` : ''}`);
         } else if (allS.length === 0 && allR.length > 0) {
           const rParts = [];
           if (isF) rParts.push(`${vis.length} von ${all.length} sichtbar`);
@@ -598,6 +634,10 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const emptyText = getEmptyPreviewText({
       allLen: all.length,
       visLen: vis.length,
+      isPaged,
+      fskFlt: flt.fsk,
+      serverFsk: curServerFskFilter,
+      scope: lastRes.scope || lastPl?.scope || scSel?.value || 'all_categories',
       hiddenFsk,
       hiddenNotPrebooked,
       hiddenSkipped,
@@ -800,13 +840,15 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
           else if (removeIds.size > 0) pagerConfirmText.textContent = `Entfernen-Markierung in Block ${blockNum} geht beim Blockwechsel verloren — trotzdem wechseln?`;
           else pagerConfirmText.textContent = `Manuelle Auswahl in Block ${blockNum} geht beim Blockwechsel verloren — trotzdem wechseln?`;
         } else {
-          if (removeIds.size > 0 && selectionManual) pagerConfirmText.textContent = 'Auswahl und Entfernen-Markierung gehen beim serverseitigen Neuladen verloren — trotzdem fortfahren?';
-          else if (removeIds.size > 0) pagerConfirmText.textContent = 'Entfernen-Markierung geht beim serverseitigen Neuladen verloren — trotzdem fortfahren?';
-          else pagerConfirmText.textContent = 'Manuelle Auswahl geht beim serverseitigen Neuladen verloren — trotzdem fortfahren?';
+          if (removeIds.size > 0 && selectionManual) pagerConfirmText.textContent = 'Auswahl und Entfernen-Markierung gehen beim Neuladen der Liste verloren — trotzdem fortfahren?';
+          else if (removeIds.size > 0) pagerConfirmText.textContent = 'Entfernen-Markierung geht beim Neuladen der Liste verloren — trotzdem fortfahren?';
+          else pagerConfirmText.textContent = 'Manuelle Auswahl geht beim Neuladen der Liste verloren — trotzdem fortfahren?';
         }
       }
+      if (btnPagerConfirmNo) btnPagerConfirmNo.textContent = isPager ? 'Bleiben' : 'Auswahl behalten';
       if (btnPagerConfirmYes) btnPagerConfirmYes.textContent = isPager ? 'Ja, Block wechseln' : 'Ja, neu laden';
       pagerConfirmBox?.classList?.remove?.('hidden');
+      pagerConfirmBox?.scrollIntoView?.({ block: 'nearest' });
       foc(btnPagerConfirmNo);
       return null;
     }
@@ -841,7 +883,11 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const tag = getSingleTargetTag(lastRes);
     if (!tag) return null;
     const payload = restoreAll ? { tag, restore_all: true } : { tag, emby_ids: embyIds };
+    const prevBtns = skippedList ? Array.from(skippedList.querySelectorAll?.('.mw-tb-restore-btn') || []) : [];
+    const clickedId = !restoreAll && Array.isArray(embyIds) && embyIds.length === 1 ? String(embyIds[0]) : '';
+    const prevIdx = clickedId ? prevBtns.findIndex((b) => b.getAttribute?.('data-restore-skipped-id') === clickedId) : -1;
     let shouldReload = false;
+    let restoredWithoutReload = false;
     let result = null;
     setErr('');
     setBusy(true);
@@ -861,11 +907,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       if (!hasUnsaved) {
         shouldReload = true;
       } else {
+        restoredWithoutReload = true;
         renderSkippedDisclosure(nextSkipped, tag);
         const restoredN = Number(j.restored ?? (restoreAll ? 1 : (embyIds?.length || 1)));
+        const verb = restoredN === 1 ? 'erscheint' : 'erscheinen';
         setSkippedStatus(
           restoreAll
-            ? `${restoredN === 1 ? '1 übersprungener Titel wurde' : `Alle ${restoredN} übersprungenen Titel wurden`} zurückgeholt — erscheint bei der nächsten Vorschau wieder (aktuelle Markierungen bleiben erhalten).`
+            ? `${restoredN === 1 ? '1 übersprungener Titel wurde' : `Alle ${restoredN} übersprungenen Titel wurden`} zurückgeholt — ${verb} bei der nächsten Vorschau wieder (aktuelle Markierungen bleiben erhalten).`
             : `${title ? `‚${title}‘` : 'Titel'} wurde zurückgeholt — erscheint bei der nächsten Vorschau wieder (aktuelle Markierungen bleiben erhalten).`
         );
       }
@@ -882,6 +930,18 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
         fskFilter: curServerFskFilter !== 'all' ? curServerFskFilter : undefined,
         keepFilters: true,
       });
+    } else if (restoredWithoutReload) {
+      const nextBtns = skippedList ? Array.from(skippedList.querySelectorAll?.('.mw-tb-restore-btn') || []) : [];
+      const detailsVisible = Boolean(skippedDetails && !skippedDetails.classList?.contains?.('hidden'));
+      if (detailsVisible && nextBtns.length > 0) {
+        foc(nextBtns[prevIdx >= 0 ? Math.min(prevIdx, nextBtns.length - 1) : 0]);
+      } else if (detailsVisible && skippedSummary) {
+        foc(skippedSummary);
+      } else if (skippedStatusBox && !skippedStatusBox.classList?.contains?.('hidden')) {
+        foc(skippedStatusBox);
+      } else {
+        foc(prevBtn);
+      }
     }
     return result;
   }
@@ -925,6 +985,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       if (remConfirmText) remConfirmText.textContent = `Tag ‚${tagName}‘ bei ${remPart}${hidPart} wirklich entfernen?${addPart} Fremde Tags bleiben unberührt.`;
       if (btnRemConfirmYes) btnRemConfirmYes.textContent = nAdd > 0 ? 'Ja, Änderungen anwenden' : 'Ja, Tag entfernen';
       remConfirmBox?.classList?.remove?.('hidden');
+      remConfirmBox?.scrollIntoView?.({ block: 'nearest' });
       foc(btnRemConfirmNo);
       return null;
     }
@@ -969,18 +1030,44 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   $('btn-tags-batch-gap-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-gap-manage')));
   gapProfSel?.addEventListener('change', () => { updateGapHint(); inv(); });
   gapCatSel?.addEventListener('change', () => inv());
-  [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change'], [fltFsk, 'fsk', 'change']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { clearConfirms(); flt[k] = el.value || 'all'; syncAutoSelection(); renderView(); }));
+  [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { clearConfirms(); flt[k] = el.value || 'all'; syncAutoSelection(); renderView(); }));
+  fltFsk?.addEventListener('change', () => {
+    const nextFsk = fltFsk.value || 'all';
+    const prevFsk = flt.fsk;
+    if (mode === 'preview' && curServerFskFilter !== 'all' && nextFsk === 'all') {
+      requestPreviewReload({
+        type: 'server_filter',
+        offset: 0,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: 'all',
+        keepFilters: true,
+        nextLocalFsk: 'all',
+        triggerBtn: fltFsk,
+        onCancel: () => {
+          flt.fsk = prevFsk;
+          if (fltFsk) fltFsk.value = prevFsk;
+          syncFskServerSearchBtn();
+        },
+      });
+      return;
+    }
+    clearConfirms();
+    flt.fsk = nextFsk;
+    syncAutoSelection();
+    renderView();
+  });
   fltQ?.addEventListener('input', () => { clearConfirms(); flt.query = fltQ.value || ''; renderView(); });
   countPrebookedBtn?.addEventListener('click', () => togglePrebookedFilter(countPrebookedBtn));
   btnPrebookedFlt?.addEventListener('click', () => togglePrebookedFilter(btnPrebookedFlt));
   btnFskServerSearch?.addEventListener('click', () => {
     if (mode !== 'preview' || !lastRes || busy) return;
     const isCancel = curServerFskFilter !== 'all' && (flt.fsk === curServerFskFilter || flt.fsk === 'all');
+    const onlyPb = isOnlyPrebookedActive();
     if (isCancel) {
       requestPreviewReload({
         type: 'server_filter',
         offset: 0,
-        onlyPrebooked: curServerOnlyPrebooked ? true : undefined,
+        onlyPrebooked: onlyPb,
         fskFilter: 'all',
         keepFilters: true,
         nextLocalFsk: 'all',
@@ -990,7 +1077,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       requestPreviewReload({
         type: 'server_filter',
         offset: 0,
-        onlyPrebooked: curServerOnlyPrebooked ? true : undefined,
+        onlyPrebooked: onlyPb,
         fskFilter: flt.fsk,
         keepFilters: true,
         triggerBtn: btnFskServerSearch,
@@ -1079,7 +1166,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     requestPreviewReload({
       type: 'pager',
       offset: nextOff,
-      onlyPrebooked: curServerOnlyPrebooked,
+      onlyPrebooked: isOnlyPrebookedActive(),
       fskFilter: curServerFskFilter,
       keepFilters: true,
       triggerBtn: b,
@@ -1088,7 +1175,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   btnPagerConfirmYes?.addEventListener('click', () => {
     if (!pendingPreviewAction) return;
     const action = pendingPreviewAction;
-    clearPagerConfirm();
+    clearPagerConfirm({ cancelled: false });
     executePreviewAction(action);
   });
   btnPagerConfirmNo?.addEventListener('click', () => dismissPagerConfirm({ restoreFocus: true }));

@@ -158,7 +158,7 @@ test('E2-AK1: Native prebooked button, filter toggle, independent FSK combo, pre
   serverMode = 'paged';
   $('btn-tags-batch-preview').dispatchEvent('click'); await tick();
   assert.deepEqual([reqs.at(-1).b.only_prebooked, reqs.at(-1).b.fsk_filter], [undefined, undefined]);
-  assert.equal(pbStat.textContent, 'Vorgemerkt: 3');
+  assert.equal(pbStat.textContent, 'Vorgemerkt: 3 gesamt');
   $('btn-tags-batch-prebooked-filter').dispatchEvent('click'); await tick();
   assert.equal(reqs.at(-1).b.only_prebooked, true);
   assert.equal($('tags-batch-pager').classList.contains('hidden'), true);
@@ -168,7 +168,8 @@ test('E2-AK1: Native prebooked button, filter toggle, independent FSK combo, pre
   const reqsBeforeOff = reqs.length;
   $('btn-tags-batch-prebooked-filter').dispatchEvent('click'); await tick();
   assert.deepEqual([reqs.length, $('tags-batch-pager').classList.contains('hidden'), $('tags-batch-pager-confirm').classList.contains('hidden')], [reqsBeforeOff, true, false]);
-  assert.match($('tags-batch-pager-confirm-text').textContent, /serverseitigen Neuladen/);
+  assert.match($('tags-batch-pager-confirm-text').textContent, /Neuladen der Liste/);
+  assert.equal($('btn-tags-batch-pager-confirm-no').textContent, 'Auswahl behalten');
   $('btn-tags-batch-pager-confirm-yes').dispatchEvent('click'); await tick();
   assert.equal(reqs.at(-1).b.only_prebooked, undefined);
 
@@ -278,21 +279,24 @@ test('E2-AK2: Grouped FSK dropdown, exact/other/unrated filter, Andere pill (XSS
   fskSel.value = 'eq:16'; fskSel.dispatchEvent('change');
   assert.deepEqual([reqs.length, $('btn-tags-batch-fsk-server-search').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').textContent], [reqsBeforeChange, false, 'In gesamter Bibliothek danach suchen']);
 
-  // Trigger server FSK search returning 0 items -> filter bar stays OPEN & button offers cancel!
+  // Trigger server FSK search returning 0 items -> filter bar stays OPEN & button offers cancel without aria-pressed!
   respMode = 'empty_fsk';
   $('btn-tags-batch-fsk-server-search').dispatchEvent('click'); await tick();
   assert.equal(reqs.at(-1).b.fsk_filter, 'eq:16');
-  assert.deepEqual([$('tags-batch-filters').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').textContent], [false, false, 'FSK-Gesamtsuche aufheben']);
+  assert.deepEqual([$('tags-batch-filters').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').textContent, $('btn-tags-batch-fsk-server-search').getAttribute('aria-pressed')], [false, false, 'FSK-Gesamtsuche aufheben', null]);
   assert.match($('tags-batch-list').textContent, /FSK-Stufe/);
 
-  // Changing dropdown to another FSK value switches button back to search
+  // Changing dropdown to another FSK value switches button back to search; changing to 'all' cancels server FSK search directly!
   fskSel.value = 'other'; fskSel.dispatchEvent('change');
   assert.equal($('btn-tags-batch-fsk-server-search').textContent, 'In gesamter Bibliothek danach suchen');
-  fskSel.value = 'all'; fskSel.dispatchEvent('change');
-  assert.equal($('btn-tags-batch-fsk-server-search').textContent, 'FSK-Gesamtsuche aufheben');
-
-  // Cancel server FSK search reloads unfiltered
   respMode = 'paged';
+  fskSel.value = 'all'; fskSel.dispatchEvent('change'); await tick();
+  assert.deepEqual([reqs.at(-1).b.fsk_filter, fskSel.value], [undefined, 'all']);
+
+  // Cancel server FSK search via button reloads unfiltered
+  fskSel.value = 'eq:16'; fskSel.dispatchEvent('change');
+  $('btn-tags-batch-fsk-server-search').dispatchEvent('click'); await tick();
+  assert.equal(reqs.at(-1).b.fsk_filter, 'eq:16');
   $('btn-tags-batch-fsk-server-search').dispatchEvent('click'); await tick();
   assert.deepEqual([reqs.at(-1).b.fsk_filter, fskSel.value], [undefined, 'all']);
 
@@ -568,4 +572,172 @@ test('E2-AK5: 5-theme WCAG-AA CSS, strict forced-colors, ?v=167 sync, project in
   // ROADMAP #129 marked erledigt
   const rm = rd('ROADMAP.md');
   assert.match(rm.slice(rm.indexOf('## 129.')), /- \[x\] \*\*Status:\*\* erledigt/);
+});
+
+test('E3-AK1 & E3-AK2: Prebooked preservation on FSK search/pager, non-double-counted FSK status, scope-aware labels, dropdown cancel-revert & paged empty hint', async () => {
+  invalidateEmbyTagsCache();
+  const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id), reqs = [];
+  let modeCfg = 'paged_local_pb';
+  const ctrl = initTagsBatchUI({
+    doc, getSettings: () => baseCfg,
+    fetch: async (u, o = {}) => {
+      const b = o.body ? JSON.parse(o.body) : null; reqs.push({ u, b });
+      if (u === '/api/collections') return ok({ collections: [{ id: 'c1', name: 'Kids', items: [{}] }] });
+      if (u === '/api/emby/tags') return ok({ ok: true, emby_available: true, tags: ['kind-leon'] });
+      if (u.endsWith('/preview')) {
+        if (modeCfg === 'all_other') {
+          return ok(mkRes([mkItem('US', 'movie', 'u1', 'already_present', null, { other_rating: true, raw_rating: 'PG-13' })], {
+            missing_fsk: 5, missing_fsk_total: 5, other_rating: 5, other_rating_total: 5, prebooked: 1, prebooked_total: 1,
+          }));
+        }
+        const isSmallFiltered = b?.fsk_filter === 'eq:16' && !b?.only_prebooked;
+        return ok(mkRes([
+          mkItem('Kind 6', 'movie', 'm1', 'already_present', 6),
+          mkItem('Vorgemerkt 16', 'movie', 'm2', 'already_present', 16, { prebooked: true }),
+        ], {
+          total_found: isSmallFiltered ? 2 : 240, has_more: !isSmallFiltered && !b?.offset, offset: b?.offset || 0,
+          prebooked: 1, prebooked_total: 1,
+          missing_fsk: 2, missing_fsk_total: 5, other_rating: 1, other_rating_total: 2,
+          only_prebooked: Boolean(b?.only_prebooked), fsk_filter: b?.fsk_filter || 'all',
+        }, { scope: b?.scope || 'collection' }));
+      }
+      return ok({});
+    },
+  });
+
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  $('tags-batch-scope-select').value = 'collection'; $('tags-batch-scope-select').dispatchEvent('change');
+  $('tags-batch-collection-select').value = 'c1';
+  ctrl.setSelectedTags(['kind-leon']);
+  await ctrl.runPreview();
+
+  // E3-AK2.1: missing_fsk_total (5) - other_rating_total (2) = 3; prebooked_total (1) === prebooked (1) -> no 'gesamt'
+  assert.deepEqual([
+    $('tags-batch-count-missing-fsk').textContent,
+    $('tags-batch-count-other-rating').textContent,
+    $('tags-batch-count-prebooked').textContent,
+  ], ['Ohne FSK: 3', 'Andere Einstufung: 2', 'Vorgemerkt: 1']);
+
+  // E3-AK2.2 & E3-AK2.4: scope !== 'all_categories' -> 'Im gesamten Bereich danach suchen', empty paged FSK filter points to 200er-Block & left button
+  $('tags-batch-filter-fsk').value = 'eq:18'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  assert.deepEqual([
+    $('btn-tags-batch-fsk-server-search').textContent,
+    $('btn-tags-batch-fsk-server-search').getAttribute('aria-pressed'),
+  ], ['Im gesamten Bereich danach suchen', null]);
+  assert.match($('tags-batch-list').textContent, /200er-Block.*Im gesamten Bereich danach suchen/);
+
+  // E3-AK1.2: Toggle 'Nur Vorgemerkte' (on paged, awaits server reload), then trigger FSK server search -> preserves only_prebooked: true!
+  $('tags-batch-filter-fsk').value = 'eq:16'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  $('btn-tags-batch-prebooked-filter').dispatchEvent('click'); await tick();
+  $('btn-tags-batch-fsk-server-search').dispatchEvent('click'); await tick();
+  assert.deepEqual([reqs.at(-1).b.fsk_filter, reqs.at(-1).b.only_prebooked], ['eq:16', true]);
+  assert.equal($('btn-tags-batch-fsk-server-search').getAttribute('aria-pressed'), null);
+
+  // Cancel FSK server search via button ALSO preserves only_prebooked: true (even when flt.onlyPrebooked was toggled locally on a single-block filtered result)!
+  await ctrl.runPreview({ offset: 0, onlyPrebooked: false, fskFilter: 'eq:16', keepFilters: true });
+  $('btn-tags-batch-prebooked-filter').dispatchEvent('click'); await tick();
+  $('btn-tags-batch-fsk-server-search').dispatchEvent('click'); await tick();
+  assert.deepEqual([reqs.at(-1).b.fsk_filter, reqs.at(-1).b.only_prebooked], [undefined, true]);
+
+  // Pager preserves active prebooked filter as well
+  await ctrl.runPreview({ offset: 0, onlyPrebooked: false, fskFilter: 'all', keepFilters: true });
+  $('btn-tags-batch-prebooked-filter').dispatchEvent('click'); await tick();
+  $('btn-tags-batch-next-page').dispatchEvent('click'); await tick();
+  assert.deepEqual([reqs.at(-1).b.offset, reqs.at(-1).b.only_prebooked], [200, true]);
+
+  // E3-AK2.3: Dropdown change to 'all' while server FSK search is active triggers confirm when manual selection exists, and cancelling reverts fltFsk.value!
+  await ctrl.runPreview({ offset: 0, onlyPrebooked: false, fskFilter: 'eq:16', keepFilters: true });
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-remove-id') === 'm2')[0].dispatchEvent('click');
+  const reqsBeforeAllDrop = reqs.length;
+  $('tags-batch-filter-fsk').value = 'all'; $('tags-batch-filter-fsk').dispatchEvent('change');
+  assert.deepEqual([reqs.length, $('tags-batch-pager-confirm').classList.contains('hidden'), $('btn-tags-batch-pager-confirm-no').textContent], [reqsBeforeAllDrop, false, 'Auswahl behalten']);
+  $('btn-tags-batch-pager-confirm-no').dispatchEvent('click');
+  assert.deepEqual([$('tags-batch-filter-fsk').value, $('btn-tags-batch-fsk-server-search').textContent], ['eq:16', 'FSK-Gesamtsuche aufheben']);
+
+  // E3-AK2.1: When all missing FSK items are other_rating, #tags-batch-count-missing-fsk stays hidden
+  modeCfg = 'all_other';
+  await ctrl.runPreview({ offset: 0, onlyPrebooked: false, fskFilter: 'all', keepFilters: false });
+  assert.deepEqual([$('tags-batch-count-missing-fsk').classList.contains('hidden'), $('tags-batch-count-other-rating').classList.contains('hidden')], [true, false]);
+});
+
+test('E3-AK3: Confirm scrollIntoView & labels, restoreSkipped plural/focus chain, prebooked hints, skip-only selCnt, all-mode hint & CSS E3 polish', async () => {
+  invalidateEmbyTagsCache();
+  const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
+  const scrollCalls = [];
+  $('tags-batch-pager-confirm').scrollIntoView = (o) => scrollCalls.push(['pager', o]);
+  $('tags-batch-remove-confirm').scrollIntoView = (o) => scrollCalls.push(['remove', o]);
+
+  let skippedStore = [
+    { emby_id: 'sk1', title: 'Eins', media_type: 'movie', fsk: 6, raw_rating: null, other_rating: false, skipped_at: '2026-12-27T20:00:00Z' },
+    { emby_id: 'sk2', title: 'Zwei', media_type: 'movie', fsk: 6, raw_rating: null, other_rating: false, skipped_at: '2026-12-27T20:05:00Z' },
+    { emby_id: 'sk3', title: 'Drei', media_type: 'movie', fsk: 6, raw_rating: null, other_rating: false, skipped_at: '2026-12-27T20:10:00Z' },
+  ];
+  const ctrl = initTagsBatchUI({
+    doc, getSettings: () => baseCfg,
+    fetch: async (u, o = {}) => {
+      const b = o.body ? JSON.parse(o.body) : null;
+      if (u === '/api/collections') return ok({ collections: [] });
+      if (u === '/api/emby/tags') return ok({ ok: true, emby_available: true, tags: ['kind-leon'] });
+      if (u.endsWith('/preview')) {
+        return ok(mkRes([
+          mkItem('Offen 1', 'movie', 'm1', 'will_add', 0),
+          mkItem('Vorhanden', 'movie', 'm2', 'already_present', 12, { prebooked: true }),
+        ], { total_found: 240, has_more: true, hidden_skipped: skippedStore.length, skipped_total_for_tag: skippedStore.length }, { skipped_items: skippedStore.slice() }));
+      }
+      if (u.endsWith('/skipped/restore')) {
+        if (b?.restore_all) {
+          const n = skippedStore.length; skippedStore = [];
+          return ok({ ok: true, tag: b.tag, restored: n, remaining: 0, skipped_items: [] });
+        }
+        const rmSet = new Set(b?.emby_ids || []);
+        const before = skippedStore.length;
+        skippedStore = skippedStore.filter((x) => !rmSet.has(x.emby_id));
+        return ok({ ok: true, tag: b.tag, restored: before - skippedStore.length, remaining: skippedStore.length, skipped_items: skippedStore.slice() });
+      }
+      return ok({});
+    },
+  });
+
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  ctrl.setSelectedTags(['kind-leon']);
+  $('btn-tags-batch-presence-all').dispatchEvent('click');
+  await ctrl.runPreview();
+
+  // E3-AK3.3 & E3-AK3.4: prebooked title/aria-label & all-mode skipped hint
+  assert.ok($('tags-batch-count-prebooked').getAttribute('title').length > 10);
+  assert.match($('tags-batch-count-prebooked').getAttribute('aria-label'), /Vorgemerkt: 1/);
+  assert.ok($('btn-tags-batch-prebooked-filter').getAttribute('title').length > 10);
+  assert.match($('tags-batch-skipped-hint').textContent, /Automatisches Ausblenden greift in „Nur ohne dieses Tag“ und im Familien-Check/);
+
+  // E3-AK3.1: Pager confirm uses 'Bleiben' + scrollIntoView; remove confirm calls scrollIntoView
+  $('tags-batch-list')._all((e) => e.getAttribute('data-batch-remove-id') === 'm2')[0].dispatchEvent('click');
+  $('btn-tags-batch-next-page').dispatchEvent('click');
+  assert.equal($('btn-tags-batch-pager-confirm-no').textContent, 'Bleiben');
+  await ctrl.runApply();
+  assert.deepEqual(scrollCalls, [['pager', { block: 'nearest' }], ['remove', { block: 'nearest' }]]);
+  $('btn-tags-batch-remove-confirm-no').dispatchEvent('click');
+
+  // E3-AK3.4: Skip-only selCnt text
+  $('btn-tags-batch-presence-missing').dispatchEvent('click');
+  await ctrl.runPreview();
+  const cbM1 = () => $('tags-batch-list')._all((e) => e.getAttribute('data-batch-item-id') === 'm1')[0];
+  cbM1().checked = false; cbM1().dispatchEvent('change');
+  $('tags-batch-remember-skipped').checked = true; $('tags-batch-remember-skipped').dispatchEvent('change');
+  assert.match($('tags-batch-selection-count').textContent, /^Geplant: 1 Titel lokal als übersprungen merken/);
+
+  // E3-AK3.2: Restore without reload -> focus goes to next .mw-tb-restore-btn, then on restore_all (2 items) plural 'erscheinen' & focus on #tags-batch-skipped-status (tabindex="-1")!
+  const firstRestoreBtn = $('tags-batch-skipped-list')._all((e) => e.getAttribute('data-restore-skipped-id') === 'sk1')[0];
+  firstRestoreBtn.dispatchEvent('click'); await tick();
+  assert.equal(doc.activeElement?.getAttribute('data-restore-skipped-id'), 'sk2');
+  $('btn-tags-batch-restore-all-skipped').dispatchEvent('click'); await tick();
+  assert.match($('tags-batch-skipped-status').textContent, /Alle 2 übersprungenen Titel wurden zurückgeholt — erscheinen/);
+  assert.deepEqual([$('tags-batch-skipped-status').getAttribute('tabindex'), doc.activeElement], ['-1', $('tags-batch-skipped-status')]);
+
+  // E3-AK3.5: CSS polish checks
+  const s129 = rd('gui/static/style.css').slice(rd('gui/static/style.css').indexOf('ROADMAP #129 Stapel-Tagging Feinschliff'));
+  assert.match(s129, /#tags-batch-count-prebooked\{[^}]*font:inherit;cursor:pointer;font-weight:600/);
+  assert.match(s129, /body\.theme-superfood-light\s+#modal-tags-batch-preview\s+#tags-batch-count-prebooked:hover:not\(:disabled\)\{background:#fef3c7;border-color:#d97706;filter:none\}/);
+  assert.match(s129, /@media\s*\(max-width:\s*640px\)[\s\S]*#btn-tags-batch-restore-all-skipped[\s\S]*\.mw-tb-remember-skipped\{min-height:36px\}/);
+  assert.match(s129, /@media\s*\(forced-colors:\s*active\)[\s\S]*#btn-tags-batch-restore-all-skipped\{background:ButtonFace;color:ButtonText/);
+  assert.match(s129, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.mw-tb-pill-other,[\s\S]*\.mw-tb-skipped-details\{background:Canvas;color:CanvasText/);
 });

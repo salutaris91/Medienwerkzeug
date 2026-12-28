@@ -518,7 +518,8 @@ class TestE1AK5Docs(unittest.TestCase):
             self.assertIn(token, api_md, f"Missing '{token}' in API.md")
         self.assertIn("## 129.", roadmap_md)
         sec129 = roadmap_md[roadmap_md.index("## 129."):]
-        self.assertIn("E1 Backend umgesetzt", sec129)
+        self.assertIn("E1 Backend", sec129)
+        self.assertIn("- [x] **Status:** erledigt", sec129)
 
 
 if __name__ == "__main__":
