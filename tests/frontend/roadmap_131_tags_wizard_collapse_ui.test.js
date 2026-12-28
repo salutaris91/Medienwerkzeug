@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=172';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=172';
+import { getStaticAssetVersion, importStaticModule } from './_cache_version.js';
+
+const { initTagsBatchUI } = await importStaticModule('js/tags_batch_ui.js');
+const { invalidateEmbyTagsCache } = await importStaticModule('js/tags_modal_ui.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -405,7 +407,7 @@ test('AK5: Zero-hit & error invariants keep setup open (never empty left col) an
   ], [false, true]);
 });
 
-test('AK6: Real-browser blur-safe focus on toggle after busy=false, ?v=172 sync, CSS forced-colors & mobile 36px, budget & ROADMAP #131', async () => {
+test('AK6: Real-browser blur-safe focus on toggle after busy=false, synchronous ?v=, CSS forced-colors & mobile 36px, budget & ROADMAP #131', async () => {
   invalidateEmbyTagsCache();
   const doc = minDom(batchHtml, { blurOnDisable: true }), $ = (id) => doc.getElementById(id);
   let busyDuringFocus = null;
@@ -449,8 +451,10 @@ test('AK6: Real-browser blur-safe focus on toggle after busy=false, ?v=172 sync,
       assert.equal(fs.readFileSync(f, 'utf8').includes('?v=168'), false, `Unexpected ?v=168 in ${f}`);
     }
   }
-  assert.match(html, /href="style\.css\?v=172"/);
-  assert.match(html, /src="app\.js\?v=172"/);
+  const v = getStaticAssetVersion();
+  assert.ok(Number(v) >= 169, `Expected ?v>=169, got ${v}`);
+  assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
+  assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
 
   // 7-file production line budget <= 7105 & nfo_editor.js <= 1073
   const prodFiles = ['gui/core/collections.py', 'gui/core/emby_connector.py', 'gui/core/emby_pending.py', 'gui/core/collection_artwork.py', 'gui/core/collection_matcher.py', 'gui/static/js/nfo_editor.js', 'gui/static/js/collections_ui.js'];

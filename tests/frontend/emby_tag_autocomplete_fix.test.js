@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as settingsUi from '../../gui/static/js/tags_settings_ui.js?v=172';
-import * as modalUi from '../../gui/static/js/tags_modal_ui.js?v=172';
-import { openTagsManageDialog, isTagsManageModalOpen } from '../../gui/static/js/tags_manage_ui.js?v=172';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=172';
+import { importStaticModule } from './_cache_version.js';
+
+const settingsUi = await importStaticModule('js/tags_settings_ui.js');
+const modalUi = await importStaticModule('js/tags_modal_ui.js');
+const { openTagsManageDialog, isTagsManageModalOpen } = await importStaticModule('js/tags_manage_ui.js');
+const { initTagsBatchUI } = await importStaticModule('js/tags_batch_ui.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');

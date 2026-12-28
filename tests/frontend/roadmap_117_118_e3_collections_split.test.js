@@ -5,8 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as nfoMod from '../../gui/static/js/nfo_editor.js';
-import * as colMod from '../../gui/static/js/collections_ui.js?v=172';
-import * as tagModalMod from '../../gui/static/js/tags_modal_ui.js?v=172';
+import { importStaticModule } from './_cache_version.js';
+
+const colMod = await importStaticModule('js/collections_ui.js');
+const tagModalMod = await importStaticModule('js/tags_modal_ui.js');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=172';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=172';
-import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=172';
+import { getStaticAssetVersion, importStaticModule } from './_cache_version.js';
+
+const { initTagsBatchUI } = await importStaticModule('js/tags_batch_ui.js');
+const { invalidateEmbyTagsCache } = await importStaticModule('js/tags_modal_ui.js');
+const nfoMod = await importStaticModule('js/nfo_editor.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -201,7 +203,7 @@ test('AK-F2: Select-visible, select-only-visible & single checkbox intentionally
   assert.deepEqual(applyBodies[1].emby_ids.slice().sort(), ['m0', 'm12']);
 });
 
-test('AK-F3: Skipped-marker ignores untouched above_profile_fsk items, prebooked controls hide at 0, tooltip & ?v=172/budget/ROADMAP #132 invariants', async () => {
+test('AK-F3: Skipped-marker ignores untouched above_profile_fsk items, prebooked controls hide at 0, tooltip & synchronous ?v=/budget/ROADMAP #132 invariants', async () => {
   invalidateEmbyTagsCache();
   const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
   const applyBodies = [];
@@ -263,7 +265,9 @@ test('AK-F3: Skipped-marker ignores untouched above_profile_fsk items, prebooked
     'Nur Titel anzeigen, die trotz höherer FSK dieses Tag bereits vorgemerkt haben',
   );
 
-  // (c) Zero ?v=169 leftovers in gui/static/, synchronous ?v=172, 7-file budget <= 7105 & ROADMAP #132 erledigt
+  // (c) Zero ?v=169 leftovers in gui/static/, synchronous ?v=, 7-file budget <= 7105 & ROADMAP #132 erledigt
+  const v = getStaticAssetVersion();
+  assert.ok(Number(v) >= 170, `Expected ?v>=170, got ${v}`);
   const walkStatic = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = path.join(dir, e.name);
     return e.isDirectory() ? walkStatic(p) : [p];
@@ -278,10 +282,10 @@ test('AK-F3: Skipped-marker ignores untouched above_profile_fsk items, prebooked
   const appImps = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const filmImps = [...film.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const swImps = [...sw.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.match(html, /href="style\.css\?v=172"/);
-  assert.match(html, /src="app\.js\?v=172"/);
-  assert.deepEqual([appImps.length, appImps.every((v) => v === '172'), filmImps.length, filmImps.every((v) => v === '172'), swImps.every((v) => v === '172')], [12, true, 3, true, true]);
-  assert.match(nfoUi, /tags_batch_ui\.js\?v=172/);
+  assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
+  assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
+  assert.deepEqual([appImps.length, appImps.every((ver) => ver === v), filmImps.length, filmImps.every((ver) => ver === v), swImps.every((ver) => ver === v)], [12, true, 3, true, true]);
+  assert.match(nfoUi, new RegExp(`tags_batch_ui\\.js\\?v=${v}`));
   assert.equal(Object.keys(nfoMod).filter((k) => k !== 'default').length, 32);
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
 

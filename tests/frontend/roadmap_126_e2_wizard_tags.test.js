@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nfoMod from '../../gui/static/js/nfo_editor.js';
-import { renderCollectionsPicker } from '../../gui/static/js/collections_ui.js?v=172';
+import { getStaticAssetVersion, importStaticModule } from './_cache_version.js';
 import { createFilmWizard } from '../../gui/static/js/film_wizard.js';
 import { createSeriesWizard } from '../../gui/static/js/series_wizard.js';
+
+const { renderCollectionsPicker } = await importStaticModule('js/collections_ui.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readRepo = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -75,9 +77,10 @@ function mockDom(html = '') {
 test('E2-AK1: Step-2 tightening, 1:1 DOM parity, opt-in compact collections & facade invariants', () => {
   const html = readRepo('gui/static/index.html'), app = readRepo('gui/static/app.js'), film = readRepo('gui/static/js/film_wizard.js'), sw = readRepo('gui/static/js/series_wizard.js'), nfo = readRepo('gui/static/js/nfo_editor.js');
   const imps = (s, re) => [...s.matchAll(re)].map((m) => m[1]);
+  const v = getStaticAssetVersion();
   const aI = imps(app, /from\s+['"](\.\/js\/[^'"]+)['"]/g), fI = imps(film, /from\s+['"](\.\/[^'"]+)['"]/g), sI = imps(sw, /from\s+['"](\.\/[^'"]+)['"]/g);
-  assert.deepEqual([aI.length, fI.length, aI.every((i) => i.endsWith('?v=172')), fI.every((i) => i.endsWith('?v=172')), sI.every((i) => i.endsWith('?v=172'))], [12, 3, true, true, true]);
-  assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073 && /tags_modal_ui\.js\?v=172/.test(nfo));
+  assert.deepEqual([aI.length, fI.length, aI.every((i) => i.endsWith(`?v=${v}`)), fI.every((i) => i.endsWith(`?v=${v}`)), sI.every((i) => i.endsWith(`?v=${v}`))], [12, 3, true, true, true]);
+  assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073 && new RegExp(`tags_modal_ui\\.js\\?v=${v}`).test(nfo));
   const m0 = html.indexOf('<div id="modal-film-wizard"'), sDoc = mockDom(html.slice(m0, html.indexOf('<!--', m0))), dDoc = mockDom();
   createFilmWizard({ document: dDoc, fetch: async () => jr({}) });
   for (const d of [sDoc, dDoc]) assert.ok(d.getElementById('mw-wizard-tags-container') && d.getElementById('mw-wizard-tags-summary'));
