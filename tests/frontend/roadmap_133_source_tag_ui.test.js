@@ -340,7 +340,7 @@ test('AK-F3: setBusy disables source-tag select, zero ?v=171 leftovers, synchron
 test('AK-F4: Unambiguous target-tag presence labels in source_tag scope (0/1/2+ tags, clipping, XSS-safe, scope reset & empty hints)', async () => {
   invalidateEmbyTagsCache();
   const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
-  let previewResp = mkRes([], { source_tag: 'Emilia_ab_11', hidden_missing: 98 });
+  let previewResp = mkRes([], { source_tag: 'Emilia_ab_11', hidden_missing: 98 }, { target_tags: ['Mattheo_ab_11'] });
   const ctrl = initTagsBatchUI({
     doc, getSettings: () => baseCfg,
     fetch: async (u) => {
