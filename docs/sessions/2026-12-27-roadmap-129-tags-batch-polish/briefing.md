@@ -255,6 +255,34 @@ Aus Alex' Live-Handtest zu `v166` (`PR #224`, `ROADMAP #128`) und der gemeinsame
 - **Worker-Profil:** `standard` (kombiniertes Pre-Slice-/Lokal-Filter-State-Management, 3-Flag-Abwahl-Erkennung mit Pager-Confirm-Schutz, Restore-Flow, 5-Theme-CSS & `?v=167`-Nachzug).
 - **Abbruchkriterium:** Stopp, falls eine Projekt-Invariante (`12` Imports in `app.js`, `3` in `film_wizard.js`, `<= 1073` Zeilen in `nfo_editor.js`, `0` Imports in `tags_settings_ui.js`, `<= 7105` 7-Dateien-Summe, `?v=167`-Sync), `forced-colors` (Single-Keyword-Systemfarben!) / WCAG-AA oder XSS-Schutz verletzt wird, ausgefilterte Titel als übersprungen gesendet werden oder bestehende Frontend-Tests außerhalb des `?v=166` → `?v=167`-Bumps abgeschwächt werden.
 
+### E3 — Code-, CI- & Bedienbarkeits-Feinschliff aus den parallelen internen Reviews
+- **Ziel:** Alle Befunde (`1` kritisch, `7` wichtig, `2` kosmetisch) aus dem unabhängigen End-to-End-Code-Review und dem Bedienbarkeits-/Barrierefreiheits-Review auf Commit `6635598` minimal, sauber und rückwärtskompatibel schließen, ohne neue Features hinzuzufügen.
+- **Akzeptanzkriterien:**
+  - **E3-AK1 (Backend-CI-Fix & Erhalt lokaler Vorgemerkt-Auswahl):**
+    1. `tests/test_roadmap_129_tags_polish_and_skipped.py:521` prüft nach dem E2-Statuswechsel in `ROADMAP.md` robust auf `"E1 Backend"` und `"- [x] **Status:** erledigt"` (statt dem entfernten Zwischenstand `"E1 Backend umgesetzt"`).
+    2. `gui/static/js/tags_batch_ui.js`: `btnFskServerSearch` (Start & Aufheben) sowie Pager (`btnPrevPg`/`btnNextPg`) übergeben `onlyPrebooked: isOnlyPrebookedActive()` (statt nur `curServerOnlyPrebooked`), sodass ein lokal aktivierter „Nur Vorgemerkte“-Filter beim Wechsel/Aufheben der FSK-Gesamtsuche oder beim Blockwechsel niemals still verloren geht.
+  - **E3-AK2 (Statuszeile ohne Doppelzählung & bereichstreue FSK-Gesamtsuche):**
+    1. In `setCounts()` zeigt `#tags-batch-count-missing-fsk` ausschließlich wirklich einstellungslose Titel (`Math.max(0, missingFskCnt - otherRatingCnt)` → keine Doppelzählung neben `Andere Einstufung: N`); weicht `prebooked_total` vom aktuellen Block ab (`prebooked_total > pagePrebooked`), zeigt `#tags-batch-count-prebooked` klar `Vorgemerkt: N gesamt` (sonst `Vorgemerkt: N`).
+    2. `#btn-tags-batch-fsk-server-search` wählt sein Label bereichstreu (`In gesamter Bibliothek danach suchen` bei `scope === 'all_categories'`, sonst `Im gesamten Bereich danach suchen`) und setzt kein widersprüchliches `aria-pressed="true"` auf dem Aktions-Text `FSK-Gesamtsuche aufheben` (`removeAttribute('aria-pressed')`).
+    3. Wechselt der Nutzer `#tags-batch-filter-fsk` auf `'all'`, während eine FSK-Gesamtsuche aktiv ist (`curServerFskFilter !== 'all'`), stößt der Change-Handler direkt `requestPreviewReload({ type: 'server_filter', offset: 0, onlyPrebooked: isOnlyPrebookedActive(), fskFilter: 'all', keepFilters: true, nextLocalFsk: 'all', triggerBtn: fltFsk })` an (bei Abbruch im Confirm-Banner wird `flt.fsk` + `fltFsk.value` sauber auf den vorherigen Wert zurückgestellt!).
+    4. Bei `all.length > 0 && vis.length === 0 && isPaged && flt.fsk !== 'all' && curServerFskFilter === 'all'` weist `emptyText` explizit auf den 200er-Block-Ausschnitt und den Such-Button links hin.
+  - **E3-AK3 (Alltagssprache, Grammatik, Erkennbarkeit, Fokus, Mobile & `superfood-light` / `forced-colors`):**
+    1. Reload-Confirm-Texte nutzen Alltagssprache (`beim Neuladen der Liste` statt `beim serverseitigen Neuladen`); `#btn-tags-batch-pager-confirm-no` zeigt bei Server-Filter-Reload `Auswahl behalten` (bei Pager bleibt `Bleiben`). Beim Öffnen von `#tags-batch-pager-confirm` (und `#tags-batch-remove-confirm`) wird `scrollIntoView?.({ block: 'nearest' })` ausgeführt.
+    2. Plural-Verb-Korrektur in `restoreSkipped()` (`restoredN === 1 ? 'erscheint' : 'erscheinen'`); nach erfolgreichem Restore ohne Reload wandert der Fokus gezielt zum nächsten `.mw-tb-restore-btn`, sonst `#tags-batch-skipped-summary`, sonst (wenn `<details>` hidden) `#tags-batch-skipped-status` (`tabindex="-1"`) bzw. `prevBtn`.
+    3. `#tags-batch-count-prebooked` erhält `font-weight: 600` (nach `font: inherit; cursor: pointer;`), erklärendes `title` + `aria-label` (Filterfunktion klar benannt) sowie in `body.theme-superfood-light` beim Hover einen sichtbar abgesetzten gelben Ton (`background:#fef3c7;border-color:#d97706;filter:none` statt Aufhellung auf Weiß); `#btn-tags-batch-prebooked-filter` erhält ein erklärendes `title`.
+    4. `selCnt` meldet bei reinem Übersprungen-Merken klar `Geplant: … lokal als übersprungen merken`; in `#tags-batch-skipped-details` erscheint bei `curPresence === 'all'` ein kurzer Zusatzhinweis, dass automatisches Ausblenden in „Nur ohne dieses Tag“ und im Familien-Check greift.
+    5. In `gui/static/style.css` (`#129`-Block): `@media (max-width: 640px)` ergänzt `#btn-tags-batch-restore-all-skipped` und `.mw-tb-remember-skipped` auf `min-height: 36px`; `@media (forced-colors: active)` trennt nicht-interaktive Elemente (`.mw-tb-pill-other`, `.mw-tb-skipped-details`) auf `background:Canvas;color:CanvasText;border:1px solid CanvasText;forced-color-adjust:auto` und nimmt `#btn-tags-batch-restore-all-skipped` in die `ButtonFace`/`ButtonText`-Regel auf (strikt einzelne Systemfarb-Keywords!).
+    6. Regressionstests in `tests/frontend/roadmap_129_tags_polish_ui.test.js` & `tests/test_roadmap_129_tags_polish_and_skipped.py` komplett grün (`python3 -m unittest tests/test_roadmap_129_tags_polish_and_skipped.py && npm run test:frontend`).
+- **Erlaubte Dateien:**
+  - `gui/static/js/tags_batch_ui.js`
+  - `gui/static/style.css`
+  - `gui/static/index.html`
+  - `tests/test_roadmap_129_tags_polish_and_skipped.py`
+  - `tests/frontend/roadmap_129_tags_polish_ui.test.js`
+- **Diff-Schätzung:** ~10–18 KB.
+- **Worker-Profil:** `light` (eng begrenzte, vollständig benannte CI-, Logik-, UX-, Kontrast- und Fokus-Nachbesserungen).
+- **Abbruchkriterium:** Stopp, falls `?v=167`-Sync, `7105`-Zeilen-Budget, `forced-colors` (Single-Keyword-Systemfarben) oder irgendein bestehender Backend-/Frontend-Test verletzt wird.
+
 ---
 
 ## 6. Explizit begründete Bestands-Test-Anpassungen
