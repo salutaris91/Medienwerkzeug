@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=171';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=171';
-import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=171';
+import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=172';
+import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=172';
+import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=172';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -236,7 +236,7 @@ test('AK-F2: End-to-end Emilia_ab_11 -> Mattheo flow, validation, XSS-safe wizar
   // (c) Collapsed wizard summary displays exact plain text
   assert.equal($('tags-batch-setup-bar').classList.contains('hidden'), false);
   assert.equal($('tags-batch-setup-body').classList.contains('hidden'), true);
-  assert.equal($('tags-batch-setup-summary').textContent, 'Mattheo · Quell-Tag: Emilia_ab_11 · Nur ohne dieses Tag · 200er-Block');
+  assert.equal($('tags-batch-setup-summary').textContent, 'Mattheo · Quell-Tag: Emilia_ab_11 · Fehlt ‚Mattheo‘ noch · 200er-Block');
 
   // (e) Auto-select only picked Fit6 (#132); "Alle sichtbaren wählen" includes above_profile_fsk -> Apply sends all 3 + source_tag
   assert.deepEqual(checkedIds(doc), ['m6']);
@@ -254,7 +254,7 @@ test('AK-F2: End-to-end Emilia_ab_11 -> Mattheo flow, validation, XSS-safe wizar
   previewResp = mkRes([mkItem('XssItem', 'movie', 'mx', 6)], { source_tag: '<b>XSS</b>' });
   $('tags-batch-source-tag-select').value = '<b>XSS</b>';
   await ctrl.runPreview();
-  assert.equal($('tags-batch-setup-summary').textContent, 'Mattheo · Quell-Tag: <b>XSS</b> · Nur ohne dieses Tag · 200er-Block');
+  assert.equal($('tags-batch-setup-summary').textContent, 'Mattheo · Quell-Tag: <b>XSS</b> · Fehlt ‚Mattheo‘ noch · 200er-Block');
   assert.equal($('tags-batch-setup-summary').querySelectorAll('b').length, 0);
 
   // (d1) 0 hits without hidden* -> specific source_tag empty text
@@ -263,10 +263,10 @@ test('AK-F2: End-to-end Emilia_ab_11 -> Mattheo flow, validation, XSS-safe wizar
   await ctrl.runPreview();
   assert.equal($('tags-batch-list').textContent, 'Keine Filme oder Serien mit dem Quell-Tag ‚Emilia_ab_11‘ in der Bibliothek gefunden.');
 
-  // (d2) 0 hits WITH hidden_already_present > 0 -> hiddenAlready message wins (not generic source_tag 0-hits text!)
+  // (d2) 0 hits WITH hidden_already_present > 0 -> hiddenAlready message wins with clear source_tag button reference
   previewResp = mkRes([], { source_tag: 'Emilia_ab_11', hidden_already_present: 4 });
   await ctrl.runPreview();
-  assert.match($('tags-batch-list').textContent, /Alle 4 Titel besitzen dieses Tag bereits\./);
+  assert.match($('tags-batch-list').textContent, /Alle 4 Titel aus dem Quell-Tag besitzen das Ziel-Tag bereits\. Zum Prüfen oder Entfernen unter ‚Welche Titel anzeigen\?‘ auf „Hat ‚Mattheo‘ schon“ oder „Alle“ umschalten/);
 
   // (d3) 0 hits with Emby offline (emby_available: false) -> generic text, no misleading "0 hits with source_tag"
   previewResp = mkRes([], { source_tag: 'Emilia_ab_11' }, { emby_available: false, emby_error: 'Emby offline' });
@@ -274,7 +274,7 @@ test('AK-F2: End-to-end Emilia_ab_11 -> Mattheo flow, validation, XSS-safe wizar
   assert.equal($('tags-batch-list').textContent, 'Keine Filme oder Serien gefunden.');
 });
 
-test('AK-F3: setBusy disables source-tag select, zero ?v=170 leftovers, synchronous ?v=171, 7-file budget <= 7105 & ROADMAP #133 erledigt', async () => {
+test('AK-F3: setBusy disables source-tag select, zero ?v=171 leftovers, synchronous ?v=172, 7-file budget <= 7105 & ROADMAP #133 erledigt', async () => {
   invalidateEmbyTagsCache();
   const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
   let resolvePrev;
@@ -301,31 +301,31 @@ test('AK-F3: setBusy disables source-tag select, zero ?v=170 leftovers, synchron
   await prevPromise;
   assert.equal($('tags-batch-source-tag-select').disabled, false);
 
-  // Zero ?v=170 leftovers in gui/static/
+  // Zero ?v=171 leftovers in gui/static/
   const walkStatic = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = path.join(dir, e.name);
     return e.isDirectory() ? walkStatic(p) : [p];
   });
   for (const f of walkStatic(path.join(ROOT, 'gui/static'))) {
     if (/\.(html|js|css)$/i.test(f)) {
-      assert.equal(fs.readFileSync(f, 'utf8').includes('?v=170'), false, `Unexpected ?v=170 in ${f}`);
+      assert.equal(fs.readFileSync(f, 'utf8').includes('?v=171'), false, `Unexpected ?v=171 in ${f}`);
     }
   }
 
-  // Synchronous ?v=171 across all 9 production files + nfo_editor.js invariants + 7-file budget <= 7105
+  // Synchronous ?v=172 across all 9 production files + nfo_editor.js invariants + 7-file budget <= 7105
   const app = rd('gui/static/app.js'), film = rd('gui/static/js/film_wizard.js'), sw = rd('gui/static/js/series_wizard.js');
   const nfo = rd('gui/static/js/nfo_editor.js'), nfoUi = rd('gui/static/js/nfo_ui.js');
   const tbUi = rd('gui/static/js/tags_batch_ui.js'), tmUi = rd('gui/static/js/tags_manage_ui.js'), tmodUi = rd('gui/static/js/tags_modal_ui.js');
   const appImps = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const filmImps = [...film.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const swImps = [...sw.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.match(html, /href="style\.css\?v=171"/);
-  assert.match(html, /src="app\.js\?v=171"/);
-  assert.deepEqual([appImps.length, appImps.every((v) => v === '171'), filmImps.length, filmImps.every((v) => v === '171'), swImps.every((v) => v === '171')], [12, true, 3, true, true]);
-  assert.match(nfoUi, /tags_batch_ui\.js\?v=171/);
-  assert.match(tbUi, /tags_modal_ui\.js\?v=171/);
-  assert.match(tmUi, /tags_settings_ui\.js\?v=171/);
-  assert.match(tmodUi, /tags_manage_ui\.js\?v=171/);
+  assert.match(html, /href="style\.css\?v=172"/);
+  assert.match(html, /src="app\.js\?v=172"/);
+  assert.deepEqual([appImps.length, appImps.every((v) => v === '172'), filmImps.length, filmImps.every((v) => v === '172'), swImps.every((v) => v === '172')], [12, true, 3, true, true]);
+  assert.match(nfoUi, /tags_batch_ui\.js\?v=172/);
+  assert.match(tbUi, /tags_modal_ui\.js\?v=172/);
+  assert.match(tmUi, /tags_settings_ui\.js\?v=172/);
+  assert.match(tmodUi, /tags_manage_ui\.js\?v=172/);
   assert.equal(Object.keys(nfoMod).filter((k) => k !== 'default').length, 32);
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
 
@@ -335,4 +335,59 @@ test('AK-F3: setBusy disables source-tag select, zero ?v=170 leftovers, synchron
 
   const rm = rd('ROADMAP.md');
   assert.match(rm.slice(rm.indexOf('## 133.')), /- \[x\] \*\*Status:\*\* erledigt/);
+});
+
+test('AK-F4: Unambiguous target-tag presence labels in source_tag scope (0/1/2+ tags, clipping, XSS-safe, scope reset & empty hints)', async () => {
+  invalidateEmbyTagsCache();
+  const doc = minDom(batchHtml), $ = (id) => doc.getElementById(id);
+  let previewResp = mkRes([], { source_tag: 'Emilia_ab_11', hidden_missing: 98 });
+  const ctrl = initTagsBatchUI({
+    doc, getSettings: () => baseCfg,
+    fetch: async (u) => {
+      if (u === '/api/collections') return ok({ collections: [] });
+      if (u === '/api/emby/tags') return ok({ ok: true, emby_available: true, tags: ['Emilia_ab_11'] });
+      if (u.endsWith('/preview')) return ok(previewResp);
+      return ok({});
+    },
+  });
+
+  await ctrl.open({ triggerEl: $('btn-open-tags-batch') });
+  await tick();
+  const btnPres = $('btn-tags-batch-presence-present');
+  const btnMiss = $('btn-tags-batch-presence-missing');
+
+  // Default all_categories stays unchanged
+  assert.deepEqual([btnPres.textContent, btnMiss.textContent], ['Nur mit diesem Tag', 'Nur ohne dieses Tag']);
+
+  // Switching to source_tag with 0 target tags -> clear generic target-tag wording
+  $('tags-batch-scope-select').value = 'source_tag';
+  $('tags-batch-scope-select').dispatchEvent('change');
+  assert.deepEqual([btnPres.textContent, btnMiss.textContent], ['Hat Ziel-Tag schon', 'Fehlt Ziel-Tag noch']);
+
+  // 1 target tag -> explicitly names the target tag
+  ctrl.setSelectedTags(['Mattheo_ab_11']);
+  assert.deepEqual([btnPres.textContent, btnMiss.textContent], ['Hat ‚Mattheo_ab_11‘ schon', 'Fehlt ‚Mattheo_ab_11‘ noch']);
+
+  // hidden_missing empty text in source_tag points to the exact unambiguous button label
+  $('tags-batch-source-tag-select').value = 'Emilia_ab_11';
+  clickPresence(doc, 'present');
+  await ctrl.runPreview();
+  assert.match($('tags-batch-list').textContent, /Kein Titel aus dem Quell-Tag trägt das Ziel-Tag bereits\. Zum Übernehmen unter ‚Welche Titel anzeigen\?‘ auf „Fehlt ‚Mattheo_ab_11‘ noch“ oder „Alle“ umschalten/);
+
+  // Long tag (> 20 chars) clips cleanly to 19 chars + ellipsis; HTML stays plain text
+  ctrl.setSelectedTags(['<b>Sehr_Langer_Ziel_Tag_Name_123</b>']);
+  assert.equal(btnPres.textContent, 'Hat ‚<b>Sehr_Langer_Ziel…‘ schon');
+  assert.equal(btnMiss.textContent, 'Fehlt ‚<b>Sehr_Langer_Ziel…‘ noch');
+  assert.equal(btnPres.querySelectorAll('b').length, 0);
+
+  // 2+ target tags -> plural wording
+  ctrl.setSelectedTags(['Mattheo', 'Emilia']);
+  assert.deepEqual([btnPres.textContent, btnMiss.textContent], ['Hat alle Ziel-Tags schon', 'Fehlen Ziel-Tags noch']);
+
+  // Switching back to all_categories restores standard wording
+  $('tags-batch-scope-select').value = 'all_categories';
+  $('tags-batch-scope-select').dispatchEvent('change');
+  assert.deepEqual([btnPres.textContent, btnMiss.textContent], ['Mit gewählten Tags', 'Noch nicht alle gewählten Tags']);
+  ctrl.setSelectedTags(['Mattheo']);
+  assert.deepEqual([btnPres.textContent, btnMiss.textContent], ['Nur mit diesem Tag', 'Nur ohne dieses Tag']);
 });

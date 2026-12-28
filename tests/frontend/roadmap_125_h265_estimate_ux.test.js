@@ -432,19 +432,19 @@ test('AK3: 5-theme WCAG AA contrast (>=4.5:1 text, >=3.0:1 border), forced-color
     }
   }
 
-  // Synchronous ?v=171, utilities.css?v=1, import counts & nfo_editor.js line ceiling
-  assert.match(html, /href="style\.css\?v=171"/);
-  assert.match(html, /src="app\.js\?v=171"/);
+  // Synchronous ?v=172, utilities.css?v=1, import counts & nfo_editor.js line ceiling
+  assert.match(html, /href="style\.css\?v=172"/);
+  assert.match(html, /src="app\.js\?v=172"/);
   assert.match(html, /href="utilities\.css\?v=1"/);
   const appImps = [...appJs.matchAll(/from\s+['"](\.\/js\/[^'"]+)['"]/g)].map((m) => m[1]);
   const filmImps = [...filmJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
   const swImps = [...swJs.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1]);
   assert.equal(appImps.length, 12);
   assert.equal(filmImps.length, 3);
-  assert.ok(appImps.every((i) => i.endsWith('?v=171')));
-  assert.ok(filmImps.every((i) => i.endsWith('?v=171')));
-  assert.ok(swImps.every((i) => i.endsWith('?v=171')));
-  assert.match(nfoJs, /collections_ui\.js\?v=171/);
+  assert.ok(appImps.every((i) => i.endsWith('?v=172')));
+  assert.ok(filmImps.every((i) => i.endsWith('?v=172')));
+  assert.ok(swImps.every((i) => i.endsWith('?v=172')));
+  assert.match(nfoJs, /collections_ui\.js\?v=172/);
   assert.ok(nfoJs.replace(/\n$/, '').split('\n').length <= 1073, 'nfo_editor.js must stay <= 1073 lines');
-  assert.match(nfoUiJs, /series_wizard\.js\?v=171/);
+  assert.match(nfoUiJs, /series_wizard\.js\?v=172/);
 });
