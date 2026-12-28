@@ -97,10 +97,10 @@ test('E1-AK5(a): 4 tabs, placement under #settings-emby-block, facade re-export 
   assert.ok(doc.getElementById('settings-tab-sync').querySelector('#settings-tag-profiles-block') && vs.indexOf('id="settings-emby-block"') < vs.indexOf('id="settings-tag-profiles-block"'));
   const imps = (s, re) => [...s.matchAll(re)].map((m) => m[1]);
   const aI = imps(app, /from\s+['"](\.\/js\/[^'"]+)['"]/g), fI = imps(film, /from\s+['"](\.\/[^'"]+)['"]/g), sI = imps(sw, /from\s+['"](\.\/[^'"]+)['"]/g);
-  assert.deepEqual([aI.length, fI.length, aI.every((i) => i.endsWith('?v=170')), fI.every((i) => i.endsWith('?v=170')), sI.every((i) => i.endsWith('?v=170'))], [12, 3, true, true, true]);
-  assert.match(nfoUi, /tags_settings_ui\.js\?v=170/); assert.match(nfoUi, /series_wizard\.js\?v=170/); assert.match(nfo, /collections_ui\.js\?v=170/);
+  assert.deepEqual([aI.length, fI.length, aI.every((i) => i.endsWith('?v=171')), fI.every((i) => i.endsWith('?v=171')), sI.every((i) => i.endsWith('?v=171'))], [12, 3, true, true, true]);
+  assert.match(nfoUi, /tags_settings_ui\.js\?v=171/); assert.match(nfoUi, /series_wizard\.js\?v=171/); assert.match(nfo, /collections_ui\.js\?v=171/);
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
-  assert.match(html, /href="style\.css\?v=170"/); assert.match(html, /src="app\.js\?v=170"/);
+  assert.match(html, /href="style\.css\?v=171"/); assert.match(html, /src="app\.js\?v=171"/);
 });
 
 test('E1-AK5(b): CRUD profiles & quick tags, Emby import Blacklist guard, save-bar, discard & theme snapshot isolation', async () => {

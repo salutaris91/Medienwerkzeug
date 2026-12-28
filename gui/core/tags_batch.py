@@ -17,7 +17,7 @@ from gui.core.persistence import (
 
 MAX_BATCH_ITEMS = 200
 VALID_PAGE_SIZES = (50, 100, 200)
-VALID_SCOPES = ("collection", "category", "folder", "profile_gap", "all_categories")
+VALID_SCOPES = ("collection", "category", "folder", "profile_gap", "all_categories", "source_tag")
 VALID_PRESENCE_FILTERS = ("all", "missing", "present")
 VALID_MEDIA_TYPE_FILTERS = ("all", "movie", "tvshow")
 VALID_FSK_FILTERS = ("all", "0", "6", "12", "16", "18", "eq:0", "eq:6", "eq:12", "eq:16", "eq:18", "missing", "unrated", "other")
@@ -252,6 +252,16 @@ def _parse_string_filter_list(params: dict, field: str) -> list[str]:
     if len(out) > MAX_FILTER_LIST_ITEMS:
         raise TagsBatchValidationError(f"'{field}' Limit ({MAX_FILTER_LIST_ITEMS}) überschritten.")
     return out
+
+
+def _parse_source_tag(params: dict) -> str:
+    raw = params.get("source_tag")
+    if not isinstance(raw, str):
+        raise TagsBatchValidationError("'source_tag' erfordert einen nicht-leeren String (max. 60 Zeichen).")
+    cleaned = _CTRL_RE.sub("", raw).strip()
+    if not cleaned or len(cleaned) > MAX_FILTER_TERM_LEN:
+        raise TagsBatchValidationError(f"'source_tag' erfordert einen nicht-leeren String (max. {MAX_FILTER_TERM_LEN} Zeichen).")
+    return cleaned
 
 
 def _matches_fsk_filter(item: dict, fsk_filter: str) -> bool:
@@ -704,11 +714,15 @@ def _resolve_scope(
                 elif c["fsk"] is None: extra_sum["gap_excluded_missing_fsk"] += 1
                 elif c["fsk"] > mf: extra_sum["gap_excluded_above_fsk"] += 1
                 elif c["emby_id"] and c["status"] == "will_add": items.append(c)
-    elif scope == "all_categories":
-        if params.get("path") not in (None, ""): raise TagsBatchValidationError("'path' bei 'all_categories' nicht zulässig.")
-        if params.get("category_id") not in (None, ""): raise TagsBatchValidationError("'category_id' bei 'all_categories' nicht zulässig.")
+    elif scope in ("all_categories", "source_tag"):
+        if params.get("path") not in (None, ""): raise TagsBatchValidationError(f"'path' bei '{scope}' nicht zulässig.")
+        if params.get("category_id") not in (None, ""): raise TagsBatchValidationError(f"'category_id' bei '{scope}' nicht zulässig.")
+        src_tag = None
+        if scope == "source_tag":
+            if params.get("collection_id") not in (None, ""): raise TagsBatchValidationError("'collection_id' bei 'source_tag' nicht zulässig.")
+            src_tag = _parse_source_tag(params)
         sdirs, nr, nreal = _all_category_dirs(cfg)
-        label = "Alle Kategorien (Bibliothek)"
+        label = f"Quell-Tag: {src_tag}" if src_tag is not None else "Alle Kategorien (Bibliothek)"
         cached, by_id = _lib() if is_emby else ([], {})
         seen_p, seen_e = set(), set()
         for sr, _ in sdirs:
@@ -729,6 +743,17 @@ def _resolve_scope(
                 mp = conn.map_emby_to_local_path(ep)
                 if any(_emby_confined(mp, sr, nr, nreal) for sr, _ in sdirs):
                     seen_e.add(eid); items.append(_emby_only(it, conn, mp, tags, profs, nreal, nr))
+        if src_tag is not None:
+            extra_sum["source_tag"] = src_tag
+            if avail:
+                src_cf = src_tag.casefold()
+                items = [
+                    i for i in items
+                    if i["status"] == "error" or any(
+                        isinstance(t, str) and _CTRL_RE.sub("", t).strip().casefold() == src_cf
+                        for t in (i.get("current_tags") or ())
+                    )
+                ]
     else:
         nr, _, _ = _nas_root(cfg)
         sreal, nreal, cat = _category_dir(params, cfg) if scope == "category" else _confined_dir(params.get("path"), cfg)

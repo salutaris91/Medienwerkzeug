@@ -1,5 +1,5 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=170';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=170';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=171';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=171';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
@@ -206,7 +206,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   if (modal._tagsBatchCtrl) return (activeCtrl = modal._tagsBatchCtrl);
   const $ = (id) => d.getElementById(id), tb = (s) => $(`tags-batch-${s}`);
   const [trg, prevBtn, appBtn] = ['btn-open-tags-batch', 'btn-tags-batch-preview', 'btn-tags-batch-apply'].map($);
-  const [scSel, colSel, catSel, fldIn, profList, qWrap, qList, embyDetails, embySummary, embyList, freeIn, freeLb, remCb, cChips, selSum, multiTagHint, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-wrap', 'quick-list', 'emby-tags-details', 'emby-tags-summary', 'emby-tags-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'multi-tag-hint', 'error-inline', 'loader', 'report', 'list'].map(tb);
+  const [scSel, srcTagSel, colSel, catSel, fldIn, profList, qWrap, qList, embyDetails, embySummary, embyList, freeIn, freeLb, remCb, cChips, selSum, multiTagHint, errBox, loader, repBox, listBox] = ['scope-select', 'source-tag-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-wrap', 'quick-list', 'emby-tags-details', 'emby-tags-summary', 'emby-tags-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'multi-tag-hint', 'error-inline', 'loader', 'report', 'list'].map(tb);
   const [setupBar, setupSummary, setupBody, presenceWrap, presenceFilterBox, pageSizeSel, step1Title, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, fltExTagsWrap, fltExTagSel, fltExTagsBox, selBar, selCnt, addActBox, remActBox, remSkipWrap, remSkipCb, remSkipLbl, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText, skippedDetails, skippedSummary, skippedHint, skippedList, skippedStatusBox, continueWrap, autoNextHint, remConfirmBox, remConfirmText, countPrebookedBtn] = ['setup-bar', 'setup-summary', 'setup-body', 'presence-wrap', 'presence-filter', 'page-size', 'step1-title', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'filter-exclude-tags-wrap', 'filter-exclude-tag-select', 'filter-exclude-tags', 'selection-bar', 'selection-count', 'add-actions', 'remove-actions', 'remember-skipped-wrap', 'remember-skipped', 'remember-skipped-label', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text', 'skipped-details', 'skipped-summary', 'skipped-hint', 'skipped-list', 'skipped-status', 'continue-wrap', 'auto-next-hint', 'remove-confirm', 'remove-confirm-text', 'count-prebooked'].map(tb);
   const [btnSetupToggle, btnPrevPg, btnNextPg, btnPagerConfirmYes, btnPagerConfirmNo, btnRemConfirmYes, btnRemConfirmNo, btnMarkRemVis, btnClearRem, btnKidsPreset, btnKeepVis, btnPrebookedFlt, btnFskServerSearch, btnFilterReset, btnRestoreAllSkipped, btnContinueNext] = ['btn-tags-batch-setup-toggle', 'btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-pager-confirm-yes', 'btn-tags-batch-pager-confirm-no', 'btn-tags-batch-remove-confirm-yes', 'btn-tags-batch-remove-confirm-no', 'btn-tags-batch-mark-remove-visible', 'btn-tags-batch-clear-remove', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible', 'btn-tags-batch-prebooked-filter', 'btn-tags-batch-fsk-server-search', 'btn-tags-batch-filter-reset', 'btn-tags-batch-restore-all-skipped', 'btn-tags-batch-continue-next'].map($);
   const colLeft = modal.querySelector?.('.mw-tb-col-left') || setupBar?.parentNode || null;
@@ -361,7 +361,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       if (cur === setupBody) return true;
       cur = cur.parentNode;
     }
-    return node === prevBtn || node === pageSizeSel || node === freeIn || node === scSel || node === gapProfSel;
+    return node === prevBtn || node === pageSizeSel || node === freeIn || node === scSel || node === srcTagSel || node === gapProfSel;
   };
   const canCollapseSetup = () => {
     if (mode !== 'preview' || !lastRes) return false;
@@ -388,7 +388,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     else if (cleanTags.length === 2) tagPart = `${cleanTags[0]}, ${cleanTags[1]}`;
     else if (cleanTags.length > 2) tagPart = `${cleanTags[0]}, ${cleanTags[1]} (+${cleanTags.length - 2})`;
     let scopePart = 'Alle Kategorien';
-    if (scope === 'collection') scopePart = cln(getSelectedOptionText(colSel, 'Sammlung')) || 'Sammlung';
+    if (scope === 'source_tag') scopePart = `Quell-Tag: ${cln(lastRes?.summary?.source_tag || lastPl?.source_tag || srcTagSel?.value) || 'Tag'}`;
+    else if (scope === 'collection') scopePart = cln(getSelectedOptionText(colSel, 'Sammlung')) || 'Sammlung';
     else if (scope === 'category') scopePart = cln(getSelectedOptionText(catSel, 'Kategorie')) || 'Kategorie';
     else if (scope === 'folder') {
       const rawPath = cln(lastPl?.path || fldIn?.value);
@@ -541,6 +542,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     loader?.classList?.toggle?.('hidden', !busy);
     syncActionButtons(); syncPager(); syncPrebookedControls(); syncFskServerSearchBtn();
     if (btnSetupToggle) btnSetupToggle.disabled = busy;
+    if (srcTagSel) srcTagSel.disabled = busy;
     if (pageSizeSel) pageSizeSel.disabled = busy;
     if (btnContinueNext) btnContinueNext.disabled = busy;
     if (fltExTagSel) fltExTagSel.disabled = busy || (fltExTagSel.children?.length || 0) <= 1;
@@ -638,7 +640,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   };
   const syncScope = () => {
     const s = scSel?.value || 'all_categories', isGap = s === 'profile_gap';
-    [['collection', 'collection'], ['category', 'category'], ['folder', 'folder'], ['profile_gap', 'profile-gap']].forEach(([v, k]) => tb(`target-${k}-wrap`)?.classList?.toggle?.('hidden', s !== v));
+    [['source_tag', 'source-tag'], ['collection', 'collection'], ['category', 'category'], ['folder', 'folder'], ['profile_gap', 'profile-gap']].forEach(([v, k]) => tb(`target-${k}-wrap`)?.classList?.toggle?.('hidden', s !== v));
     tagsSec?.classList?.toggle?.('hidden', isGap);
     presenceWrap?.classList?.toggle?.('hidden', isGap);
     if (step1Title) step1Title.textContent = isGap ? '1. Welches Kinder-Profil prüfen?' : '1. Welches Tag (oder Profil) bearbeiten?';
@@ -809,7 +811,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       ]));
     });
   };
-  const getEmptyPreviewText = ({ allLen, visLen, isPaged, ps, hasFilterDiff, hasLocalStructural, hiddenFsk, hiddenMediaType, hiddenGenres, hiddenExcludedTags, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi }) => {
+  const getEmptyPreviewText = ({ allLen, visLen, isPaged, ps, hasFilterDiff, hasLocalStructural, hiddenFsk, hiddenMediaType, hiddenGenres, hiddenExcludedTags, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi, embyAvailable, scope, sourceTag }) => {
     if (allLen && !visLen) {
       if (isPaged && hasFilterDiff && hasLocalStructural) {
         return `Keine Treffer für die aktiven Filter im aktuellen ${ps}er-Block — unter ‚Filter‘ ‚Filter auf alle Blöcke anwenden‘ nutzen, um alle Blöcke zu durchsuchen.`;
@@ -867,6 +869,9 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       return multi
         ? `${hiddenAlready === 1 ? '1 Titel besitzt bereits alle gewählten Tags.' : `Alle ${hiddenAlready} Titel besitzen bereits alle gewählten Tags.`} Zur Anzeige unter ‚Welche Titel anzeigen?‘ auf „Mit gewählten Tags“ oder „Alle“ umschalten und die Vorschau neu berechnen.`
         : `${hiddenAlready === 1 ? '1 Titel besitzt dieses Tag bereits.' : `Alle ${hiddenAlready} Titel besitzen dieses Tag bereits.`} Zum Entfernen unter ‚Welche Titel anzeigen?‘ auf „Nur mit diesem Tag“ oder „Alle“ umschalten und die Vorschau neu berechnen.`;
+    }
+    if (embyAvailable !== false && scope === 'source_tag' && sourceTag) {
+      return `Keine Filme oder Serien mit dem Quell-Tag ‚${sourceTag}‘ in der Bibliothek gefunden.`;
     }
     return 'Keine Filme oder Serien gefunden.';
   };
@@ -1033,6 +1038,9 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       hiddenMissing,
       hiddenAlready,
       multi: sel.length >= 2,
+      embyAvailable: lastRes.emby_available,
+      scope: lastRes.scope || lastPl?.scope || scSel?.value || 'all_categories',
+      sourceTag: cln(lastRes.summary?.source_tag || lastPl?.source_tag || srcTagSel?.value),
     });
     renderTagsBatchPreview(listBox, { ...lastRes, items: vis }, d, {
       selectable: Boolean(lastRes.emby_available),
@@ -1077,6 +1085,20 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     });
   };
 
+  const renderSourceTagSelect = () => {
+    if (!srcTagSel) return;
+    const prevVal = cln(srcTagSel.value), prevKey = prevVal.toLowerCase();
+    const { entries } = getTagPool(lastRes);
+    srcTagSel.innerHTML = '';
+    const ph = (!embyLoaded && !entries.length) ? 'Emby-Tags werden geladen…' : 'Quell-Tag wählen…';
+    srcTagSel.appendChild(mk(d, 'option', { value: '', text: ph }));
+    entries.forEach((e) => {
+      srcTagSel.appendChild(mk(d, 'option', { value: e.tag, text: e.label }));
+    });
+    const match = prevKey ? entries.find((e) => e.key === prevKey) : null;
+    srcTagSel.value = match ? match.tag : '';
+  };
+
   function renderTags() {
     const pK = new Set(), qK = new Set(quick.map((t) => t.toLowerCase()));
     if (profList) {
@@ -1103,14 +1125,15 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     multiTagHint?.classList?.toggle?.('hidden', sel.length < 2);
     syncPresenceButtons();
     renderGapProfs();
+    renderSourceTagSelect();
   }
 
   const quickSaver = createQuickTagsSaver({ getQuickTags: () => quick, setQuickTags: (n) => { quick = normalizeTagsList(n); }, fetchImpl: fetchFn, onSaved: async ({ quick_tags }) => { onTagSettingsUpdated?.({ quick_tags }); renderTags(); ac.refresh(); } });
   const ensureEmby = (force = false) => {
     if (!fetchFn || (embyLoaded && !force)) return Promise.resolve(false);
     return fetchEmbyTagsCached(fetchFn, { force })
-      .then((t) => { embyLoaded = true; embyTags = Array.isArray(t) ? t : []; renderEmbyTags(); if (mode === 'preview' && lastRes) renderExcludeTagsControl(); return true; })
-      .catch(() => { embyLoaded = true; embyTags = []; renderEmbyTags(); if (mode === 'preview' && lastRes) renderExcludeTagsControl(); return false; });
+      .then((t) => { embyLoaded = true; embyTags = Array.isArray(t) ? t : []; renderEmbyTags(); renderSourceTagSelect(); if (mode === 'preview' && lastRes) renderExcludeTagsControl(); return true; })
+      .catch(() => { embyLoaded = true; embyTags = []; renderEmbyTags(); renderSourceTagSelect(); if (mode === 'preview' && lastRes) renderExcludeTagsControl(); return false; });
   };
   const addFree = () => {
     const pts = String(freeIn?.value || '').split(/[,;]/).map(cln).filter(Boolean);
@@ -1132,7 +1155,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   }
   async function openManage(triggerEl) {
     ac.close(); await resolveCfg();
-    return openTagsManageDialog({ doc: d, triggerEl, tagProfiles: profs, quickTags: quick, embyActive, fetch: fetchFn, onSaved: ({ tag_profiles, quick_tags }) => { profs = Array.isArray(tag_profiles) ? tag_profiles.map((p) => ({ ...p })) : profs; quick = Array.isArray(quick_tags) ? normalizeTagsList(quick_tags) : quick; invalidateEmbyTagsCache(); embyLoaded = false; if (embyDetails?.open) ensureEmby(true); onTagSettingsUpdated?.({ tag_profiles: profs, quick_tags: quick }); inv(); renderTags(); ac.refresh(); } });
+    return openTagsManageDialog({ doc: d, triggerEl, tagProfiles: profs, quickTags: quick, embyActive, fetch: fetchFn, onSaved: ({ tag_profiles, quick_tags }) => { profs = Array.isArray(tag_profiles) ? tag_profiles.map((p) => ({ ...p })) : profs; quick = Array.isArray(quick_tags) ? normalizeTagsList(quick_tags) : quick; invalidateEmbyTagsCache(); embyLoaded = false; if (embyDetails?.open || scSel?.value === 'source_tag') ensureEmby(true); onTagSettingsUpdated?.({ tag_profiles: profs, quick_tags: quick }); inv(); renderTags(); ac.refresh(); } });
   }
   async function populate() {
     const c = await resolveCfg();
@@ -1175,7 +1198,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       if (scope === 'all_categories') {
         base = { scope: 'all_categories', tags };
       } else {
-        const [k, v, lbl] = ({ collection: ['collection_id', cln(colSel?.value), 'Sammlung'], category: ['category_id', cln(catSel?.value), 'Kategorie'], folder: ['path', cln(fldIn?.value), 'Ordnerpfad'] })[scope] || ['path', '', 'Ordnerpfad'];
+        const [k, v, lbl] = ({ source_tag: ['source_tag', cln(srcTagSel?.value), 'Quell-Tag'], collection: ['collection_id', cln(colSel?.value), 'Sammlung'], category: ['category_id', cln(catSel?.value), 'Kategorie'], folder: ['path', cln(fldIn?.value), 'Ordnerpfad'] })[scope] || ['path', '', 'Ordnerpfad'];
         if (!v) { keepCollapsedWhileBusy = false; inv(); setErr(`Bitte ${lbl} wählen.`); return null; }
         base = { scope, tags, [k]: v };
       }
@@ -1656,8 +1679,9 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     keepCollapsedWhileBusy = false; setupCollapsed = false;
     inv(); setErr(''); ac.close();
     if (colLeft) colLeft.scrollTop = 0;
-    syncScope(); syncPresenceButtons(); modal.classList?.remove?.('hidden'); d.addEventListener?.('keydown', onKey, true);
     const activeScope = scSel?.value || 'all_categories';
+    if (activeScope === 'source_tag' && curPresence === 'present') setPresenceFilter('missing', { invalidate: false });
+    syncScope(); syncPresenceButtons(); modal.classList?.remove?.('hidden'); d.addEventListener?.('keydown', onKey, true);
     foc((activeScope === 'profile_gap' ? gapProfSel : freeIn) || scSel || $('close-modal-tags-batch-preview'));
     ensureEmby(false);
     await populate(); return ctrl;
@@ -1675,8 +1699,15 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   $('btn-tags-batch-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-manage')));
   ['close-modal-tags-batch-preview', 'btn-tags-batch-cancel'].forEach((id) => $(id)?.addEventListener('click', () => close()));
   modal.addEventListener('click', (ev) => { if (ev?.target === modal) close(); });
-  scSel?.addEventListener('change', () => { syncScope(); inv(); });
-  [colSel, catSel].forEach((e) => e?.addEventListener('change', () => inv())); fldIn?.addEventListener('input', () => inv());
+  scSel?.addEventListener('change', () => {
+    if (scSel.value === 'source_tag') {
+      if (curPresence === 'present') setPresenceFilter('missing', { invalidate: false });
+      if (!embyLoaded) ensureEmby(false);
+    }
+    syncScope();
+    inv();
+  });
+  [srcTagSel, colSel, catSel].forEach((e) => e?.addEventListener('change', () => inv())); fldIn?.addEventListener('input', () => inv());
   getPresenceButtons().forEach((b) => b.addEventListener('click', () => setPresenceFilter(b.getAttribute('data-presence'))));
   embyDetails?.addEventListener('toggle', () => { if (embyDetails.open && !embyLoaded) ensureEmby(false); });
   $('btn-tags-batch-free-add')?.addEventListener('click', addFree);

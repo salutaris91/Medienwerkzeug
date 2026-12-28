@@ -3191,3 +3191,18 @@ Auf Basis des Live-Handtests zu `v169` (`ROADMAP #131`) korrigiert dieses Item d
 
 ### Aufwand (grob)
 Klein (`gui/core/tags_batch.py`, `gui/static/js/tags_batch_ui.js`, `API.md`, `ROADMAP.md`, synchrones `?v=170` & Backend-/Frontend-Tests).
+
+---
+
+## 133. Stapel-Tagging Bereich „Titel eines vorhandenen Tags“ (Tag-Übernahme nach Ansatz 1A)
+
+- [x] **Status:** erledigt (2026-12-28 — **Backend:** Neuer pfad-konfinierter Scope `source_tag` in `VALID_SCOPES`, strenger Validator `_parse_source_tag()` (`<= 60` Z., Steuerzeichen-bereinigt, deterministisches HTTP `400` auch bei Offline-Emby sowie Abweisung von `path`/`category_id`/`collection_id`), case-insensitive Quell-Tag-Filterung auf der `all_categories`-Basis vor `presence_filter`/Übersprungen-Merker/Pre-Slice/Block-Schnitt (bei Offline-Emby bleiben `error`-Items sichtbar), exklusives `summary.source_tag` im Preview und automatische Scope-Re-Prüfung in `apply_tags_batch()` in `gui/core/tags_batch.py`, `API.md` & `tests/test_roadmap_133_source_tag_scope.py`; **Frontend:** neue Bereichsoption `source_tag` *„Titel eines vorhandenen Tags (übernehmen)“* + Quell-Tag-Dropdown `#tags-batch-target-source-tag-wrap`/`#tags-batch-source-tag-select` in `gui/static/index.html`, `renderSourceTagSelect()` aus `getTagPool()` mit stabilem Auswahl-Erhalt & `minDom`-Schutz, smarter automatischer Wechsel von `present` → `missing` (*„Nur ohne dieses Tag“*) bei Wahl/Öffnen von `source_tag`, Wizard-Summary `Quell-Tag: …`, spezifischer Leertext hinter allen `hidden*`-Checks, `setBusy`-Schutz in `gui/static/js/tags_batch_ui.js`, synchrones `?v=171` & `tests/frontend/roadmap_133_source_tag_ui.test.js`)
+
+**Ausgangslage & Ziel:**
+Kuratierte Kinder-Tags (z. B. `Emilia_ab_11` mit ausgewählten FSK-12-Titeln) lassen sich jetzt direkt im Stapel-Tagging als Quelle in Schritt 2 auswählen, um sie komfortabel und gezielt auf ein anderes Kind (z. B. `Mattheo`) zu übernehmen — ohne bestehende Tags anzutasten und mit allen gewohnten Schutzfunktionen (Vorschau, Einzelabwahl, FSK-Hinweise aus `#132`, *„Alle sichtbaren wählen“*, Filtertrichter, `tvshow.nfo`-Spiegelung, 200er-Blocklimit):
+
+1. **Neuer pfad-konfinierter Scope `source_tag`:** Filtert die konfigurierte NAS-Bibliothek (`all_categories`-Basis inkl. Symlink-/Confinement-Schutz) vor `presence_filter`, Übersprungen-Merker und Pre-Slice-Filtern case-insensitiv auf Titel mit dem gewählten `source_tag`; `apply_tags_batch()` prüft den Scope serverseitig erneut, ignoriert fremde `emby_ids` und erhält das Quell-Tag sowie fremde Tags vollständig.
+2. **UI in Schritt 2 & smarter `missing`-Default (Ansatz 1A):** Beim Wechsel auf *„Titel eines vorhandenen Tags (übernehmen)“* erscheint das Quell-Tag-Dropdown aus Profilen, Favoriten und Emby-Tags und stellt bei aktivem `present`-Startzustand automatisch auf *„Nur ohne dieses Tag“* um (weiterhin jederzeit manuell umstellbar).
+
+### Aufwand (grob)
+Klein (`gui/core/tags_batch.py`, `gui/static/index.html`, `gui/static/js/tags_batch_ui.js`, `API.md`, `ROADMAP.md`, synchrones `?v=171` & Backend-/Frontend-Tests).

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, filterBatchPreviewItems, renderTagsBatchPreview, renderTagsBatchApplyReport } from '../../gui/static/js/tags_batch_ui.js?v=170';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=170';
-import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=170';
+import { initTagsBatchUI, filterBatchPreviewItems, renderTagsBatchPreview, renderTagsBatchApplyReport } from '../../gui/static/js/tags_batch_ui.js?v=171';
+import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=171';
+import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=171';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -520,7 +520,7 @@ test('E2-AK4: Skipped disclosure, XSS-safe list, single/all restore, busy releas
   assert.deepEqual(ctrl.getSelectedItemIds(), []);
 });
 
-test('E2-AK5: 5-theme WCAG-AA CSS, strict forced-colors, ?v=170 sync, project invariants & ROADMAP #129 erledigt', () => {
+test('E2-AK5: 5-theme WCAG-AA CSS, strict forced-colors, ?v=171 sync, project invariants & ROADMAP #129 erledigt', () => {
   const css = rd('gui/static/style.css');
   for (const m of ['ROADMAP #126 E1:', 'ROADMAP #126 E3', 'ROADMAP #127 E1:', 'ROADMAP #127 E2:', 'ROADMAP #127 UX-Polish', 'ROADMAP #127 UX-Feinschliff:', 'ROADMAP #128 Tag im Mittelpunkt & Entfernen', 'ROADMAP #128 UX-Feinschliff E3', 'ROADMAP #129 Stapel-Tagging Feinschliff (5-Theme WCAG-AA)']) {
     assert.ok(css.includes(m), `Missing CSS marker: ${m}`);
@@ -553,19 +553,19 @@ test('E2-AK5: 5-theme WCAG-AA CSS, strict forced-colors, ?v=170 sync, project in
     assert.match(m[2].trim(), sysCol, `forced-colors ${m[1]} must be single system color keyword, got: ${m[2]}`);
   }
 
-  // ?v=170 sync & all project invariants
+  // ?v=171 sync & all project invariants
   const app = rd('gui/static/app.js'), film = rd('gui/static/js/film_wizard.js'), sw = rd('gui/static/js/series_wizard.js');
   const nfo = rd('gui/static/js/nfo_editor.js'), nfoUi = rd('gui/static/js/nfo_ui.js'), ts = rd('gui/static/js/tags_settings_ui.js');
   const appImps = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const filmImps = [...film.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const swImps = [...sw.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.match(html, /href="style\.css\?v=170"/);
-  assert.match(html, /src="app\.js\?v=170"/);
-  assert.deepEqual([appImps.length, appImps.every((v) => v === '170'), filmImps.length, filmImps.every((v) => v === '170'), swImps.every((v) => v === '170')], [12, true, 3, true, true]);
+  assert.match(html, /href="style\.css\?v=171"/);
+  assert.match(html, /src="app\.js\?v=171"/);
+  assert.deepEqual([appImps.length, appImps.every((v) => v === '171'), filmImps.length, filmImps.every((v) => v === '171'), swImps.every((v) => v === '171')], [12, true, 3, true, true]);
   assert.ok(!/^\s*import\s+/m.test(ts));
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
   assert.equal(Object.keys(nfoMod).filter((k) => k !== 'default').length, 32);
-  assert.match(nfoUi, /tags_batch_ui\.js\?v=170/);
+  assert.match(nfoUi, /tags_batch_ui\.js\?v=171/);
 
   // 7-file production line budget <= 7105
   const prodFiles = ['gui/core/collections.py', 'gui/core/emby_connector.py', 'gui/core/emby_pending.py', 'gui/core/collection_artwork.py', 'gui/core/collection_matcher.py', 'gui/static/js/nfo_editor.js', 'gui/static/js/collections_ui.js'];
