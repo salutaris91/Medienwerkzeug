@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=167';
+import { initTagsBatchUI, filterBatchPreviewItems, isTagsBatchModalOpen } from '../../gui/static/js/tags_batch_ui.js?v=168';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'), rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8'), VOID = new Set(['img', 'input', 'br', 'hr']), ok = (d) => ({ ok: true, status: 200, json: async () => d }), tick = () => new Promise((r) => setTimeout(r, 10));
 
@@ -77,7 +77,8 @@ test('E2-AK3 & E2-AK4: Filters, checkboxes, emby_ids, paging, Familien-Check, CS
   $('btn-tags-batch-pager-confirm-yes').dispatchEvent('click'); await tick();
   assert.deepEqual([reqs.at(-1).b.offset, ctrl.getSelectedItemIds(), $('tags-batch-count-prebooked').classList.contains('hidden'), $('tags-batch-pager-confirm').classList.contains('hidden')], [200, ['m201'], true, true]);
   await ctrl.runApply();
-  assert.deepEqual([reqs.at(-1).u, reqs.at(-1).b.emby_ids, reqs.at(-1).b.offset], ['/api/nas/tags-batch/apply', ['m201'], undefined]);
+  const lastApply1 = reqs.filter((r) => r.u.endsWith('/apply')).at(-1);
+  assert.deepEqual([lastApply1.u, lastApply1.b.emby_ids, lastApply1.b.offset], ['/api/nas/tags-batch/apply', ['m201'], undefined]);
 
   assert.match($('btn-open-tags-family-check').textContent, /Familien-Check…/);
   $('btn-open-tags-family-check').dispatchEvent('click'); await tick();
@@ -87,7 +88,8 @@ test('E2-AK3 & E2-AK4: Filters, checkboxes, emby_ids, paging, Familien-Check, CS
   assert.deepEqual(reqs.at(-1).b, { scope: 'profile_gap', profile_id: 'leon', category_id: 'cf' });
   assert.match($('tags-batch-gap-exclusions').textContent, /2 ohne FSK.*5 über FSK-Grenze.*9 bereits getaggt/);
   await ctrl.runApply();
-  assert.deepEqual(reqs.at(-1).b, { scope: 'profile_gap', profile_id: 'leon', category_id: 'cf', emby_ids: ['m1'] });
+  const lastApply2 = reqs.filter((r) => r.u.endsWith('/apply')).at(-1);
+  assert.deepEqual(lastApply2.b, { scope: 'profile_gap', profile_id: 'leon', category_id: 'cf', emby_ids: ['m1'] });
 
   const css = rd('gui/static/style.css'), e2Css = css.slice(css.indexOf('ROADMAP #127 E2:')), api = rd('API.md'), rm = rd('ROADMAP.md');
   assert.ok(e2Css.length > 300 && !/\bin\s+oklch\b|color-mix\s*\(|color\s*:\s*var\(--accent\)/i.test(e2Css) && /@media\s*\(max-width:\s*640px\)/.test(e2Css) && /@media\s*\(forced-colors:\s*active\)/.test(e2Css) && /:focus-visible/.test(e2Css));

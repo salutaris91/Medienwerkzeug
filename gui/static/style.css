@@ -6741,3 +6741,40 @@ body.theme-superfood-light #modal-tags-batch-preview #tags-batch-count-prebooked
   #modal-tags-batch-preview .mw-tb-fsk-server-btn.is-active{background:Highlight;color:HighlightText;border-color:Highlight}
   #modal-tags-batch-preview #tags-batch-count-prebooked:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder}
 }
+
+/* ROADMAP #130 Durcharbeits-Fluss & Blockgröße (5-Theme WCAG-AA) */
+#modal-tags-batch-preview .mw-tb-page-size-wrap{margin-top:4px}
+#modal-tags-batch-preview .mw-tb-continue-wrap{display:flex;align-items:center;justify-content:flex-start;gap:8px;margin-top:6px}
+#modal-tags-batch-preview .mw-tb-auto-next-hint{margin-top:4px;margin-bottom:2px}
+#modal-tags-batch-preview .mw-tb-continue-wrap.hidden,
+#modal-tags-batch-preview .mw-tb-auto-next-hint.hidden,
+#modal-tags-batch-preview #tags-batch-filter-exclude-tags-wrap.hidden{display:none}
+#modal-tags-batch-preview .mw-tb-continue-btn{font-weight:600;border:1px solid var(--tag-chip-border);background:var(--tag-chip-bg);color:var(--tag-chip-fg)}
+#modal-tags-batch-preview .mw-tb-continue-btn:hover:not(:disabled){border-color:var(--text-main);filter:brightness(1.06)}
+body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:not(:disabled){background:#dbeafe;border-color:#1d4ed8;color:#1e3a8a;filter:none}
+#modal-tags-batch-preview .mw-tb-continue-btn:disabled{opacity:.6;cursor:not-allowed;filter:none}
+#modal-tags-batch-preview .mw-tb-extag-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 4px 2px 9px;border-radius:999px;border:1px solid var(--tag-status-err-border);background:var(--tag-status-err-bg);color:var(--tag-status-err-fg);font-size:.78rem;font-weight:600;line-height:1.3}
+#modal-tags-batch-preview .mw-tb-extag-chip-label{overflow-wrap:anywhere}
+#modal-tags-batch-preview .mw-tb-extag-chip-rm{display:inline-flex;align-items:center;justify-content:center;min-width:22px;min-height:22px;padding:0 5px;border:none;border-radius:999px;background:transparent;color:inherit;font-size:.9rem;font-weight:700;line-height:1;cursor:pointer}
+#modal-tags-batch-preview .mw-tb-extag-chip-rm:hover:not(:disabled){background:var(--bg-input);color:var(--text-main)}
+#modal-tags-batch-preview .mw-tb-extag-chip-rm:disabled{opacity:.55;cursor:not-allowed}
+#modal-tags-batch-preview #btn-tags-batch-continue-next:focus-visible,
+#modal-tags-batch-preview #tags-batch-page-size:focus-visible,
+#modal-tags-batch-preview #tags-batch-filter-exclude-tag-select:focus-visible,
+#modal-tags-batch-preview .mw-tb-extag-chip-rm:focus-visible{outline:2px solid var(--artwork-focus-ring,var(--primary));outline-offset:2px}
+@media (max-width: 640px){
+  #modal-tags-batch-preview #btn-tags-batch-continue-next,
+  #modal-tags-batch-preview #tags-batch-page-size,
+  #modal-tags-batch-preview #tags-batch-filter-exclude-tag-select{min-height:36px;padding:6px 11px}
+  #modal-tags-batch-preview .mw-tb-extag-chip-rm{min-height:36px;min-width:36px;padding:4px 10px}
+}
+@media (forced-colors: active){
+  #modal-tags-batch-preview #btn-tags-batch-continue-next,
+  #modal-tags-batch-preview .mw-tb-extag-chip-rm{background:ButtonFace;color:ButtonText;border:1px solid CanvasText;forced-color-adjust:auto}
+  #modal-tags-batch-preview #tags-batch-page-size,
+  #modal-tags-batch-preview #tags-batch-filter-exclude-tag-select{background:Field;color:FieldText;border:1px solid CanvasText;forced-color-adjust:auto}
+  #modal-tags-batch-preview .mw-tb-extag-chip{background:Canvas;color:CanvasText;border:1px solid CanvasText;forced-color-adjust:auto}
+  #modal-tags-batch-preview #btn-tags-batch-continue-next:disabled,
+  #modal-tags-batch-preview .mw-tb-extag-chip-rm:disabled{background:ButtonFace;color:GrayText;border-color:ButtonBorder;opacity:1}
+  #modal-tags-batch-preview button:disabled{opacity:1}
+}

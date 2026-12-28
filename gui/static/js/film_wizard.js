@@ -9,12 +9,12 @@ import {
     renderTagsInlineBar,
     formatTagsSummary,
     isTagsModalOpen,
-} from './nfo_editor.js?v=167';
-import { formatBytes, formatConversionEstimate } from './format.js?v=167';
+} from './nfo_editor.js?v=168';
+import { formatBytes, formatConversionEstimate } from './format.js?v=168';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=167';
+} from './preview_render.js?v=168';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;

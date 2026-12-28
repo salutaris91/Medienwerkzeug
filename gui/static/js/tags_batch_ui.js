@@ -1,9 +1,10 @@
-import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=167';
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=167';
+import { normalizeTagsList, fetchEmbyTagsCached, invalidateEmbyTagsCache, attachTagAutocomplete, createQuickTagsSaver } from './tags_modal_ui.js?v=168';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=168';
 
 const MAX = 60, cln = (v) => String(v ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim();
 const foc = (e) => { try { e?.focus?.({ preventScroll: true }); } catch (_) { try { e?.focus?.(); } catch (__) {} } };
 const VALID_PRESENCE = new Set(['present', 'missing', 'all']);
+const VALID_PAGE_SIZES = new Set([50, 100, 200]);
 const ST = {
   will_add: ['Wird ergänzt', 'is-will-add'],
   already_present: ['Bereits vorhanden', 'is-already'],
@@ -45,6 +46,8 @@ export function computeKidsExcludedGenres(availableGenres) {
 }
 
 const toGSet = (v) => { const s = new Set(); if (v && typeof v !== 'string' && typeof v[Symbol.iterator] === 'function') for (const x of v) { const c = cln(x).toLowerCase(); if (c) s.add(c); } return s; };
+const normList = (v) => { const seen = new Set(), out = []; if (v && typeof v !== 'string' && typeof v[Symbol.iterator] === 'function') for (const x of v) { const c = cln(x), k = c.toLowerCase(); if (c && !seen.has(k)) { seen.add(k); out.push(c); } } return out; };
+const sameSet = (a, b) => a.size === b.size && [...a].every((v) => b.has(v));
 const isOtherRating = (it) => it?.fsk == null && Boolean(it?.other_rating || cln(it?.raw_rating));
 const formatFskPill = (it) => {
   if (it?.fsk != null) return { text: `FSK ${it.fsk}`, isOther: false };
@@ -55,10 +58,27 @@ const formatFskPill = (it) => {
   }
   return { text: 'Ohne FSK', isOther: false };
 };
+
+/** Gemeinsamer Issue-Check fuer Apply-Ergebnisbanner und Auto-Weiterladen (Option A). */
+export function hasApplyIssues(data, httpOk = true) {
+  if (!httpOk || !data || !data.ok) return true;
+  const s = data.summary || {};
+  const fl = Array.isArray(data.failed_items) ? data.failed_items : [];
+  return Boolean(
+    data.partial
+    || data.emby_available === false
+    || fl.length > 0
+    || Number(s.error || 0) > 0
+    || Number(s.applied_nfo_warning || 0) + Number(s.removed_nfo_warning || 0) > 0
+    || data.emby_error
+    || data.skipped_error
+  );
+}
+
 export function filterBatchPreviewItems(items, filters = {}) {
   if (!Array.isArray(items)) return [];
   const f = filters && typeof filters === 'object' ? filters : {}, st = String(f.status || 'all').trim().toLowerCase(), mt = String(f.mediaType ?? f.media_type ?? 'all').trim().toLowerCase();
-  const rf = f.fsk == null || f.fsk === '' ? 'all' : String(f.fsk).trim().toLowerCase(), q = cln(f.query ?? f.search ?? '').toLowerCase(), inc = toGSet(f.includeGenres), exc = toGSet(f.excludeGenres);
+  const rf = f.fsk == null || f.fsk === '' ? 'all' : String(f.fsk).trim().toLowerCase(), q = cln(f.query ?? f.search ?? '').toLowerCase(), inc = toGSet(f.includeGenres), exc = toGSet(f.excludeGenres), excTags = toGSet(f.excludeTags ?? f.exclude_tags);
   const onlyPb = Boolean(f.onlyPrebooked ?? f.only_prebooked);
   const eqMatch = /^eq:(\d+)$/.exec(rf), eqF = eqMatch ? Number(eqMatch[1]) : null;
   const maxF = rf !== 'all' && rf !== 'missing' && rf !== 'unrated' && rf !== 'other' && eqF === null && /^\d+$/.test(rf) ? Number(rf) : null;
@@ -73,6 +93,7 @@ export function filterBatchPreviewItems(items, filters = {}) {
     else if (maxF !== null) { if (typeof it.fsk !== 'number' || Number.isNaN(it.fsk) || it.fsk > maxF) return false; }
     if (q && !String(it.title || '').toLowerCase().includes(q)) return false;
     if (inc.size || exc.size) { const gl = Array.isArray(it.genres) ? it.genres.map((g) => cln(g).toLowerCase()).filter(Boolean) : []; if ((inc.size && !gl.some((g) => inc.has(g))) || (exc.size && gl.some((g) => exc.has(g)))) return false; }
+    if (excTags.size) { const tl = Array.isArray(it.current_tags) ? it.current_tags.map((t) => cln(t).toLowerCase()).filter(Boolean) : []; if (tl.some((t) => excTags.has(t))) return false; }
     return true;
   });
 }
@@ -148,7 +169,7 @@ export function renderTagsBatchApplyReport(box, data, d = D()) {
   const skippedRec = s.skipped_recorded || 0;
   const already = s.already_present || 0, notPres = s.not_present || 0, notEmby = s.not_in_emby || 0, errs = s.error || 0;
   const isSkipOnly = skippedRec > 0 && addedTotal === 0 && removedTotal === 0 && already === 0 && notPres === 0 && notEmby === 0;
-  const w = !data.ok || fl.length > 0 || errs > 0 || addWarn + remWarn > 0 || Boolean(data.skipped_error);
+  const w = hasApplyIssues(data, true);
   box.className = `mw-tb-note mw-tb-rep ${w ? 'is-warning' : ''}`;
   box.setAttribute('role', w ? 'alert' : 'status'); box.classList?.remove?.('hidden');
   const parts = [];
@@ -186,21 +207,26 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const $ = (id) => d.getElementById(id), tb = (s) => $(`tags-batch-${s}`);
   const [trg, prevBtn, appBtn] = ['btn-open-tags-batch', 'btn-tags-batch-preview', 'btn-tags-batch-apply'].map($);
   const [scSel, colSel, catSel, fldIn, profList, qWrap, qList, embyDetails, embySummary, embyList, freeIn, freeLb, remCb, cChips, selSum, multiTagHint, errBox, loader, repBox, listBox] = ['scope-select', 'collection-select', 'category-select', 'folder-input', 'profiles-list', 'quick-wrap', 'quick-list', 'emby-tags-details', 'emby-tags-summary', 'emby-tags-list', 'free-input', 'free-listbox', 'remember-quick', 'custom-chips', 'selected-summary', 'multi-tag-hint', 'error-inline', 'loader', 'report', 'list'].map(tb);
-  const [presenceWrap, presenceFilterBox, step1Title, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, selBar, selCnt, addActBox, remActBox, remSkipWrap, remSkipCb, remSkipLbl, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText, skippedDetails, skippedSummary, skippedHint, skippedList, skippedStatusBox, remConfirmBox, remConfirmText, countPrebookedBtn] = ['presence-wrap', 'presence-filter', 'step1-title', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'selection-bar', 'selection-count', 'add-actions', 'remove-actions', 'remember-skipped-wrap', 'remember-skipped', 'remember-skipped-label', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text', 'skipped-details', 'skipped-summary', 'skipped-hint', 'skipped-list', 'skipped-status', 'remove-confirm', 'remove-confirm-text', 'count-prebooked'].map(tb);
-  const [btnPrevPg, btnNextPg, btnPagerConfirmYes, btnPagerConfirmNo, btnRemConfirmYes, btnRemConfirmNo, btnMarkRemVis, btnClearRem, btnKidsPreset, btnKeepVis, btnPrebookedFlt, btnFskServerSearch, btnFilterReset, btnRestoreAllSkipped] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-pager-confirm-yes', 'btn-tags-batch-pager-confirm-no', 'btn-tags-batch-remove-confirm-yes', 'btn-tags-batch-remove-confirm-no', 'btn-tags-batch-mark-remove-visible', 'btn-tags-batch-clear-remove', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible', 'btn-tags-batch-prebooked-filter', 'btn-tags-batch-fsk-server-search', 'btn-tags-batch-filter-reset', 'btn-tags-batch-restore-all-skipped'].map($);
+  const [presenceWrap, presenceFilterBox, pageSizeSel, step1Title, step2Title, countersBox, gapProfSel, gapCatSel, gapHint, tagsSec, gapExcl, fltBox, fltSt, fltMt, fltFsk, fltQ, fltGenWrap, fltGenBox, fltExTagsWrap, fltExTagSel, fltExTagsBox, selBar, selCnt, addActBox, remActBox, remSkipWrap, remSkipCb, remSkipLbl, hidWarn, hidWarnText, limitInfoBox, pagerBox, pagerInfo, pagerConfirmBox, pagerConfirmText, skippedDetails, skippedSummary, skippedHint, skippedList, skippedStatusBox, continueWrap, autoNextHint, remConfirmBox, remConfirmText, countPrebookedBtn] = ['presence-wrap', 'presence-filter', 'page-size', 'step1-title', 'step2-title', 'counters', 'gap-profile-select', 'gap-category-select', 'gap-hint', 'tags-section', 'gap-exclusions', 'filters', 'filter-status', 'filter-media', 'filter-fsk', 'filter-query', 'filter-genres-wrap', 'filter-genres', 'filter-exclude-tags-wrap', 'filter-exclude-tag-select', 'filter-exclude-tags', 'selection-bar', 'selection-count', 'add-actions', 'remove-actions', 'remember-skipped-wrap', 'remember-skipped', 'remember-skipped-label', 'hidden-selected-warn', 'hidden-selected-text', 'limit-info', 'pager', 'pager-info', 'pager-confirm', 'pager-confirm-text', 'skipped-details', 'skipped-summary', 'skipped-hint', 'skipped-list', 'skipped-status', 'continue-wrap', 'auto-next-hint', 'remove-confirm', 'remove-confirm-text', 'count-prebooked'].map(tb);
+  const [btnPrevPg, btnNextPg, btnPagerConfirmYes, btnPagerConfirmNo, btnRemConfirmYes, btnRemConfirmNo, btnMarkRemVis, btnClearRem, btnKidsPreset, btnKeepVis, btnPrebookedFlt, btnFskServerSearch, btnFilterReset, btnRestoreAllSkipped, btnContinueNext] = ['btn-tags-batch-prev-page', 'btn-tags-batch-next-page', 'btn-tags-batch-pager-confirm-yes', 'btn-tags-batch-pager-confirm-no', 'btn-tags-batch-remove-confirm-yes', 'btn-tags-batch-remove-confirm-no', 'btn-tags-batch-mark-remove-visible', 'btn-tags-batch-clear-remove', 'btn-tags-batch-kids-preset', 'btn-tags-batch-keep-visible', 'btn-tags-batch-prebooked-filter', 'btn-tags-batch-fsk-server-search', 'btn-tags-batch-filter-reset', 'btn-tags-batch-restore-all-skipped', 'btn-tags-batch-continue-next'].map($);
   let sel = [], profs = [], quick = [], embyTags = [], embyLoaded = false, embyActive = false;
   let lastPl = null, lastRes = null, mode = 'idle', curPresence = 'present', previewAutoSelect = false;
   let selectionManual = false, pendingPreviewAction = null, lastPagerBtn = null, pendingRemoveConfirm = false;
-  let curServerOnlyPrebooked = false, curServerFskFilter = 'all';
+  let curPageSize = 200;
+  let curServerOnlyPrebooked = false, curServerFskFilter = 'all', curServerMediaType = 'all';
+  let curServerIncludeGenres = new Set(), curServerExcludeGenres = new Set(), curServerExcludeTags = new Set();
+  let lastContinueCtx = null;
   let rememberSkippedManual = false, bulkDeselectUsed = false, hadManualDeselect = false, rememberSkipped = false;
   let selIds = new Set(), removeIds = new Set(), curOff = 0, retFocus = null, busy = false;
-  let flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', onlyPrebooked: false, includeGenres: new Set(), excludeGenres: new Set() };
+  let flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', onlyPrebooked: false, includeGenres: new Set(), excludeGenres: new Set(), excludeTags: new Set() };
+  if (pageSizeSel) pageSizeSel.value = String(curPageSize);
 
   const has = (t) => sel.some((x) => x.toLowerCase() === t.toLowerCase());
   const setTag = (t, on) => { const c = cln(t); if (!c || c.length > MAX) return; const ex = has(c), add = on === undefined ? !ex : Boolean(on); if (add && !ex) sel.push(c); else if (!add && ex) sel = sel.filter((x) => x.toLowerCase() !== c.toLowerCase()); };
   const setErr = (m) => { if (errBox) { const t = String(m || '').trim(); errBox.textContent = t; errBox.classList?.toggle?.('hidden', !t); } };
   const setLimitInfo = (m) => { if (limitInfoBox) { const t = String(m || '').trim(); limitInfoBox.textContent = t; limitInfoBox.classList?.toggle?.('hidden', !t); } };
   const setSkippedStatus = (m) => { if (skippedStatusBox) { const t = String(m || '').trim(); skippedStatusBox.textContent = t; skippedStatusBox.classList?.toggle?.('hidden', !t); } };
+  const setAutoNextHint = (m = '') => { if (autoNextHint) { const t = String(m || '').trim(); autoNextHint.textContent = t; autoNextHint.classList?.toggle?.('hidden', !t); } };
   const clearPagerConfirm = ({ cancelled = true } = {}) => {
     const act = pendingPreviewAction;
     pendingPreviewAction = null; lastPagerBtn = null;
@@ -213,10 +239,39 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const clearRemoveConfirm = () => { pendingRemoveConfirm = false; if (remConfirmText) remConfirmText.textContent = ''; remConfirmBox?.classList?.add?.('hidden'); };
   const clearConfirms = () => { clearPagerConfirm(); clearRemoveConfirm(); };
   const dismissRemoveConfirm = ({ restoreFocus = false } = {}) => { clearRemoveConfirm(); if (restoreFocus) foc(appBtn); };
+  const clearContinueAction = () => {
+    lastContinueCtx = null;
+    continueWrap?.classList?.add?.('hidden');
+    if (btnContinueNext) btnContinueNext.disabled = busy;
+  };
+  const showContinueAction = (ctx) => {
+    lastContinueCtx = ctx;
+    if (btnContinueNext) {
+      btnContinueNext.textContent = (ctx?.wasPaged || ctx?.hadMore)
+        ? 'Mit dem nächsten Block fortfahren'
+        : 'Mit offenen Titeln fortfahren';
+      btnContinueNext.disabled = busy;
+    }
+    continueWrap?.classList?.remove?.('hidden');
+  };
+  const computeContinueOffset = (ctx, applyData) => {
+    if (!ctx) return 0;
+    const s = applyData?.summary || {};
+    const removedTotal = Number(s.removed || 0) + Number(s.removed_nfo_warning || 0);
+    const notPresent = Number(s.not_present || 0);
+    const shrinking = ctx.scope === 'profile_gap'
+      || ctx.presence === 'missing'
+      || (ctx.presence === 'present' && (removedTotal > 0 || notPresent > 0));
+    if (shrinking) return ctx.offset;
+    return ctx.hadMore ? ctx.offset + ctx.pageSize : ctx.offset;
+  };
   const selIdsOf = (a) => (Array.isArray(a) ? a : []).filter((i) => i?.status === 'will_add' && i?.emby_id).map((i) => String(i.emby_id));
   const remIdsOf = (a) => (Array.isArray(a) ? a : []).filter((i) => Array.isArray(i?.tags_to_remove) && i.tags_to_remove.length > 0 && i?.emby_id).map((i) => String(i.emby_id));
   const getPagerMeta = () => {
-    const s = lastRes?.summary || {}, tot = Number(s.total_found ?? (lastRes?.items?.length || 0)), ps = Number(s.max_batch_items || 200), hm = Boolean(s.has_more);
+    const s = lastRes?.summary || {}, tot = Number(s.total_found ?? (lastRes?.items?.length || 0));
+    const rawPs = Number(s.page_size ?? s.max_batch_items ?? curPageSize ?? 200);
+    const ps = Number.isFinite(rawPs) && rawPs > 0 ? rawPs : 200;
+    const hm = Boolean(s.has_more);
     const isPaged = mode === 'preview' && Boolean(lastRes) && (tot > ps || curOff > 0 || hm);
     return { tot, ps, hm, isPaged, blockNum: Math.floor(curOff / ps) + 1, n: lastRes?.items?.length || 0 };
   };
@@ -276,20 +331,40 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       btnPrebookedFlt.disabled = busy;
     }
   };
-  const getFskServerSearchLabel = (scope = lastRes?.scope || lastPl?.scope || scSel?.value || 'all_categories') => (
-    scope === 'all_categories' ? 'In gesamter Bibliothek danach suchen' : 'Im gesamten Bereich danach suchen'
+  const hasAnyServerViewFilter = () => (
+    curServerFskFilter !== 'all'
+    || curServerMediaType !== 'all'
+    || curServerIncludeGenres.size > 0
+    || curServerExcludeGenres.size > 0
+    || curServerExcludeTags.size > 0
+  );
+  const hasAnyLocalStructuralFilter = () => (
+    flt.fsk !== 'all'
+    || flt.mediaType !== 'all'
+    || flt.includeGenres.size > 0
+    || flt.excludeGenres.size > 0
+    || flt.excludeTags.size > 0
+  );
+  const hasLocalServerFilterDiff = () => (
+    flt.fsk !== curServerFskFilter
+    || flt.mediaType !== curServerMediaType
+    || !sameSet(flt.includeGenres, curServerIncludeGenres)
+    || !sameSet(flt.excludeGenres, curServerExcludeGenres)
+    || !sameSet(flt.excludeTags, curServerExcludeTags)
   );
   const syncFskServerSearchBtn = () => {
     if (!btnFskServerSearch) return;
     if (mode !== 'preview' || !lastRes) { btnFskServerSearch.classList?.add?.('hidden'); return; }
     const { isPaged } = getPagerMeta();
-    const show = (isPaged && flt.fsk !== 'all') || curServerFskFilter !== 'all';
+    const hasLocal = hasAnyLocalStructuralFilter();
+    const hasServer = hasAnyServerViewFilter();
+    const show = (isPaged && hasLocal) || hasServer;
     btnFskServerSearch.classList?.toggle?.('hidden', !show);
     if (!show) return;
-    const isCancel = curServerFskFilter !== 'all' && (flt.fsk === curServerFskFilter || flt.fsk === 'all');
-    btnFskServerSearch.textContent = isCancel ? 'FSK-Gesamtsuche aufheben' : getFskServerSearchLabel();
+    const isApply = hasLocalServerFilterDiff() && hasLocal;
+    btnFskServerSearch.textContent = isApply ? 'Filter auf alle Blöcke anwenden' : 'Gesamtfilter aufheben';
     btnFskServerSearch.removeAttribute?.('aria-pressed');
-    btnFskServerSearch.classList?.toggle?.('is-active', isCancel);
+    btnFskServerSearch.classList?.toggle?.('is-active', !isApply);
     btnFskServerSearch.disabled = busy;
   };
   const syncActionButtons = (vis = null) => {
@@ -337,7 +412,32 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       mk(d, 'ol', { cls: 'mw-tb-guide' }, steps.map(([b, t]) => mk(d, 'li', {}, [mk(d, 'strong', { text: b }), mk(d, 'span', { text: t })]))),
     ]));
   };
-  const resetFlt = () => { flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', onlyPrebooked: false, includeGenres: new Set(), excludeGenres: new Set() }; if (fltSt) fltSt.value = 'all'; if (fltMt) fltMt.value = 'all'; if (fltFsk) fltFsk.value = 'all'; if (fltQ) fltQ.value = ''; };
+  const resetFlt = () => {
+    flt = { status: 'all', mediaType: 'all', fsk: 'all', query: '', onlyPrebooked: false, includeGenres: new Set(), excludeGenres: new Set(), excludeTags: new Set() };
+    if (fltSt) fltSt.value = 'all';
+    if (fltMt) fltMt.value = 'all';
+    if (fltFsk) fltFsk.value = 'all';
+    if (fltQ) fltQ.value = '';
+    if (fltExTagSel) fltExTagSel.value = '';
+  };
+  const restoreFiltersFromSnapshot = (snap) => {
+    if (!snap || typeof snap !== 'object') return;
+    flt = {
+      status: String(snap.status || 'all'),
+      mediaType: String(snap.mediaType || 'all'),
+      fsk: String(snap.fsk || 'all'),
+      query: String(snap.query || ''),
+      onlyPrebooked: Boolean(snap.onlyPrebooked),
+      includeGenres: new Set(snap.includeGenres || []),
+      excludeGenres: new Set(snap.excludeGenres || []),
+      excludeTags: new Set(snap.excludeTags || []),
+    };
+    if (fltSt) fltSt.value = flt.status;
+    if (fltMt) fltMt.value = flt.mediaType;
+    if (fltFsk) fltFsk.value = flt.fsk;
+    if (fltQ) fltQ.value = flt.query;
+    if (fltExTagSel) fltExTagSel.value = '';
+  };
   const hideChrome = () => {
     clearPagerConfirm(); clearRemoveConfirm();
     [fltBox, selBar, remSkipWrap, hidWarn, limitInfoBox, pagerBox, gapExcl, skippedDetails, btnPrebookedFlt, btnFskServerSearch].forEach((e) => e?.classList?.add?.('hidden'));
@@ -347,6 +447,10 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     busy = Boolean(on);
     loader?.classList?.toggle?.('hidden', !busy);
     syncActionButtons(); syncPager(); syncPrebookedControls(); syncFskServerSearchBtn();
+    if (pageSizeSel) pageSizeSel.disabled = busy;
+    if (btnContinueNext) btnContinueNext.disabled = busy;
+    if (fltExTagSel) fltExTagSel.disabled = busy || (fltExTagSel.children?.length || 0) <= 1;
+    if (fltExTagsBox) Array.from(fltExTagsBox.querySelectorAll?.('button') || []).forEach((b) => { b.disabled = busy; });
     if (btnRestoreAllSkipped) btnRestoreAllSkipped.disabled = busy;
     if (skippedList) Array.from(skippedList.querySelectorAll?.('button') || []).forEach((b) => { b.disabled = busy; });
   };
@@ -386,14 +490,28 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     syncPrebookedControls(s);
     if (gapExcl) { const g = s && (s.gap_excluded_missing_fsk != null || s.gap_excluded_above_fsk != null || s.gap_already_tagged != null); gapExcl.textContent = g ? `Familien-Check Ausschlüsse: ${s.gap_excluded_missing_fsk ?? 0} ohne FSK · ${s.gap_excluded_above_fsk ?? 0} über FSK-Grenze · ${s.gap_already_tagged ?? 0} bereits getaggt.` : ''; gapExcl.classList?.toggle?.('hidden', !g); }
   };
-  const inv = (keepF = false) => {
+  const inv = (keepF = false, { keepReport = false } = {}) => {
     const keep = keepF === true;
     lastPl = null; lastRes = null; mode = 'idle'; previewAutoSelect = false; selectionManual = false;
     rememberSkippedManual = false; bulkDeselectUsed = false; hadManualDeselect = false; rememberSkipped = false;
     selIds = new Set(); removeIds = new Set(); curOff = 0;
-    clearPagerConfirm(); clearRemoveConfirm(); setLimitInfo(''); setSkippedStatus('');
-    if (!keep) { resetFlt(); curServerOnlyPrebooked = false; curServerFskFilter = 'all'; }
-    setCounts(null); repBox?.classList?.add?.('hidden'); hideChrome(); syncActionButtons();
+    clearPagerConfirm(); clearRemoveConfirm(); clearContinueAction(); setLimitInfo(''); setSkippedStatus('');
+    if (!keep) {
+      resetFlt();
+      curServerOnlyPrebooked = false;
+      curServerFskFilter = 'all';
+      curServerMediaType = 'all';
+      curServerIncludeGenres = new Set();
+      curServerExcludeGenres = new Set();
+      curServerExcludeTags = new Set();
+    }
+    setCounts(null);
+    if (!keepReport) {
+      repBox?.classList?.add?.('hidden');
+      if (repBox) repBox.innerHTML = '';
+      setAutoNextHint('');
+    }
+    hideChrome(); syncActionButtons();
     if (!keep) renderIdleGuide();
   };
   const updateGapHint = () => {
@@ -491,22 +609,150 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   };
   const getResultGenres = (res = lastRes) => {
     const gm = new Map(), items = Array.isArray(res?.items) ? res.items : [];
-    [...(res?.summary?.available_genres || []), ...items.flatMap((i) => i?.genres || [])].forEach((g) => { const c = cln(g); if (c && !gm.has(c.toLowerCase())) gm.set(c.toLowerCase(), c); });
+    const src = Array.isArray(res?.summary?.available_genres_all)
+      ? res.summary.available_genres_all
+      : (res?.summary?.available_genres || []);
+    [...src, ...items.flatMap((i) => i?.genres || [])].forEach((g) => { const c = cln(g); if (c && !gm.has(c.toLowerCase())) gm.set(c.toLowerCase(), c); });
     return [...gm.values()];
   };
-  const getEmptyPreviewText = ({ allLen, visLen, isPaged, fskFlt, serverFsk, scope, hiddenFsk, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi }) => {
+  const getGenreDisplayMap = (res = lastRes) => {
+    const gm = new Map();
+    getResultGenres(res).forEach((g) => { gm.set(g.toLowerCase(), g); });
+    return gm;
+  };
+  const getTagPool = (res = lastRes) => {
+    const entries = [], displayByKey = new Map();
+    const add = (rawTag, label = null) => {
+      const tag = cln(rawTag);
+      if (!tag) return;
+      const k = tag.toLowerCase();
+      if (displayByKey.has(k)) return;
+      displayByKey.set(k, tag);
+      entries.push({ key: k, tag, label: label || tag });
+    };
+    profs.forEach((p) => {
+      const tag = cln(p?.tag);
+      if (!tag) return;
+      const name = cln(p?.name);
+      add(tag, name ? `${name} (${tag})` : tag);
+    });
+    const rest = [], seenRest = new Set();
+    const pushRest = (rawTag) => {
+      const tag = cln(rawTag);
+      if (!tag) return;
+      const k = tag.toLowerCase();
+      if (displayByKey.has(k) || seenRest.has(k)) return;
+      seenRest.add(k);
+      rest.push(tag);
+    };
+    quick.forEach(pushRest);
+    embyTags.forEach(pushRest);
+    (Array.isArray(res?.summary?.available_tags_all) ? res.summary.available_tags_all : []).forEach(pushRest);
+    (Array.isArray(res?.items) ? res.items : []).forEach((it) => (Array.isArray(it?.current_tags) ? it.current_tags : []).forEach(pushRest));
+    rest.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    rest.forEach((t) => add(t, t));
+    return { entries, displayByKey };
+  };
+  const resolveDisplayList = (keySet, displayMap) => [...keySet].map((k) => displayMap.get(k) || k);
+  const focusAfterExcludeTagRemove = (removedIdx) => {
+    const nextBtns = Array.from(fltExTagsBox?.querySelectorAll?.('.mw-tb-extag-chip-rm') || []);
+    if (nextBtns.length > 0) foc(nextBtns[Math.min(Math.max(0, removedIdx), nextBtns.length - 1)]);
+    else if (fltExTagSel && !fltExTagSel.disabled) foc(fltExTagSel);
+  };
+  const renderExcludeTagsControl = () => {
+    if (!fltExTagsWrap || !fltExTagSel || !fltExTagsBox) return;
+    const { entries, displayByKey } = getTagPool(lastRes);
+    const selectableEntries = entries.filter((e) => !flt.excludeTags.has(e.key));
+    const showWrap = entries.length > 0 || flt.excludeTags.size > 0;
+    fltExTagsWrap.classList?.toggle?.('hidden', !showWrap);
+    fltExTagSel.innerHTML = '';
+    fltExTagSel.appendChild(mk(d, 'option', { value: '', text: 'Tag zum Ausblenden wählen…' }));
+    selectableEntries.forEach((e) => {
+      fltExTagSel.appendChild(mk(d, 'option', { value: e.tag, text: e.label }));
+    });
+    fltExTagSel.value = '';
+    fltExTagSel.disabled = busy || selectableEntries.length === 0;
+    fltExTagsBox.innerHTML = '';
+    [...flt.excludeTags].forEach((k, idx) => {
+      const displayTag = displayByKey.get(k) || k;
+      const rm = mk(d, 'button', {
+        type: 'button',
+        cls: 'mw-tb-extag-chip-rm',
+        text: '×',
+        attrs: { 'data-remove-exclude-tag': displayTag, 'aria-label': `Tag-Ausschluss ${displayTag} aufheben` },
+      });
+      rm.disabled = busy;
+      rm.addEventListener('click', () => {
+        if (mode === 'preview' && curServerExcludeTags.has(k)) {
+          const nextServerSet = new Set([...curServerExcludeTags].filter((x) => x !== k));
+          requestPreviewReload({
+            type: 'server_filter',
+            offset: 0,
+            pageSize: curPageSize,
+            onlyPrebooked: isOnlyPrebookedActive(),
+            fskFilter: curServerFskFilter,
+            mediaTypeFilter: curServerMediaType,
+            includeGenres: resolveDisplayList(curServerIncludeGenres, getGenreDisplayMap()),
+            excludeGenres: resolveDisplayList(curServerExcludeGenres, getGenreDisplayMap()),
+            excludeTags: resolveDisplayList(nextServerSet, displayByKey),
+            keepFilters: true,
+            onSuccess: () => focusAfterExcludeTagRemove(idx),
+            triggerBtn: rm,
+          });
+          return;
+        }
+        clearConfirms();
+        flt.excludeTags.delete(k);
+        syncAutoSelection();
+        renderView();
+        focusAfterExcludeTagRemove(idx);
+      });
+      fltExTagsBox.appendChild(mk(d, 'span', { cls: 'mw-tb-extag-chip' }, [
+        mk(d, 'span', { cls: 'mw-tb-extag-chip-label', text: `− ${displayTag}` }),
+        rm,
+      ]));
+    });
+  };
+  const getEmptyPreviewText = ({ allLen, visLen, isPaged, ps, hasFilterDiff, hasLocalStructural, hiddenFsk, hiddenMediaType, hiddenGenres, hiddenExcludedTags, hiddenNotPrebooked, hiddenSkipped, hiddenMissing, hiddenAlready, multi }) => {
     if (allLen && !visLen) {
-      if (isPaged && fskFlt && fskFlt !== 'all' && serverFsk === 'all') {
-        return `Keine Treffer für diese FSK-Auswahl im aktuellen 200er-Block-Ausschnitt — links „${getFskServerSearchLabel(scope)}“ nutzen, um alle Blöcke zu durchsuchen.`;
+      if (isPaged && hasFilterDiff && hasLocalStructural) {
+        return `Keine Treffer für die aktiven Filter im aktuellen ${ps}er-Block — unter ‚Filter‘ ‚Filter auf alle Blöcke anwenden‘ nutzen, um alle Blöcke zu durchsuchen.`;
       }
       return 'Keine Treffer für die Filter.';
     }
     if (allLen) return 'Keine Filme oder Serien gefunden.';
+    const activeStructuralReasons = [];
+    if (hiddenFsk > 0) activeStructuralReasons.push('FSK-Stufe');
+    if (hiddenMediaType > 0) activeStructuralReasons.push('Medientyp');
+    if (hiddenGenres > 0) activeStructuralReasons.push('Genres');
+    if (hiddenExcludedTags > 0) activeStructuralReasons.push('Tag-Ausschluss');
+    if (activeStructuralReasons.length > 1) {
+      if (hiddenNotPrebooked > 0) {
+        activeStructuralReasons.push('Nur Vorgemerkte');
+        return `Keine vorgemerkten Titel für die aktiven Gesamtfilter (${activeStructuralReasons.join(', ')}) gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.`;
+      }
+      return `Keine Titel für die aktiven Gesamtfilter (${activeStructuralReasons.join(', ')}) gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.`;
+    }
     if (hiddenFsk > 0 && hiddenNotPrebooked > 0) {
-      return 'Keine vorgemerkten Titel für die gewählte FSK-Stufe gefunden. Über „FSK-Gesamtsuche aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+      return 'Keine vorgemerkten Titel für die gewählte FSK-Stufe gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
     }
     if (hiddenFsk > 0) {
-      return 'Keine Titel für die gewählte FSK-Stufe im gesamten Bereich gefunden. Über „FSK-Gesamtsuche aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+      return 'Keine Titel für die gewählte FSK-Stufe im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+    }
+    if (hiddenMediaType > 0) {
+      return hiddenNotPrebooked > 0
+        ? 'Keine vorgemerkten Titel für den gewählten Medientyp im gesamten Bereich gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.'
+        : 'Keine Titel für den gewählten Medientyp im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+    }
+    if (hiddenGenres > 0) {
+      return hiddenNotPrebooked > 0
+        ? 'Keine vorgemerkten Titel für die gewählten Genre-Filter im gesamten Bereich gefunden. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.'
+        : 'Keine Titel für die gewählten Genre-Filter im gesamten Bereich gefunden. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
+    }
+    if (hiddenExcludedTags > 0) {
+      return hiddenNotPrebooked > 0
+        ? 'Alle passenden vorgemerkten Titel wurden durch den Tag-Ausschluss ausgeblendet. Über „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.'
+        : 'Alle passenden Titel wurden durch den Tag-Ausschluss ausgeblendet. Über „Gesamtfilter aufheben“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
     }
     if (hiddenNotPrebooked > 0) {
       return 'Keine vorgemerkten Titel (über FSK-Grenze) im gewählten Bereich gefunden. Über „Nur Vorgemerkte“ oder „Zurücksetzen“ lassen sich alle Titel wieder anzeigen.';
@@ -534,14 +780,17 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const allowRem = isRemoveAllowed(lastRes);
     const allS = selIdsOf(all), visSet = new Set(selIdsOf(vis)), hid = [...selIds].filter((id) => !visSet.has(id)).length;
     const allR = allowRem ? remIdsOf(all) : [], visRemSet = new Set(allowRem ? remIdsOf(vis) : []), hidR = [...removeIds].filter((id) => !visRemSet.has(id)).length;
-    const isF = vis.length < all.length || (!curServerOnlyPrebooked && flt.onlyPrebooked) || flt.status !== 'all' || flt.mediaType !== 'all' || flt.fsk !== 'all' || Boolean(cln(flt.query)) || flt.includeGenres.size > 0 || flt.excludeGenres.size > 0;
+    const isF = vis.length < all.length || (!curServerOnlyPrebooked && flt.onlyPrebooked) || flt.status !== 'all' || flt.mediaType !== 'all' || flt.fsk !== 'all' || Boolean(cln(flt.query)) || flt.includeGenres.size > 0 || flt.excludeGenres.size > 0 || flt.excludeTags.size > 0;
     const hiddenAlready = Number(lastRes.summary?.hidden_already_present || 0);
     const hiddenMissing = Number(lastRes.summary?.hidden_missing || 0);
     const hiddenFsk = Number(lastRes.summary?.hidden_fsk || 0);
+    const hiddenMediaType = Number(lastRes.summary?.hidden_media_type || 0);
+    const hiddenGenres = Number(lastRes.summary?.hidden_genres || 0);
+    const hiddenExcludedTags = Number(lastRes.summary?.hidden_excluded_tags || 0);
     const hiddenNotPrebooked = Number(lastRes.summary?.hidden_not_prebooked || 0);
     const hiddenSkipped = Number(lastRes.summary?.hidden_skipped || 0);
-    const { isPaged } = getPagerMeta();
-    const showFilters = all.length > 0 || curServerOnlyPrebooked || curServerFskFilter !== 'all';
+    const { isPaged, ps } = getPagerMeta();
+    const showFilters = all.length > 0 || curServerOnlyPrebooked || hasAnyServerViewFilter();
     fltBox?.classList?.toggle?.('hidden', !showFilters);
     syncPrebookedControls(lastRes.summary);
     syncFskServerSearchBtn();
@@ -560,10 +809,51 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       gs.forEach((g) => {
         const k = g.toLowerCase(), st = flt.includeGenres.has(k) ? 'include' : (flt.excludeGenres.has(k) ? 'exclude' : 'off');
         const b = mk(d, 'button', { type: 'button', cls: `mw-tb-gbtn${st === 'off' ? '' : ` is-${st}`}`, text: `${st === 'include' ? '+ ' : (st === 'exclude' ? '− ' : '')}${g}`, attrs: { 'aria-pressed': String(st !== 'off'), 'data-genre-mode': st } });
-        b.addEventListener('click', () => { clearConfirms(); st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); syncAutoSelection(); renderView(); });
+        b.addEventListener('click', () => {
+          if (mode === 'preview' && st === 'include' && curServerIncludeGenres.has(k)) {
+            const gMap = getGenreDisplayMap();
+            const nextServerInc = new Set([...curServerIncludeGenres].filter((x) => x !== k));
+            requestPreviewReload({
+              type: 'server_filter',
+              offset: 0,
+              pageSize: curPageSize,
+              onlyPrebooked: isOnlyPrebookedActive(),
+              fskFilter: curServerFskFilter,
+              mediaTypeFilter: curServerMediaType,
+              includeGenres: resolveDisplayList(nextServerInc, gMap),
+              excludeGenres: resolveDisplayList(curServerExcludeGenres, gMap),
+              excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+              keepFilters: true,
+              onApplyLocal: () => { flt.includeGenres.delete(k); flt.excludeGenres.add(k); },
+              triggerBtn: b,
+            });
+            return;
+          }
+          if (mode === 'preview' && st === 'exclude' && curServerExcludeGenres.has(k)) {
+            const gMap = getGenreDisplayMap();
+            const nextServerExc = new Set([...curServerExcludeGenres].filter((x) => x !== k));
+            requestPreviewReload({
+              type: 'server_filter',
+              offset: 0,
+              pageSize: curPageSize,
+              onlyPrebooked: isOnlyPrebookedActive(),
+              fskFilter: curServerFskFilter,
+              mediaTypeFilter: curServerMediaType,
+              includeGenres: resolveDisplayList(curServerIncludeGenres, gMap),
+              excludeGenres: resolveDisplayList(nextServerExc, gMap),
+              excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+              keepFilters: true,
+              onApplyLocal: () => { flt.excludeGenres.delete(k); },
+              triggerBtn: b,
+            });
+            return;
+          }
+          clearConfirms(); st === 'off' ? (flt.excludeGenres.delete(k), flt.includeGenres.add(k)) : st === 'include' ? (flt.includeGenres.delete(k), flt.excludeGenres.add(k)) : flt.excludeGenres.delete(k); syncAutoSelection(); renderView();
+        });
         fltGenBox.appendChild(b);
       });
     }
+    renderExcludeTagsControl();
     const visDeselected = getVisibleDeselectedIds(vis);
     if (visDeselected.length === 0) {
       if (rememberSkipped) {
@@ -635,10 +925,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       allLen: all.length,
       visLen: vis.length,
       isPaged,
-      fskFlt: flt.fsk,
-      serverFsk: curServerFskFilter,
-      scope: lastRes.scope || lastPl?.scope || scSel?.value || 'all_categories',
+      ps,
+      hasFilterDiff: hasLocalServerFilterDiff(),
+      hasLocalStructural: hasAnyLocalStructuralFilter(),
       hiddenFsk,
+      hiddenMediaType,
+      hiddenGenres,
+      hiddenExcludedTags,
       hiddenNotPrebooked,
       hiddenSkipped,
       hiddenMissing,
@@ -719,8 +1012,8 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   const ensureEmby = (force = false) => {
     if (!fetchFn || (embyLoaded && !force)) return Promise.resolve(false);
     return fetchEmbyTagsCached(fetchFn, { force })
-      .then((t) => { embyLoaded = true; embyTags = Array.isArray(t) ? t : []; renderEmbyTags(); return true; })
-      .catch(() => { embyLoaded = true; embyTags = []; renderEmbyTags(); return false; });
+      .then((t) => { embyLoaded = true; embyTags = Array.isArray(t) ? t : []; renderEmbyTags(); if (mode === 'preview' && lastRes) renderExcludeTagsControl(); return true; })
+      .catch(() => { embyLoaded = true; embyTags = []; renderEmbyTags(); if (mode === 'preview' && lastRes) renderExcludeTagsControl(); return false; });
   };
   const addFree = () => {
     const pts = String(freeIn?.value || '').split(/[,;]/).map(cln).filter(Boolean);
@@ -752,11 +1045,28 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     const mp = cln($('lib-tools-manual-path')?.value); if (fldIn && !cln(fldIn.value) && mp) fldIn.value = mp;
     renderTags();
   }
-  async function runPreview({ offset = 0, onlyPrebooked, fskFilter, keepFilters = false } = {}) {
+  async function runPreview({
+    offset = 0,
+    pageSize,
+    onlyPrebooked,
+    fskFilter,
+    mediaTypeFilter,
+    includeGenres,
+    excludeGenres,
+    excludeTags,
+    keepFilters = false,
+    keepReport = false,
+    autoClamp = false,
+  } = {}) {
     if (busy || !fetchFn) return null;
     const scope = scSel?.value || 'all_categories', off = Number.isInteger(offset) && offset >= 0 ? offset : 0;
+    const effPageSize = pageSize !== undefined && VALID_PAGE_SIZES.has(Number(pageSize)) ? Number(pageSize) : curPageSize;
     const nextOnlyPb = onlyPrebooked !== undefined ? Boolean(onlyPrebooked) : (off > 0 ? curServerOnlyPrebooked : false);
     const nextFsk = fskFilter !== undefined ? String(fskFilter || 'all').trim().toLowerCase() : (off > 0 ? curServerFskFilter : 'all');
+    const nextMt = mediaTypeFilter !== undefined ? String(mediaTypeFilter || 'all').trim().toLowerCase() : (off > 0 ? curServerMediaType : 'all');
+    const nextInc = includeGenres !== undefined ? normList(includeGenres) : (off > 0 ? [...curServerIncludeGenres] : []);
+    const nextExc = excludeGenres !== undefined ? normList(excludeGenres) : (off > 0 ? [...curServerExcludeGenres] : []);
+    const nextExcTags = excludeTags !== undefined ? normList(excludeTags) : (off > 0 ? [...curServerExcludeTags] : []);
     const keepF = off > 0 || Boolean(keepFilters);
     let base;
     if (scope === 'profile_gap') {
@@ -777,28 +1087,95 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (scope !== 'profile_gap') previewBody.presence_filter = curPresence;
     if (nextOnlyPb && scope !== 'profile_gap') previewBody.only_prebooked = true;
     if (nextFsk && nextFsk !== 'all') previewBody.fsk_filter = nextFsk;
+    if (nextMt && nextMt !== 'all') previewBody.media_type = nextMt;
+    if (nextInc.length > 0) previewBody.include_genres = nextInc;
+    if (nextExc.length > 0) previewBody.exclude_genres = nextExc;
+    if (nextExcTags.length > 0) previewBody.exclude_tags = nextExcTags;
+    if (effPageSize !== 200) previewBody.page_size = effPageSize;
     if (off > 0) previewBody.offset = off;
     const prevServerOnlyPrebooked = curServerOnlyPrebooked;
     const prevServerFskFilter = curServerFskFilter;
-    setErr(''); setLimitInfo(''); setSkippedStatus(''); clearPagerConfirm(); clearRemoveConfirm(); inv(keepF); setBusy(true);
+    const prevServerMediaType = curServerMediaType;
+    const prevServerIncludeGenres = new Set(curServerIncludeGenres);
+    const prevServerExcludeGenres = new Set(curServerExcludeGenres);
+    const prevServerExcludeTags = new Set(curServerExcludeTags);
+    setErr(''); setLimitInfo(''); setSkippedStatus(''); clearPagerConfirm(); clearRemoveConfirm();
+    inv(keepF, { keepReport: Boolean(keepReport) });
+    setBusy(true);
     try {
-      const { r, j } = await post('/api/nas/tags-batch/preview', previewBody);
-      if (!r?.ok || !j?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); setLimitInfo(''); setCounts(j?.summary || null); renderTagsBatchPreview(listBox, j, d); return j; }
-      curOff = Number.isInteger(j.summary?.offset) ? j.summary.offset : off;
+      let usedOff = off;
+      let forceZeroOffset = false;
+      let { r, j } = await post('/api/nas/tags-batch/preview', previewBody);
+      if (autoClamp && usedOff > 0 && r?.ok && j?.ok) {
+        const itemsLen = Array.isArray(j.items) ? j.items.length : 0;
+        const tot = Number(j.summary?.total_found || 0);
+        const rawPs = Number(j.summary?.page_size ?? j.summary?.max_batch_items ?? effPageSize);
+        const ps = Number.isFinite(rawPs) && rawPs > 0 ? rawPs : effPageSize;
+        if (itemsLen === 0 && tot === 0) {
+          usedOff = 0;
+          forceZeroOffset = true;
+        } else if (itemsLen === 0 && tot > 0) {
+          const clampedOff = Math.max(0, Math.floor((tot - 1) / ps) * ps);
+          if (clampedOff < usedOff) {
+            usedOff = clampedOff;
+            const clampedBody = { ...previewBody };
+            if (clampedOff > 0) clampedBody.offset = clampedOff;
+            else delete clampedBody.offset;
+            ({ r, j } = await post('/api/nas/tags-batch/preview', clampedBody));
+            if (r?.ok && j?.ok && (Array.isArray(j.items) ? j.items.length : 0) === 0 && Number(j.summary?.total_found || 0) === 0) {
+              usedOff = 0;
+              forceZeroOffset = true;
+            }
+          }
+        }
+      }
+      if (!r?.ok || !j?.ok) {
+        if (pageSizeSel) pageSizeSel.value = String(curPageSize);
+        setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`);
+        setLimitInfo('');
+        setCounts(j?.summary || null);
+        renderTagsBatchPreview(listBox, j, d);
+        return { ...(j && typeof j === 'object' ? j : {}), ok: false };
+      }
+      curPageSize = effPageSize;
+      if (pageSizeSel) pageSizeSel.value = String(curPageSize);
+      curOff = forceZeroOffset ? 0 : (Number.isInteger(j.summary?.offset) ? j.summary.offset : usedOff);
       curServerOnlyPrebooked = scope === 'profile_gap' ? false : Boolean(j.summary?.only_prebooked ?? nextOnlyPb);
       curServerFskFilter = String(j.summary?.fsk_filter || nextFsk || 'all').trim().toLowerCase();
+      curServerMediaType = String(j.summary?.media_type_filter || nextMt || 'all').trim().toLowerCase();
+      curServerIncludeGenres = toGSet(j.summary?.include_genres ?? nextInc);
+      curServerExcludeGenres = toGSet(j.summary?.exclude_genres ?? nextExc);
+      curServerExcludeTags = toGSet(j.summary?.exclude_tags ?? nextExcTags);
+      const syncSetFilter = (fltSet, curServerSet, prevServerSet) => {
+        for (const k of prevServerSet) {
+          if (!curServerSet.has(k)) fltSet.delete(k);
+        }
+        for (const k of curServerSet) {
+          fltSet.add(k);
+        }
+      };
       if (curServerOnlyPrebooked) {
         flt.onlyPrebooked = true;
-      } else if (onlyPrebooked === false || prevServerOnlyPrebooked || scope === 'profile_gap' || off > 0) {
+      } else if (onlyPrebooked === false || prevServerOnlyPrebooked || scope === 'profile_gap' || (usedOff > 0 && !keepFilters)) {
         flt.onlyPrebooked = false;
       }
-      if (curServerFskFilter !== 'all') {
+      if (curServerFskFilter !== prevServerFskFilter) {
+        if (curServerFskFilter === 'all') flt.fsk = 'all';
+        else if (!keepFilters || flt.fsk === 'all') flt.fsk = curServerFskFilter;
+      } else if (!keepFilters && curServerFskFilter !== 'all') {
         flt.fsk = curServerFskFilter;
-        if (fltFsk) fltFsk.value = flt.fsk;
-      } else if (prevServerFskFilter !== 'all') {
-        flt.fsk = 'all';
-        if (fltFsk) fltFsk.value = 'all';
       }
+      if (fltFsk) fltFsk.value = flt.fsk;
+      if (curServerMediaType !== prevServerMediaType) {
+        if (curServerMediaType === 'all') flt.mediaType = 'all';
+        else if (!keepFilters || flt.mediaType === 'all') flt.mediaType = curServerMediaType;
+      } else if (!keepFilters && curServerMediaType !== 'all') {
+        flt.mediaType = curServerMediaType;
+      }
+      if (fltMt) fltMt.value = flt.mediaType;
+      syncSetFilter(flt.includeGenres, curServerIncludeGenres, prevServerIncludeGenres);
+      syncSetFilter(flt.excludeGenres, curServerExcludeGenres, prevServerExcludeGenres);
+      syncSetFilter(flt.excludeTags, curServerExcludeTags, prevServerExcludeTags);
       lastRes = j; lastPl = base; mode = 'preview'; selectionManual = false; removeIds = new Set();
       rememberSkippedManual = false; bulkDeselectUsed = false; hadManualDeselect = false; rememberSkipped = false;
       previewAutoSelect = scope === 'profile_gap' || curPresence === 'missing';
@@ -807,28 +1184,71 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       const { isPaged } = getPagerMeta();
       setLimitInfo(isPaged ? '' : (j.limit_warning || ''));
       setCounts(j.summary);
-      if (scope === 'profile_gap' && off === 0 && !keepFilters) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
+      if (scope === 'profile_gap' && usedOff === 0 && !keepFilters) computeKidsExcludedGenres(getResultGenres(j)).forEach((g) => flt.excludeGenres.add(g.toLowerCase()));
       selIds = new Set(j.emby_available && previewAutoSelect ? selIdsOf(filterBatchPreviewItems(j.items || [], { ...flt, query: '' })) : []);
       renderView(); return j;
-    } catch (e) { setErr(`Vorschau konnte nicht geladen werden: ${e?.message || e}`); setLimitInfo(''); return null; } finally { setBusy(false); }
+    } catch (e) {
+      if (pageSizeSel) pageSizeSel.value = String(curPageSize);
+      setErr(`Vorschau konnte nicht geladen werden: ${e?.message || e}`);
+      setLimitInfo('');
+      return null;
+    } finally { setBusy(false); }
   }
-  const executePreviewAction = (action) => {
+  const executePreviewAction = async (action) => {
     if (!action) return null;
+    const prevFltSnap = {
+      status: flt.status,
+      mediaType: flt.mediaType,
+      fsk: flt.fsk,
+      query: flt.query,
+      onlyPrebooked: flt.onlyPrebooked,
+      includeGenres: new Set(flt.includeGenres),
+      excludeGenres: new Set(flt.excludeGenres),
+      excludeTags: new Set(flt.excludeTags),
+    };
     if (action.resetLocalFilters) resetFlt();
+    if (action.clearStructuralFilters) {
+      flt.fsk = 'all';
+      flt.mediaType = 'all';
+      flt.includeGenres = new Set();
+      flt.excludeGenres = new Set();
+      flt.excludeTags = new Set();
+      if (fltFsk) fltFsk.value = 'all';
+      if (fltMt) fltMt.value = 'all';
+      if (fltExTagSel) fltExTagSel.value = '';
+    }
     if (action.nextLocalOnlyPrebooked !== undefined) flt.onlyPrebooked = Boolean(action.nextLocalOnlyPrebooked);
     if (action.nextLocalFsk !== undefined) {
       flt.fsk = action.nextLocalFsk;
       if (fltFsk) fltFsk.value = flt.fsk;
     }
-    return runPreview({
+    if (action.nextLocalMediaType !== undefined) {
+      flt.mediaType = action.nextLocalMediaType;
+      if (fltMt) fltMt.value = flt.mediaType;
+    }
+    if (typeof action.onApplyLocal === 'function') action.onApplyLocal();
+    const res = await runPreview({
       offset: action.offset ?? 0,
+      pageSize: action.pageSize !== undefined ? action.pageSize : curPageSize,
       onlyPrebooked: action.onlyPrebooked !== undefined ? action.onlyPrebooked : curServerOnlyPrebooked,
       fskFilter: action.fskFilter !== undefined ? action.fskFilter : curServerFskFilter,
+      mediaTypeFilter: action.mediaTypeFilter !== undefined ? action.mediaTypeFilter : curServerMediaType,
+      includeGenres: action.includeGenres !== undefined ? action.includeGenres : [...curServerIncludeGenres],
+      excludeGenres: action.excludeGenres !== undefined ? action.excludeGenres : [...curServerExcludeGenres],
+      excludeTags: action.excludeTags !== undefined ? action.excludeTags : [...curServerExcludeTags],
       keepFilters: action.keepFilters !== undefined ? action.keepFilters : true,
+      keepReport: false,
     });
+    if (res && res.ok) {
+      if (typeof action.onSuccess === 'function') action.onSuccess(res);
+    } else {
+      restoreFiltersFromSnapshot(prevFltSnap);
+    }
+    return res;
   };
   const requestPreviewReload = (action) => {
     clearRemoveConfirm();
+    if (pendingPreviewAction && pendingPreviewAction.triggerBtn !== action.triggerBtn) clearPagerConfirm({ cancelled: true });
     const isPager = action.type === 'pager';
     if (selectionManual || removeIds.size > 0) {
       const { blockNum } = getPagerMeta();
@@ -871,8 +1291,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     requestPreviewReload({
       type: 'server_filter',
       offset: 0,
+      pageSize: curPageSize,
       onlyPrebooked: nextVal,
       fskFilter: curServerFskFilter,
+      mediaTypeFilter: curServerMediaType,
+      includeGenres: [...curServerIncludeGenres],
+      excludeGenres: [...curServerExcludeGenres],
+      excludeTags: [...curServerExcludeTags],
       keepFilters: true,
       nextLocalOnlyPrebooked: nextVal,
       triggerBtn,
@@ -926,9 +1351,15 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (shouldReload) {
       await runPreview({
         offset: curOff,
-        onlyPrebooked: curServerOnlyPrebooked ? true : undefined,
-        fskFilter: curServerFskFilter !== 'all' ? curServerFskFilter : undefined,
+        pageSize: curPageSize,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: curServerFskFilter,
+        mediaTypeFilter: curServerMediaType,
+        includeGenres: [...curServerIncludeGenres],
+        excludeGenres: [...curServerExcludeGenres],
+        excludeTags: [...curServerExcludeTags],
         keepFilters: true,
+        keepReport: false,
       });
     } else if (restoredWithoutReload) {
       const nextBtns = skippedList ? Array.from(skippedList.querySelectorAll?.('.mw-tb-restore-btn') || []) : [];
@@ -952,22 +1383,116 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (selIds.size > 0) send.emby_ids = [...selIds];
     if (removeIds.size > 0) send.remove_emby_ids = [...removeIds];
     if (skipIds.length > 0) send.skipped_emby_ids = skipIds;
+    const { isPaged: wasPaged, hm: hadMore } = getPagerMeta();
+    const activeScope = lastRes?.scope || lastPl?.scope || scSel?.value || 'all_categories';
+    const continueCtx = {
+      scope: activeScope,
+      offset: curOff,
+      pageSize: curPageSize,
+      wasPaged,
+      hadMore,
+      presence: curPresence,
+      serverOnlyPrebooked: isOnlyPrebookedActive(),
+      serverFskFilter: curServerFskFilter,
+      serverMediaType: curServerMediaType,
+      serverIncludeGenres: [...curServerIncludeGenres],
+      serverExcludeGenres: [...curServerExcludeGenres],
+      serverExcludeTags: [...curServerExcludeTags],
+      fltSnapshot: {
+        status: flt.status,
+        mediaType: flt.mediaType,
+        fsk: flt.fsk,
+        query: flt.query,
+        onlyPrebooked: flt.onlyPrebooked,
+        includeGenres: new Set(flt.includeGenres),
+        excludeGenres: new Set(flt.excludeGenres),
+        excludeTags: new Set(flt.excludeTags),
+      },
+    };
+    let applyJson = null;
+    let shouldAutoReload = false;
+    let shouldFocusContinue = false;
     setErr(''); setLimitInfo(''); clearPagerConfirm(); clearRemoveConfirm(); setBusy(true);
     try {
       const { r, j } = await post('/api/nas/tags-batch/apply', send);
+      applyJson = j;
       inv(); mode = 'apply';
-      if (!r?.ok) { setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`); return j; }
-      invalidateEmbyTagsCache(); embyLoaded = false;
-      if (embyDetails?.open) ensureEmby(true);
-      if (j.emby_error || j.skipped_error) setErr(j.emby_error || j.skipped_error);
-      setCounts(j.summary); renderTagsBatchApplyReport(repBox, j, d);
-      const skippedRec = Number(j.summary?.skipped_recorded || 0);
-      const listOpts = !(j.items?.length) && skippedRec > 0
-        ? { emptyText: `${skippedRec === 1 ? '1 Titel wurde' : `${skippedRec} Titel wurden`} lokal als übersprungen gemerkt (Emby & NFOs unverändert).` }
-        : {};
-      renderTagsBatchPreview(listBox, j, d, listOpts);
-      return j;
-    } catch (e) { inv(); setErr(`Änderungen konnten nicht angewendet werden: ${e?.message || e}`); return null; } finally { setBusy(false); }
+      if (!r?.ok) {
+        setErr(j?.error || j?.message || `HTTP ${r?.status || '?'}`);
+        renderTagsBatchPreview(listBox, j, d, {
+          emptyText: 'Anwenden fehlgeschlagen — der aktuelle Block lässt sich über den Knopf oben erneut laden.',
+        });
+        continueCtx.nextOffset = continueCtx.offset;
+        showContinueAction(continueCtx);
+        shouldFocusContinue = true;
+      } else {
+        invalidateEmbyTagsCache(); embyLoaded = false;
+        if (embyDetails?.open) ensureEmby(true);
+        if (j.emby_error || j.skipped_error) setErr(j.emby_error || j.skipped_error);
+        setCounts(j.summary); renderTagsBatchApplyReport(repBox, j, d);
+        continueCtx.nextOffset = !j?.ok ? continueCtx.offset : computeContinueOffset(continueCtx, j);
+        if (!hasApplyIssues(j, r.ok)) {
+          shouldAutoReload = true;
+        } else {
+          const skippedRec = Number(j.summary?.skipped_recorded || 0);
+          const listOpts = !(j.items?.length) && skippedRec > 0
+            ? { emptyText: `${skippedRec === 1 ? '1 Titel wurde' : `${skippedRec} Titel wurden`} lokal als übersprungen gemerkt (Emby & NFOs unverändert).` }
+            : {};
+          renderTagsBatchPreview(listBox, j, d, listOpts);
+          showContinueAction(continueCtx);
+          shouldFocusContinue = true;
+        }
+      }
+    } catch (e) {
+      inv();
+      mode = 'apply';
+      setErr(`Änderungen konnten nicht angewendet werden: ${e?.message || e}`);
+      renderTagsBatchPreview(listBox, null, d, {
+        emptyText: 'Anwenden fehlgeschlagen — der aktuelle Block lässt sich über den Knopf oben erneut laden.',
+      });
+      continueCtx.nextOffset = continueCtx.offset;
+      showContinueAction(continueCtx);
+      shouldFocusContinue = true;
+    } finally {
+      setBusy(false);
+    }
+    if (shouldFocusContinue) {
+      foc(btnContinueNext);
+      return applyJson;
+    }
+    if (shouldAutoReload && applyJson) {
+      restoreFiltersFromSnapshot(continueCtx.fltSnapshot);
+      const nextRes = await runPreview({
+        offset: continueCtx.nextOffset,
+        pageSize: continueCtx.pageSize,
+        onlyPrebooked: continueCtx.serverOnlyPrebooked,
+        fskFilter: continueCtx.serverFskFilter,
+        mediaTypeFilter: continueCtx.serverMediaType,
+        includeGenres: continueCtx.serverIncludeGenres,
+        excludeGenres: continueCtx.serverExcludeGenres,
+        excludeTags: continueCtx.serverExcludeTags,
+        keepFilters: true,
+        keepReport: true,
+        autoClamp: true,
+      });
+      if (!nextRes || !nextRes.ok) {
+        mode = 'apply';
+        setCounts(applyJson.summary);
+        renderTagsBatchApplyReport(repBox, applyJson, d);
+        setAutoNextHint('');
+        showContinueAction(continueCtx);
+        syncActionButtons();
+        foc(btnContinueNext);
+      } else {
+        const nextLen = Array.isArray(nextRes.items) ? nextRes.items.length : 0;
+        setAutoNextHint(
+          nextLen > 0
+            ? 'Gerade gespeichert — der nächste Block steht darunter bereit.'
+            : 'Gerade gespeichert — alle offenen Titel in diesem Bereich sind erledigt.'
+        );
+      }
+    }
+    return applyJson;
   }
   async function runApply({ confirmed = false } = {}) {
     if (!canApply() || !fetchFn) return null;
@@ -1009,7 +1534,7 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     ensureEmby(false);
     await populate(); return ctrl;
   }
-  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; clearPagerConfirm(); clearRemoveConfirm(); ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
+  function close({ restoreFocus = true } = {}) { if (!elOpen(d)) return; clearPagerConfirm(); clearRemoveConfirm(); clearContinueAction(); setAutoNextHint(''); ac.close(); d.removeEventListener?.('keydown', onKey, true); modal.classList?.add?.('hidden'); if (restoreFocus && retFocus) foc(retFocus); }
   trg?.addEventListener('click', () => open({ triggerEl: trg, initialScope: scSel?.value === 'profile_gap' ? 'all_categories' : null }));
   $('btn-tags-batch-card-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-card-manage')));
   $('btn-tags-batch-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-manage')));
@@ -1022,7 +1547,77 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   $('btn-tags-batch-free-add')?.addEventListener('click', addFree);
   freeIn?.addEventListener('keydown', (ev) => ev?.key === 'Enter' && (ev.preventDefault?.(), addFree()));
   $('btn-tags-batch-browse')?.addEventListener('click', () => openFolderPicker?.(cln(fldIn?.value), (p) => p && fldIn && ((fldIn.value = p), inv())));
-  prevBtn?.addEventListener('click', () => runPreview({ offset: 0, onlyPrebooked: false, fskFilter: 'all', keepFilters: false }));
+  prevBtn?.addEventListener('click', () => runPreview({
+    offset: 0,
+    pageSize: curPageSize,
+    onlyPrebooked: false,
+    fskFilter: 'all',
+    mediaTypeFilter: 'all',
+    includeGenres: [],
+    excludeGenres: [],
+    excludeTags: [],
+    keepFilters: false,
+    keepReport: false,
+  }));
+  pageSizeSel?.addEventListener('change', () => {
+    const parsed = Number(pageSizeSel.value);
+    const nextPs = VALID_PAGE_SIZES.has(parsed) ? parsed : 200;
+    if (nextPs === curPageSize) {
+      pageSizeSel.value = String(curPageSize);
+      if (pendingPreviewAction?.type === 'page_size') clearPagerConfirm({ cancelled: false });
+      return;
+    }
+    const prevPs = curPageSize;
+    if (mode === 'preview' && lastRes) {
+      requestPreviewReload({
+        type: 'page_size',
+        offset: 0,
+        pageSize: nextPs,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: curServerFskFilter,
+        mediaTypeFilter: curServerMediaType,
+        includeGenres: [...curServerIncludeGenres],
+        excludeGenres: [...curServerExcludeGenres],
+        excludeTags: [...curServerExcludeTags],
+        keepFilters: true,
+        triggerBtn: pageSizeSel,
+        onCancel: () => {
+          curPageSize = prevPs;
+          if (pageSizeSel) pageSizeSel.value = String(prevPs);
+        },
+      });
+      return;
+    }
+    clearConfirms();
+    curPageSize = nextPs;
+    if (pageSizeSel) pageSizeSel.value = String(nextPs);
+    clearContinueAction();
+  });
+  btnContinueNext?.addEventListener('click', async () => {
+    if (busy || !lastContinueCtx) return;
+    const ctx = lastContinueCtx;
+    clearContinueAction();
+    restoreFiltersFromSnapshot(ctx.fltSnapshot);
+    const nextRes = await runPreview({
+      offset: ctx.nextOffset ?? computeContinueOffset(ctx, null),
+      pageSize: ctx.pageSize,
+      onlyPrebooked: ctx.serverOnlyPrebooked,
+      fskFilter: ctx.serverFskFilter,
+      mediaTypeFilter: ctx.serverMediaType,
+      includeGenres: ctx.serverIncludeGenres,
+      excludeGenres: ctx.serverExcludeGenres,
+      excludeTags: ctx.serverExcludeTags,
+      keepFilters: true,
+      keepReport: false,
+      autoClamp: true,
+    });
+    if (!nextRes || !nextRes.ok) {
+      showContinueAction(ctx);
+      foc(btnContinueNext);
+      return;
+    }
+    foc(appBtn && !appBtn.disabled ? appBtn : prevBtn);
+  });
   appBtn?.addEventListener('click', () => runApply());
   btnRemConfirmYes?.addEventListener('click', () => { if (pendingRemoveConfirm) executeApply(); });
   btnRemConfirmNo?.addEventListener('click', () => dismissRemoveConfirm({ restoreFocus: true }));
@@ -1030,7 +1625,38 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   $('btn-tags-batch-gap-manage')?.addEventListener('click', () => openManage($('btn-tags-batch-gap-manage')));
   gapProfSel?.addEventListener('change', () => { updateGapHint(); inv(); });
   gapCatSel?.addEventListener('change', () => inv());
-  [[fltSt, 'status', 'change'], [fltMt, 'mediaType', 'change']].forEach(([el, k, ev]) => el?.addEventListener(ev, () => { clearConfirms(); flt[k] = el.value || 'all'; syncAutoSelection(); renderView(); }));
+  fltSt?.addEventListener('change', () => { clearConfirms(); flt.status = fltSt.value || 'all'; syncAutoSelection(); renderView(); });
+  fltMt?.addEventListener('change', () => {
+    const nextMt = fltMt.value || 'all';
+    const prevMt = flt.mediaType;
+    if (mode === 'preview' && curServerMediaType !== 'all' && nextMt === 'all') {
+      requestPreviewReload({
+        type: 'server_filter',
+        offset: 0,
+        pageSize: curPageSize,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: curServerFskFilter,
+        mediaTypeFilter: 'all',
+        includeGenres: [...curServerIncludeGenres],
+        excludeGenres: [...curServerExcludeGenres],
+        excludeTags: [...curServerExcludeTags],
+        keepFilters: true,
+        nextLocalMediaType: 'all',
+        triggerBtn: fltMt,
+        onCancel: () => {
+          flt.mediaType = prevMt;
+          if (fltMt) fltMt.value = prevMt;
+          syncFskServerSearchBtn();
+        },
+      });
+      return;
+    }
+    clearConfirms();
+    flt.mediaType = nextMt;
+    if (fltMt) fltMt.value = nextMt;
+    syncAutoSelection();
+    renderView();
+  });
   fltFsk?.addEventListener('change', () => {
     const nextFsk = fltFsk.value || 'all';
     const prevFsk = flt.fsk;
@@ -1038,8 +1664,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
       requestPreviewReload({
         type: 'server_filter',
         offset: 0,
+        pageSize: curPageSize,
         onlyPrebooked: isOnlyPrebookedActive(),
         fskFilter: 'all',
+        mediaTypeFilter: curServerMediaType,
+        includeGenres: [...curServerIncludeGenres],
+        excludeGenres: [...curServerExcludeGenres],
+        excludeTags: [...curServerExcludeTags],
         keepFilters: true,
         nextLocalFsk: 'all',
         triggerBtn: fltFsk,
@@ -1053,51 +1684,89 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     }
     clearConfirms();
     flt.fsk = nextFsk;
+    if (fltFsk) fltFsk.value = nextFsk;
     syncAutoSelection();
     renderView();
+  });
+  fltExTagSel?.addEventListener('change', () => {
+    const picked = cln(fltExTagSel.value);
+    fltExTagSel.value = '';
+    if (!picked) return;
+    const pickedKey = picked.toLowerCase();
+    clearConfirms();
+    flt.excludeTags.add(pickedKey);
+    syncAutoSelection();
+    renderView();
+    if (fltExTagSel.disabled) {
+      const rmBtns = Array.from(fltExTagsBox?.querySelectorAll?.('.mw-tb-extag-chip-rm') || []);
+      const matchBtn = rmBtns.find((b) => cln(b.getAttribute?.('data-remove-exclude-tag')).toLowerCase() === pickedKey) || rmBtns.at(-1);
+      foc(matchBtn);
+    }
   });
   fltQ?.addEventListener('input', () => { clearConfirms(); flt.query = fltQ.value || ''; renderView(); });
   countPrebookedBtn?.addEventListener('click', () => togglePrebookedFilter(countPrebookedBtn));
   btnPrebookedFlt?.addEventListener('click', () => togglePrebookedFilter(btnPrebookedFlt));
   btnFskServerSearch?.addEventListener('click', () => {
     if (mode !== 'preview' || !lastRes || busy) return;
-    const isCancel = curServerFskFilter !== 'all' && (flt.fsk === curServerFskFilter || flt.fsk === 'all');
+    const hasLocal = hasAnyLocalStructuralFilter();
+    const isApply = hasLocalServerFilterDiff() && hasLocal;
     const onlyPb = isOnlyPrebookedActive();
-    if (isCancel) {
+    if (isApply) {
+      const gMap = getGenreDisplayMap();
+      const { displayByKey: tMap } = getTagPool();
       requestPreviewReload({
         type: 'server_filter',
         offset: 0,
-        onlyPrebooked: onlyPb,
-        fskFilter: 'all',
-        keepFilters: true,
-        nextLocalFsk: 'all',
-        triggerBtn: btnFskServerSearch,
-      });
-    } else if (flt.fsk !== 'all') {
-      requestPreviewReload({
-        type: 'server_filter',
-        offset: 0,
+        pageSize: curPageSize,
         onlyPrebooked: onlyPb,
         fskFilter: flt.fsk,
+        mediaTypeFilter: flt.mediaType,
+        includeGenres: resolveDisplayList(flt.includeGenres, gMap),
+        excludeGenres: resolveDisplayList(flt.excludeGenres, gMap),
+        excludeTags: resolveDisplayList(flt.excludeTags, tMap),
         keepFilters: true,
+        triggerBtn: btnFskServerSearch,
+      });
+    } else if (hasAnyServerViewFilter()) {
+      requestPreviewReload({
+        type: 'server_filter',
+        offset: 0,
+        pageSize: curPageSize,
+        onlyPrebooked: onlyPb,
+        fskFilter: 'all',
+        mediaTypeFilter: 'all',
+        includeGenres: [],
+        excludeGenres: [],
+        excludeTags: [],
+        keepFilters: true,
+        clearStructuralFilters: true,
         triggerBtn: btnFskServerSearch,
       });
     }
   });
   btnFilterReset?.addEventListener('click', () => {
-    if (mode === 'preview' && (curServerOnlyPrebooked || curServerFskFilter !== 'all')) {
+    if (mode === 'preview' && (curServerOnlyPrebooked || hasAnyServerViewFilter())) {
       requestPreviewReload({
         type: 'server_filter',
         offset: 0,
+        pageSize: curPageSize,
         onlyPrebooked: false,
         fskFilter: 'all',
+        mediaTypeFilter: 'all',
+        includeGenres: [],
+        excludeGenres: [],
+        excludeTags: [],
         keepFilters: true,
         resetLocalFilters: true,
         triggerBtn: btnFilterReset,
       });
       return;
     }
-    clearConfirms(); resetFlt(); syncAutoSelection(); renderView();
+    clearConfirms(); clearContinueAction();
+    repBox?.classList?.add?.('hidden');
+    if (repBox) repBox.innerHTML = '';
+    setAutoNextHint('');
+    resetFlt(); syncAutoSelection(); renderView();
   });
   remSkipCb?.addEventListener('change', () => {
     clearConfirms();
@@ -1110,8 +1779,47 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     if (mode !== 'preview' || !lastRes) return;
     const kidsKeys = computeKidsExcludedGenres(getResultGenres()).map((g) => g.toLowerCase());
     if (!kidsKeys.length) return;
-    clearConfirms();
+    const kidsSet = new Set(kidsKeys);
     const allOn = kidsKeys.every((k) => flt.excludeGenres.has(k));
+    if (allOn && kidsKeys.some((k) => curServerExcludeGenres.has(k))) {
+      const gMap = getGenreDisplayMap();
+      const nextServerExc = new Set([...curServerExcludeGenres].filter((k) => !kidsSet.has(k)));
+      requestPreviewReload({
+        type: 'server_filter',
+        offset: 0,
+        pageSize: curPageSize,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: curServerFskFilter,
+        mediaTypeFilter: curServerMediaType,
+        includeGenres: resolveDisplayList(curServerIncludeGenres, gMap),
+        excludeGenres: resolveDisplayList(nextServerExc, gMap),
+        excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+        keepFilters: true,
+        onApplyLocal: () => { kidsKeys.forEach((k) => flt.excludeGenres.delete(k)); },
+        triggerBtn: btnKidsPreset,
+      });
+      return;
+    }
+    if (!allOn && kidsKeys.some((k) => curServerIncludeGenres.has(k))) {
+      const gMap = getGenreDisplayMap();
+      const nextServerInc = new Set([...curServerIncludeGenres].filter((k) => !kidsSet.has(k)));
+      requestPreviewReload({
+        type: 'server_filter',
+        offset: 0,
+        pageSize: curPageSize,
+        onlyPrebooked: isOnlyPrebookedActive(),
+        fskFilter: curServerFskFilter,
+        mediaTypeFilter: curServerMediaType,
+        includeGenres: resolveDisplayList(nextServerInc, gMap),
+        excludeGenres: resolveDisplayList(curServerExcludeGenres, gMap),
+        excludeTags: resolveDisplayList(curServerExcludeTags, getTagPool().displayByKey),
+        keepFilters: true,
+        onApplyLocal: () => { kidsKeys.forEach((k) => { flt.includeGenres.delete(k); flt.excludeGenres.add(k); }); },
+        triggerBtn: btnKidsPreset,
+      });
+      return;
+    }
+    clearConfirms();
     kidsKeys.forEach((k) => { if (allOn) flt.excludeGenres.delete(k); else { flt.includeGenres.delete(k); flt.excludeGenres.add(k); } });
     syncAutoSelection(); renderView();
   });
@@ -1166,8 +1874,13 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
     requestPreviewReload({
       type: 'pager',
       offset: nextOff,
+      pageSize: curPageSize,
       onlyPrebooked: isOnlyPrebookedActive(),
       fskFilter: curServerFskFilter,
+      mediaTypeFilter: curServerMediaType,
+      includeGenres: [...curServerIncludeGenres],
+      excludeGenres: [...curServerExcludeGenres],
+      excludeTags: [...curServerExcludeTags],
       keepFilters: true,
       triggerBtn: b,
     });
@@ -1190,4 +1903,4 @@ export function initTagsBatchUI({ doc: d = D(), fetch: fetchFn = typeof window !
   return (modal._tagsBatchCtrl = activeCtrl = ctrl);
 }
 
-export default { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport, filterBatchPreviewItems, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres };
+export default { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport, hasApplyIssues, filterBatchPreviewItems, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres };

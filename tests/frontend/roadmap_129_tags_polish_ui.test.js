@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, filterBatchPreviewItems, renderTagsBatchPreview, renderTagsBatchApplyReport } from '../../gui/static/js/tags_batch_ui.js?v=167';
-import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=167';
-import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=167';
+import { initTagsBatchUI, filterBatchPreviewItems, renderTagsBatchPreview, renderTagsBatchApplyReport } from '../../gui/static/js/tags_batch_ui.js?v=168';
+import { invalidateEmbyTagsCache } from '../../gui/static/js/tags_modal_ui.js?v=168';
+import * as nfoMod from '../../gui/static/js/nfo_editor.js?v=168';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -133,7 +133,7 @@ test('E2-AK1: Native prebooked button, filter toggle, independent FSK combo, pre
           total_found: 260, has_more: !b?.offset, offset: b?.offset || 0, prebooked: 0, prebooked_total: 3, only_prebooked: false, fsk_filter: b?.fsk_filter || 'all',
         }));
       }
-      if (u.endsWith('/apply')) return ok({ ok: true, emby_available: true, summary: { removed: 1, prebooked: 1, prebooked_total: 1, error: 0 }, items: [], failed_items: [] });
+      if (u.endsWith('/apply')) return ok({ ok: true, emby_available: true, summary: { removed: 0, removed_nfo_warning: 1, prebooked: 1, prebooked_total: 1, error: 0 }, items: [], failed_items: [] });
       return ok({});
     },
   });
@@ -277,18 +277,18 @@ test('E2-AK2: Grouped FSK dropdown, exact/other/unrated filter, Andere pill (XSS
   // Dropdown change is synchronous (0 fetches) and reveals server search button on paged results
   const reqsBeforeChange = reqs.length;
   fskSel.value = 'eq:16'; fskSel.dispatchEvent('change');
-  assert.deepEqual([reqs.length, $('btn-tags-batch-fsk-server-search').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').textContent], [reqsBeforeChange, false, 'In gesamter Bibliothek danach suchen']);
+  assert.deepEqual([reqs.length, $('btn-tags-batch-fsk-server-search').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').textContent], [reqsBeforeChange, false, 'Filter auf alle Blöcke anwenden']);
 
   // Trigger server FSK search returning 0 items -> filter bar stays OPEN & button offers cancel without aria-pressed!
   respMode = 'empty_fsk';
   $('btn-tags-batch-fsk-server-search').dispatchEvent('click'); await tick();
   assert.equal(reqs.at(-1).b.fsk_filter, 'eq:16');
-  assert.deepEqual([$('tags-batch-filters').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').textContent, $('btn-tags-batch-fsk-server-search').getAttribute('aria-pressed')], [false, false, 'FSK-Gesamtsuche aufheben', null]);
+  assert.deepEqual([$('tags-batch-filters').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').classList.contains('hidden'), $('btn-tags-batch-fsk-server-search').textContent, $('btn-tags-batch-fsk-server-search').getAttribute('aria-pressed')], [false, false, 'Gesamtfilter aufheben', null]);
   assert.match($('tags-batch-list').textContent, /FSK-Stufe/);
 
   // Changing dropdown to another FSK value switches button back to search; changing to 'all' cancels server FSK search directly!
   fskSel.value = 'other'; fskSel.dispatchEvent('change');
-  assert.equal($('btn-tags-batch-fsk-server-search').textContent, 'In gesamter Bibliothek danach suchen');
+  assert.equal($('btn-tags-batch-fsk-server-search').textContent, 'Filter auf alle Blöcke anwenden');
   respMode = 'paged';
   fskSel.value = 'all'; fskSel.dispatchEvent('change'); await tick();
   assert.deepEqual([reqs.at(-1).b.fsk_filter, fskSel.value], [undefined, 'all']);
@@ -385,7 +385,7 @@ test('E2-AK3: Visible skipped marker, 3-flag guard, filtered-out isolation, skip
   assert.equal($('tags-batch-remember-skipped-wrap').classList.contains('hidden'), true);
   assert.equal($('btn-tags-batch-apply').textContent, '2 Titel jetzt taggen');
   await ctrl.runApply();
-  assert.equal('skipped_emby_ids' in reqs.at(-1).b, false);
+  assert.equal('skipped_emby_ids' in reqs.filter((r) => r.u.endsWith('/apply')).at(-1).b, false);
 
   // Unchecking ALL items individually -> falls back to false, Apply disabled; manual check enables Skip-only apply!
   await ctrl.runPreview();
@@ -396,9 +396,10 @@ test('E2-AK3: Visible skipped marker, 3-flag guard, filtered-out isolation, skip
   $('tags-batch-remember-skipped').checked = true; $('tags-batch-remember-skipped').dispatchEvent('change');
   assert.deepEqual([$('btn-tags-batch-apply').disabled, $('btn-tags-batch-apply').textContent], [false, '3 Titel als übersprungen merken']);
   await ctrl.runApply();
-  assert.deepEqual(['emby_ids' in reqs.at(-1).b, reqs.at(-1).b.skipped_emby_ids], [false, ['m1', 'm2', 'm3']]);
+  const skipOnlyApply = reqs.filter((r) => r.u.endsWith('/apply')).at(-1);
+  assert.deepEqual(['emby_ids' in skipOnlyApply.b, skipOnlyApply.b.skipped_emby_ids], [false, ['m1', 'm2', 'm3']]);
   assert.equal($('tags-batch-report').textContent, 'Ergebnis: 3 als übersprungen gemerkt (Emby & NFOs unverändert), 0 Fehler.');
-  assert.match($('tags-batch-list').textContent, /3 Titel wurden lokal als übersprungen gemerkt/);
+  assert.equal(reqs.at(-1).u, '/api/nas/tags-batch/preview');
 
   // Manual check followed by filter hiding all deselected items clears hidden rememberSkipped state (no invisible true state)
   await ctrl.runPreview();
@@ -415,7 +416,8 @@ test('E2-AK3: Visible skipped marker, 3-flag guard, filtered-out isolation, skip
   cb2().checked = false; cb2().dispatchEvent('change');
   assert.equal($('tags-batch-remember-skipped').checked, false);
   await ctrl.runApply();
-  assert.deepEqual([reqs.at(-1).b.emby_ids, 'skipped_emby_ids' in reqs.at(-1).b], [['m1'], false]);
+  const bulkApply = reqs.filter((r) => r.u.endsWith('/apply')).at(-1);
+  assert.deepEqual([bulkApply.b.emby_ids, 'skipped_emby_ids' in bulkApply.b], [['m1'], false]);
 
   // select-only-visible dropping hidden items also engages bulk-deselect guard (no skipped_emby_ids sent!)
   await ctrl.runPreview();
@@ -425,7 +427,8 @@ test('E2-AK3: Visible skipped marker, 3-flag guard, filtered-out isolation, skip
   cb2().checked = false; cb2().dispatchEvent('change');
   assert.equal($('tags-batch-remember-skipped').checked, false);
   await ctrl.runApply();
-  assert.deepEqual([reqs.at(-1).b.emby_ids, 'skipped_emby_ids' in reqs.at(-1).b], [['m1'], false]);
+  const onlyVisApply = reqs.filter((r) => r.u.endsWith('/apply')).at(-1);
+  assert.deepEqual([onlyVisApply.b.emby_ids, 'skipped_emby_ids' in onlyVisApply.b], [['m1'], false]);
 
   // Works on profile_gap (both target_tags main path AND lastPl.profile_id/gapProfSel fallback)
   $('tags-batch-scope-select').value = 'profile_gap'; $('tags-batch-scope-select').dispatchEvent('change');
@@ -517,7 +520,7 @@ test('E2-AK4: Skipped disclosure, XSS-safe list, single/all restore, busy releas
   assert.deepEqual(ctrl.getSelectedItemIds(), []);
 });
 
-test('E2-AK5: 5-theme WCAG-AA CSS, strict forced-colors, ?v=167 sync, project invariants & ROADMAP #129 erledigt', () => {
+test('E2-AK5: 5-theme WCAG-AA CSS, strict forced-colors, ?v=168 sync, project invariants & ROADMAP #129 erledigt', () => {
   const css = rd('gui/static/style.css');
   for (const m of ['ROADMAP #126 E1:', 'ROADMAP #126 E3', 'ROADMAP #127 E1:', 'ROADMAP #127 E2:', 'ROADMAP #127 UX-Polish', 'ROADMAP #127 UX-Feinschliff:', 'ROADMAP #128 Tag im Mittelpunkt & Entfernen', 'ROADMAP #128 UX-Feinschliff E3', 'ROADMAP #129 Stapel-Tagging Feinschliff (5-Theme WCAG-AA)']) {
     assert.ok(css.includes(m), `Missing CSS marker: ${m}`);
@@ -550,19 +553,19 @@ test('E2-AK5: 5-theme WCAG-AA CSS, strict forced-colors, ?v=167 sync, project in
     assert.match(m[2].trim(), sysCol, `forced-colors ${m[1]} must be single system color keyword, got: ${m[2]}`);
   }
 
-  // ?v=167 sync & all project invariants
+  // ?v=168 sync & all project invariants
   const app = rd('gui/static/app.js'), film = rd('gui/static/js/film_wizard.js'), sw = rd('gui/static/js/series_wizard.js');
   const nfo = rd('gui/static/js/nfo_editor.js'), nfoUi = rd('gui/static/js/nfo_ui.js'), ts = rd('gui/static/js/tags_settings_ui.js');
   const appImps = [...app.matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const filmImps = [...film.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
   const swImps = [...sw.matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)].map((m) => m[1]);
-  assert.match(html, /href="style\.css\?v=167"/);
-  assert.match(html, /src="app\.js\?v=167"/);
-  assert.deepEqual([appImps.length, appImps.every((v) => v === '167'), filmImps.length, filmImps.every((v) => v === '167'), swImps.every((v) => v === '167')], [12, true, 3, true, true]);
+  assert.match(html, /href="style\.css\?v=168"/);
+  assert.match(html, /src="app\.js\?v=168"/);
+  assert.deepEqual([appImps.length, appImps.every((v) => v === '168'), filmImps.length, filmImps.every((v) => v === '168'), swImps.every((v) => v === '168')], [12, true, 3, true, true]);
   assert.ok(!/^\s*import\s+/m.test(ts));
   assert.ok(nfo.replace(/\n$/, '').split('\n').length <= 1073);
   assert.equal(Object.keys(nfoMod).filter((k) => k !== 'default').length, 32);
-  assert.match(nfoUi, /tags_batch_ui\.js\?v=167/);
+  assert.match(nfoUi, /tags_batch_ui\.js\?v=168/);
 
   // 7-file production line budget <= 7105
   const prodFiles = ['gui/core/collections.py', 'gui/core/emby_connector.py', 'gui/core/emby_pending.py', 'gui/core/collection_artwork.py', 'gui/core/collection_matcher.py', 'gui/static/js/nfo_editor.js', 'gui/static/js/collections_ui.js'];
@@ -618,13 +621,13 @@ test('E3-AK1 & E3-AK2: Prebooked preservation on FSK search/pager, non-double-co
     $('tags-batch-count-prebooked').textContent,
   ], ['Ohne FSK: 3', 'Andere Einstufung: 2', 'Vorgemerkt: 1']);
 
-  // E3-AK2.2 & E3-AK2.4: scope !== 'all_categories' -> 'Im gesamten Bereich danach suchen', empty paged FSK filter points to 200er-Block & left button
+  // E3-AK2.2 & E3-AK2.4: unified pre-filter button label & paged empty hint points to 200er-Block & left button
   $('tags-batch-filter-fsk').value = 'eq:18'; $('tags-batch-filter-fsk').dispatchEvent('change');
   assert.deepEqual([
     $('btn-tags-batch-fsk-server-search').textContent,
     $('btn-tags-batch-fsk-server-search').getAttribute('aria-pressed'),
-  ], ['Im gesamten Bereich danach suchen', null]);
-  assert.match($('tags-batch-list').textContent, /200er-Block.*Im gesamten Bereich danach suchen/);
+  ], ['Filter auf alle Blöcke anwenden', null]);
+  assert.match($('tags-batch-list').textContent, /200er-Block.*Filter auf alle Blöcke anwenden/);
 
   // E3-AK1.2: Toggle 'Nur Vorgemerkte' (on paged, awaits server reload), then trigger FSK server search -> preserves only_prebooked: true!
   $('tags-batch-filter-fsk').value = 'eq:16'; $('tags-batch-filter-fsk').dispatchEvent('change');
@@ -652,7 +655,7 @@ test('E3-AK1 & E3-AK2: Prebooked preservation on FSK search/pager, non-double-co
   $('tags-batch-filter-fsk').value = 'all'; $('tags-batch-filter-fsk').dispatchEvent('change');
   assert.deepEqual([reqs.length, $('tags-batch-pager-confirm').classList.contains('hidden'), $('btn-tags-batch-pager-confirm-no').textContent], [reqsBeforeAllDrop, false, 'Auswahl behalten']);
   $('btn-tags-batch-pager-confirm-no').dispatchEvent('click');
-  assert.deepEqual([$('tags-batch-filter-fsk').value, $('btn-tags-batch-fsk-server-search').textContent], ['eq:16', 'FSK-Gesamtsuche aufheben']);
+  assert.deepEqual([$('tags-batch-filter-fsk').value, $('btn-tags-batch-fsk-server-search').textContent], ['eq:16', 'Gesamtfilter aufheben']);
 
   // E3-AK2.1: When all missing FSK items are other_rating, #tags-batch-count-missing-fsk stays hidden
   modeCfg = 'all_other';

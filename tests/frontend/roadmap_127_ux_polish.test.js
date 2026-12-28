@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=167';
+import { initTagsBatchUI, KIDS_DEFAULT_EXCLUDED_GENRES, computeKidsExcludedGenres } from '../../gui/static/js/tags_batch_ui.js?v=168';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -102,7 +102,7 @@ test('127-UX: profile_gap auto-excludes non-kids genres & selIds, collection sta
   // Re-activate kids preset before apply -> sends only ['m1']
   kidsBtn.dispatchEvent('click');
   await ctrl.runApply();
-  assert.deepEqual(reqs.at(-1).b.emby_ids, ['m1']);
+  assert.deepEqual(reqs.filter((r) => r.u.endsWith('/apply')).at(-1).b.emby_ids, ['m1']);
 
   // 2. collection: kids preset off by default, auto filter adapts selIds without warning; manual action protects selIds & shows keep-visible warning; emby_error separated from pager
   $('tags-batch-scope-select').value = 'collection'; $('tags-batch-scope-select').dispatchEvent('change');

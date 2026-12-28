@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=167';
-import { openTagsModal } from '../../gui/static/js/tags_modal_ui.js?v=167';
-import { openTagsManageDialog } from '../../gui/static/js/tags_manage_ui.js?v=167';
-import { renderTagSettingsUI } from '../../gui/static/js/tags_settings_ui.js?v=167';
+import { initTagsBatchUI } from '../../gui/static/js/tags_batch_ui.js?v=168';
+import { openTagsModal } from '../../gui/static/js/tags_modal_ui.js?v=168';
+import { openTagsManageDialog } from '../../gui/static/js/tags_manage_ui.js?v=168';
+import { renderTagSettingsUI } from '../../gui/static/js/tags_settings_ui.js?v=168';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const rd = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
@@ -167,7 +167,7 @@ test('E2-AK2 & E2-AK3: only_missing, smart auto/manual selection, protected quer
   assert.equal(reqs.at(-1).b.presence_filter, 'all');
   $('btn-tags-batch-select-visible').dispatchEvent('click');
   await ctrl.runApply();
-  assert.equal('presence_filter' in reqs.at(-1).b, false);
+  assert.equal('presence_filter' in reqs.filter((r) => r.u.endsWith('/apply')).at(-1).b, false);
 
   // Honest empty state when all items are hidden by presence_filter: 'missing'
   modeRes = 'empty';

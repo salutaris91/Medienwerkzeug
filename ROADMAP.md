@@ -3145,3 +3145,19 @@ Auf Basis des Live-Handtests zu `v166` (`ROADMAP #128`) verfeinert dieses Item d
 
 ### Aufwand (grob)
 Klein bis mittel (E1: Backend-Pre-Slice-Filter, `other_rating`, atomare `.bak`-Persistenz, Skip-Apply/Auto-Cleanup & Restore-Endpunkt; E2: Vorgemerkt-Toggle, gegliedertes FSK-Dropdown + Gesamtsuche, sichtbarer Übersprungen-Merker & Aufklapp-Ansicht, 5-Theme-WCAG-AA-CSS & `?v=167`).
+
+---
+
+## 130. Stapel-Tagging Durcharbeits-Fluss — Auto-Weiterladen, Pre-Slice für Genres/Typ/FSK/Tag-Ausschluss & wählbare Blockgröße
+
+- [x] **Status:** erledigt (2026-12-28 — **E1 Backend**: wählbare Blockgröße `page_size` (`50/100/200`), strikt validierte Pre-Slice-Filter `media_type`, `include_genres`, `exclude_genres` & `exclude_tags`, Basis-Listen `available_genres_all`/`available_tags_all` in `gui/core/tags_batch.py`, `API.md` & `tests/test_roadmap_130_tags_flow_filters.py`; **E2 Frontend**: Auto-Weiterladen nach fehlerfreiem Apply mit Filter-Snapshot & In-Try-Auto-Clamp + Geschwister-Weiter-Knopf `#btn-tags-batch-continue-next`, Blockgrößen-Auswahl `#tags-batch-page-size`, Tag-Ausschluss-Filter 1A, einheitlicher Vorfilter-Knopf 2A, 5-Theme-WCAG-AA-CSS, `?v=168` & `tests/frontend/roadmap_130_tags_flow_ui.test.js`)
+
+**Ausgangslage & Ziel:**
+Auf Basis des Live-Handtests zu `v167` (`ROADMAP #129`) bündelt dieses Item drei Verbesserungen für das unterbrechungsfreie Durcharbeiten großer Bibliotheken im Stapel-Tagging:
+
+1. **Nahtloses Weiterarbeiten nach „Änderungen anwenden“ (Option A + Fehler-Weiter-Knopf):** Bei fehlerfreiem Apply bleibt das kompakte Ergebnis-Banner sichtbar und der nächste Block lädt automatisch unter Erhalt aller aktiven Filter nach; bei Teilfehlern/NFO-Hinweisen stoppt die Ansicht bewusst mit 1-Klick-Knopf *„Mit dem nächsten Block fortfahren“*.
+2. **Pre-Slice-Filter auch für Medientyp, Genres & Tag-Ausschluss („Titel mit diesen Tags ausblenden“):** `media_type`, `include_genres`, `exclude_genres` und `exclude_tags` wirken frei kombinierbar vor dem Block-Schnitt; `available_genres_all` und `available_tags_all` speisen die Filterauswahl über die gesamte Basis-Menge.
+3. **Wählbare Blockgröße (`50` / `100` / `200`, Standard `200`):** Flexible Blockgröße pro Durchgang bei unverändertem hartem Schreiblimit `MAX_BATCH_ITEMS = 200`.
+
+### Aufwand (grob)
+Klein bis mittel (E1: Backend-Validierung, Pre-Slice-Filter, `available_*_all`, `page_size`, `API.md` & Tests; E2: Auto-Reload-Zustandsmaschine, Geschwister-Weiter-Knopf, Tag-Ausschluss 1A, Vorfilter-Knopf 2A, Blockgrößen-Dropdown, 5-Theme-WCAG-AA-CSS & `?v=168`).
