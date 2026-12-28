@@ -3150,7 +3150,7 @@ Klein bis mittel (E1: Backend-Pre-Slice-Filter, `other_rating`, atomare `.bak`-P
 
 ## 130. Stapel-Tagging Durcharbeits-Fluss — Auto-Weiterladen, Pre-Slice für Genres/Typ/FSK/Tag-Ausschluss & wählbare Blockgröße
 
-- [ ] **Status:** in Arbeit (2026-12-28 — **E1 Backend** umgesetzt: wählbare Blockgröße `page_size` (`50/100/200`), strikt validierte Pre-Slice-Filter `media_type`, `include_genres`, `exclude_genres` & `exclude_tags`, Basis-Listen `available_genres_all`/`available_tags_all` in `gui/core/tags_batch.py`, `API.md` & `tests/test_roadmap_130_tags_flow_filters.py`; **E2 Frontend** ausstehend: Auto-Weiterladen nach fehlerfreiem Apply + Geschwister-Weiter-Knopf, Blockgrößen-Auswahl, Tag-Ausschluss-Filter, einheitlicher Vorfilter-Knopf, 5-Theme-WCAG-AA-CSS & `?v=168`)
+- [x] **Status:** erledigt (2026-12-28 — **E1 Backend**: wählbare Blockgröße `page_size` (`50/100/200`), strikt validierte Pre-Slice-Filter `media_type`, `include_genres`, `exclude_genres` & `exclude_tags`, Basis-Listen `available_genres_all`/`available_tags_all` in `gui/core/tags_batch.py`, `API.md` & `tests/test_roadmap_130_tags_flow_filters.py`; **E2 Frontend**: Auto-Weiterladen nach fehlerfreiem Apply mit Filter-Snapshot & In-Try-Auto-Clamp + Geschwister-Weiter-Knopf `#btn-tags-batch-continue-next`, Blockgrößen-Auswahl `#tags-batch-page-size`, Tag-Ausschluss-Filter 1A, einheitlicher Vorfilter-Knopf 2A, 5-Theme-WCAG-AA-CSS, `?v=168` & `tests/frontend/roadmap_130_tags_flow_ui.test.js`)
 
 **Ausgangslage & Ziel:**
 Auf Basis des Live-Handtests zu `v167` (`ROADMAP #129`) bündelt dieses Item drei Verbesserungen für das unterbrechungsfreie Durcharbeiten großer Bibliotheken im Stapel-Tagging:
