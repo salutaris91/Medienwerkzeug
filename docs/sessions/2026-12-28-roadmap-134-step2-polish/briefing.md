@@ -126,7 +126,9 @@ In `<section id="mw-wizard-step-2">`:
 - In `@media (forced-colors: active)`: `.mw-wizard-meta-plot-popover { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }`, `.mw-wizard-meta-compact-card .mw-wizard-badge { background: Canvas; color: CanvasText; border: 1px solid ButtonBorder; }`.
 - Weiterhin strikt **verboten** im Abschnitt `#134`: `in oklch`, `color-mix(`, `color: var(--accent)`.
 
-## 4. Erweiterte Akzeptanzkriterien (`tests/frontend/roadmap_134_film_wizard_step2_compact.test.js`)
+## Akzeptanzkriterien
+
+*(Umzusetzen in `tests/frontend/roadmap_134_film_wizard_step2_compact.test.js`:)*
 
 - **AK1–AK4 (bestehende Checks behalten & auf vereinte Kopfzeile / `?v=174` fortschreiben):**
   - 1:1-DOM-Parität prüft zusätzlich `.mw-wizard-meta-header.hidden`, `#mw-wizard-provider-badge` innerhalb von `#mw-wizard-meta-compact-card` (`.mw-wizard-meta-compact-actions`), sowie `#mw-wizard-meta-plot-popover` (`role="tooltip"`, `.hidden`).
