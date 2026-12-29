@@ -115,9 +115,44 @@ const COMPACT_IDS = [
   'mw-wizard-meta-compact-fsk-missing',
   'mw-wizard-meta-compact-genres',
   'mw-wizard-meta-compact-edit-label',
+  'mw-wizard-provider-badge',
   'mw-wizard-meta-toggle-btn',
   'mw-wizard-meta-compact-plot',
+  'mw-wizard-meta-plot-popover',
 ];
+
+function createFakeTimers() {
+  let now = 0;
+  let nextId = 1;
+  const tasks = new Map();
+  return {
+    setTimeout(fn, delay = 0) {
+      const id = nextId++;
+      tasks.set(id, { fn, runAt: now + Math.max(0, Number(delay) || 0) });
+      return id;
+    },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
+    advance(ms) {
+      const target = now + Math.max(0, Number(ms) || 0);
+      while (true) {
+        let next = null;
+        for (const [id, task] of tasks.entries()) {
+          if (task.runAt <= target && (!next || task.runAt < next.task.runAt)) {
+            next = { id, task };
+          }
+        }
+        if (!next) break;
+        now = next.task.runAt;
+        tasks.delete(next.id);
+        next.task.fn();
+      }
+      now = target;
+    },
+    pendingCount: () => tasks.size,
+  };
+}
 
 test('AK1: 1:1 DOM parity (index.html vs createFilmWizard), calm collapsed default & XSS-safe compact preview', async () => {
   const html = rd('gui/static/index.html');
@@ -145,12 +180,31 @@ test('AK1: 1:1 DOM parity (index.html vs createFilmWizard), calm collapsed defau
   for (const doc of [sDoc, dDoc]) {
     for (const id of COMPACT_IDS) assert.ok(doc.getElementById(id), `Missing #${id}`);
     const step2 = doc.getElementById('mw-wizard-step-2');
-    const cardIdx = step2.children.indexOf(doc.getElementById('mw-wizard-meta-compact-card'));
+    const legacyHeader = step2.querySelector('.mw-wizard-meta-header');
+    assert.ok(legacyHeader, 'Legacy .mw-wizard-meta-header container missing');
+    assert.equal(legacyHeader.classList.contains('hidden'), true, '.mw-wizard-meta-header must be hidden');
+    assert.equal(legacyHeader.getAttribute('aria-hidden'), 'true');
+    assert.ok(legacyHeader.querySelector('#mw-wizard-selected-info'), '#mw-wizard-selected-info must remain in legacy header');
+    assert.equal(legacyHeader.querySelector('#mw-wizard-provider-badge'), null, '#mw-wizard-provider-badge must not stay in legacy header');
+
+    const card = doc.getElementById('mw-wizard-meta-compact-card');
+    const cardIdx = step2.children.indexOf(card);
     const hostIdx = step2.children.indexOf(doc.getElementById('mw-wizard-nfo-editor-container'));
     assert.ok(cardIdx >= 0 && hostIdx === cardIdx + 1, 'Compact card must sit directly before editor host');
-    assert.equal(doc.getElementById('mw-wizard-meta-compact-card').getAttribute('aria-label'), 'Metadaten-Vorschau');
+    assert.equal(card.getAttribute('aria-label'), 'Metadaten-Vorschau');
+
+    const actions = card.querySelector('.mw-wizard-meta-compact-actions');
+    assert.ok(actions, '.mw-wizard-meta-compact-actions missing inside compact card');
+    assert.equal(actions.querySelector('#mw-wizard-provider-badge'), doc.getElementById('mw-wizard-provider-badge'));
+    assert.equal(actions.querySelector('#mw-wizard-meta-toggle-btn'), doc.getElementById('mw-wizard-meta-toggle-btn'));
     assert.equal(doc.getElementById('mw-wizard-meta-toggle-btn').getAttribute('aria-controls'), 'mw-wizard-nfo-editor-container');
     assert.equal(doc.getElementById('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
+
+    const popover = card.querySelector('#mw-wizard-meta-plot-popover');
+    assert.ok(popover, '#mw-wizard-meta-plot-popover missing inside compact card');
+    assert.equal(popover.getAttribute('role'), 'tooltip');
+    assert.equal(popover.getAttribute('aria-hidden'), 'true');
+    assert.equal(popover.classList.contains('hidden'), true);
   }
 
   wiz.open({ projectName: 'Fight.Club.1999.mkv', query: 'Fight Club', autoSearch: false });
@@ -160,6 +214,8 @@ test('AK1: 1:1 DOM parity (index.html vs createFilmWizard), calm collapsed defau
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
   assert.equal($('mw-wizard-meta-compact-card').classList.contains('is-expanded'), false);
   assert.equal($('mw-wizard-meta-compact-edit-label').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-provider-badge').textContent, 'TMDB');
+  assert.equal($('mw-wizard-provider-badge').classList.contains('hidden'), false);
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
   assert.equal($('mw-wizard-meta-toggle-btn').textContent, 'Metadaten bearbeiten ▾');
   assert.equal($('mw-wizard-meta-compact-title').textContent, `${xssTitle} (1999)`);
@@ -171,6 +227,12 @@ test('AK1: 1:1 DOM parity (index.html vs createFilmWizard), calm collapsed defau
   assert.equal($('mw-wizard-meta-compact-genres').children.length, 0);
   assert.equal($('mw-wizard-meta-compact-plot').textContent, xssPlot);
   assert.equal($('mw-wizard-meta-compact-plot').children.length, 0);
+
+  // Provider badge remains visible in expanded state as well
+  $('mw-wizard-meta-toggle-btn').click();
+  assert.equal($('mw-wizard-meta-compact-card').classList.contains('is-expanded'), true);
+  assert.equal($('mw-wizard-provider-badge').textContent, 'TMDB');
+  assert.equal($('mw-wizard-provider-badge').classList.contains('hidden'), false);
 });
 
 test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, loading & calm empty states', async () => {
@@ -182,7 +244,7 @@ test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, load
     fetch: async (url, opts) => (url.startsWith('/api/metadata/fetch') ? metaHandler(url, opts) : jr({})),
   });
 
-  // 1. Manual button & manual nextStep auto-open
+  // 1. Manual button & manual nextStep auto-open (provider badge visible inside unified card)
   wiz.open({ projectName: 'HomeVideo.mkv', query: 'Urlaub', autoSearch: false });
   $('mw-wizard-manual-btn').click();
   assert.deepEqual([
@@ -191,14 +253,16 @@ test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, load
     $('mw-wizard-meta-compact-edit-label').classList.contains('hidden'),
     $('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'),
     $('mw-wizard-meta-toggle-btn').textContent,
-  ], [false, true, false, 'true', 'Vorschau einklappen ▴']);
+    $('mw-wizard-provider-badge').textContent,
+  ], [false, true, false, 'true', 'Vorschau einklappen ▴', 'Metadaten manuell eintragen']);
 
   wiz.open({ projectName: 'ManualNext.mkv', query: 'Manuell', autoSearch: false });
   wiz.nextStep();
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+  assert.equal($('mw-wizard-provider-badge').textContent, 'Metadaten manuell eintragen');
 
-  // 2. Multi-provider comparison (tmdb + ofdb) auto-opens
+  // 2. Multi-provider comparison (tmdb + ofdb) auto-opens & keeps TMDB + OFDB badge visible
   metaHandler = async () => jr({
     provider_order: ['tmdb', 'ofdb'],
     providers: {
@@ -214,16 +278,34 @@ test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, load
   );
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+  assert.equal($('mw-wizard-provider-badge').textContent, 'TMDb + OFDb');
 
-  // 3. Metadata fetch failures (HTTP 500, exception, okProviders === 0) auto-open
+  // 2b. Partial success keeps Teil-Erfolg badge visible in unified card
+  metaHandler = async () => jr({
+    provider_order: ['tmdb', 'ofdb'],
+    providers: {
+      tmdb: { provider: 'tmdb', movie_id: '10', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Sci-Fi'], plot: 'Neo' } },
+      ofdb: { provider: 'ofdb', movie_id: '20', status: 'error', error: 'timeout' },
+    },
+  });
+  await wiz.selectMovieInWizard(
+    { id: '10', name: 'Matrix', provider: 'tmdb' },
+    true,
+    [{ id: '20', name: 'Matrix', provider: 'ofdb' }]
+  );
+  assert.match($('mw-wizard-provider-badge').textContent, /Teil-Erfolg/);
+
+  // 3. Metadata fetch failures (HTTP 500, exception, okProviders === 0) auto-open & show error badge
   metaHandler = async () => jr({ error: 'Serverfehler' }, 500);
   await wiz.selectMovieInWizard({ id: '11', name: 'FailHTTP', provider: 'tmdb' }, true);
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+  assert.equal($('mw-wizard-provider-badge').textContent, 'Nicht erreichbar');
 
   metaHandler = async () => { throw new Error('Network down'); };
   await wiz.selectMovieInWizard({ id: '12', name: 'FailNet', provider: 'tmdb' }, true);
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-provider-badge').textContent, 'Nicht erreichbar');
 
   metaHandler = async () => jr({
     provider_order: ['tmdb'],
@@ -231,12 +313,14 @@ test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, load
   });
   await wiz.selectMovieInWizard({ id: '13', name: 'FailZeroOk', provider: 'tmdb' }, true);
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-provider-badge').textContent, 'Nicht erreichbar');
 
-  // 4. Empty title after loading auto-opens (and shows loading text without warn flicker while in-flight)
+  // 4. Empty title after loading auto-opens (and shows loading text & loading badge without warn flicker while in-flight)
   let resolveSlow;
   metaHandler = () => new Promise((r) => { resolveSlow = r; });
   const slowP = wiz.selectMovieInWizard({ id: '14', name: '', provider: 'tmdb' }, true);
   assert.equal($('mw-wizard-meta-compact-title').textContent, 'Metadaten werden geladen…');
+  assert.match($('mw-wizard-provider-badge').textContent, /Lade Metadaten\.\.\./);
   assert.equal($('mw-wizard-meta-compact-fsk-missing').classList.contains('hidden'), true);
   assert.equal($('mw-wizard-meta-compact-genres').classList.contains('hidden'), true);
   assert.equal($('mw-wizard-meta-compact-plot').classList.contains('hidden'), true);
@@ -395,7 +479,7 @@ test('AK3: Zero input loss across toggle cycles, Step-4/overrides sync, backgrou
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
 });
 
-test('AK4: 5-theme WCAG-AA contrast, Mobile 36px, strict forced-colors, ?v=173 sync, budgets & ROADMAP #134', () => {
+test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-self, strict forced-colors, ?v=174 sync, budgets & ROADMAP #134', () => {
   const css = rd('gui/static/style.css');
   const marker = '/* ROADMAP #134: Film-Wizard Step 2 Compact Metadata Preview */';
   const idx = css.indexOf(marker);
@@ -404,10 +488,17 @@ test('AK4: 5-theme WCAG-AA contrast, Mobile 36px, strict forced-colors, ?v=173 s
 
   // Forbidden constructs check
   assert.equal(/\bin\s+oklch\b|color-mix\s*\(|color\s*:\s*var\(--accent\)/i.test(s134), false);
+  assert.match(s134, /\.mw-wizard-meta-header\.hidden\s*\{\s*display:\s*none;\s*\}/);
   assert.match(s134, /\.mw-wizard-editor-host\.hidden\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(s134, /\.mw-wizard-meta-compact-actions\s*\{[\s\S]*display:\s*inline-flex/);
+  assert.match(s134, /body\.theme-superfood-light\s+\.mw-wizard-meta-compact-card\s+\.mw-wizard-badge\s*\{[\s\S]*color:\s*var\(--primary\)/);
+  assert.match(s134, /\.mw-wizard-meta-plot-popover\s*\{[\s\S]*position:\s*fixed[\s\S]*z-index:\s*1000015[\s\S]*background:\s*var\(--bg-surface\)[\s\S]*color:\s*var\(--text-main\)/);
+  assert.match(s134, /\.mw-wizard-meta-plot-popover\.hidden\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(s134, /\.mw-wizard-meta-compact-plot\.is-truncated:focus-visible/);
   assert.match(s134, /\.mw-wizard-meta-toggle-btn:focus-visible/);
   assert.match(s134, /\.mw-wizard-meta-compact-pill-warn:focus-visible/);
   assert.match(s134, /@media\s*\(max-width:\s*640px\)[\s\S]*\.mw-wizard-meta-compact-top\s*\{[\s\S]*flex-direction:\s*column/);
+  assert.match(s134, /@media\s*\(max-width:\s*640px\)[\s\S]*\.mw-wizard-meta-compact-edit-label\s*\{[\s\S]*align-self:\s*flex-start/);
   assert.match(s134, /@media\s*\(max-width:\s*640px\)[\s\S]*min-height:\s*36px/);
 
   // Strict forced-colors single-keyword check
@@ -423,8 +514,11 @@ test('AK4: 5-theme WCAG-AA contrast, Mobile 36px, strict forced-colors, ?v=173 s
     fcBlocks.push(s134.slice(hm.index + hm[0].length, pos - 1));
   }
   assert.ok(fcBlocks.length >= 1, 'forced-colors block missing');
+  const fcText = fcBlocks.join('\n');
+  assert.match(fcText, /\.mw-wizard-meta-plot-popover\s*\{[\s\S]*background:\s*Canvas[\s\S]*color:\s*CanvasText/);
+  assert.match(fcText, /\.mw-wizard-meta-compact-card\s+\.mw-wizard-badge\s*\{[\s\S]*background:\s*Canvas[\s\S]*color:\s*CanvasText/);
   const sysCol = /^(?:ButtonFace|ButtonText|ButtonBorder|Canvas|CanvasText|Field|FieldText|GrayText|Highlight|HighlightText|LinkText|Mark|MarkText)$/i;
-  for (const m of fcBlocks.join('\n').matchAll(/(?:^|[;{\s])(color|background|outline|outline-color)\s*:\s*([^;}\n]+)/gi)) {
+  for (const m of fcText.matchAll(/(?:^|[;{\s])(color|background|outline|outline-color)\s*:\s*([^;}\n]+)/gi)) {
     assert.match(m[2].trim(), sysCol, `forced-colors ${m[1]} must use single system keyword, got: ${m[2]}`);
   }
 
@@ -474,6 +568,7 @@ test('AK4: 5-theme WCAG-AA contrast, Mobile 36px, strict forced-colors, ?v=173 s
     'body.theme-superfood-light',
   ]) {
     const vars = { ...rootVars, ...extractBlock(themeSel) };
+    assert.match(vars['--bg-surface'], /^#[0-9a-f]{6}$/i, `${themeSel}: --bg-surface must be opaque hex for popover`);
     const bgSurface = parseColor(vars['--bg-surface'], vars);
     const bgInput = parseColor(vars['--bg-input'], vars, bgSurface);
     const textMain = parseColor(vars['--text-main'], vars, bgSurface);
@@ -483,17 +578,20 @@ test('AK4: 5-theme WCAG-AA contrast, Mobile 36px, strict forced-colors, ?v=173 s
     const warnHover = parseColor(vars['--warning-strong-hover'], vars, bgSurface);
     const warnFg = parseColor(vars['--text-on-warning'], vars, warnBg);
 
-    assert.ok(contrast(textMain, bgSurface) >= 4.5, `${themeSel}: --text-main on --bg-surface < 4.5`);
+    assert.ok(contrast(textMain, bgSurface) >= 4.5, `${themeSel}: --text-main on --bg-surface (card & popover) < 4.5`);
     assert.ok(contrast(textMuted, bgSurface) >= 4.5, `${themeSel}: --text-muted on --bg-surface < 4.5`);
     assert.ok(contrast(textMain, bgInput) >= 4.5, `${themeSel}: --text-main on --bg-input < 4.5`);
     assert.ok(contrast(warnFg, warnBg) >= 4.5, `${themeSel}: warning pill contrast < 4.5`);
     assert.ok(contrast(warnFg, warnHover) >= 4.5, `${themeSel}: warning pill hover contrast < 4.5`);
     assert.ok(contrast(primary, bgSurface) >= 3.0, `${themeSel}: focus ring --primary on --bg-surface < 3.0`);
+    if (themeSel === 'body.theme-superfood-light') {
+      assert.ok(contrast(primary, bgInput) >= 4.5, `${themeSel}: provider badge --primary on --bg-input < 4.5`);
+    }
   }
 
-  // Synchronous ?v= >= 173 & zero ?v=172 leftovers in gui/static/
+  // Synchronous ?v= >= 174 & zero ?v=172 / ?v=173 leftovers in gui/static/
   const v = getStaticAssetVersion();
-  assert.ok(Number(v) >= 173, `Expected ?v>=173, got ${v}`);
+  assert.ok(Number(v) >= 174, `Expected ?v>=174, got ${v}`);
   const html = rd('gui/static/index.html');
   assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
   assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
@@ -504,7 +602,9 @@ test('AK4: 5-theme WCAG-AA contrast, Mobile 36px, strict forced-colors, ?v=173 s
   });
   for (const f of walkStatic(path.join(ROOT, 'gui/static'))) {
     if (/\.(html|js|css)$/i.test(f)) {
-      assert.equal(fs.readFileSync(f, 'utf8').includes('?v=172'), false, `Leftover ?v=172 in ${f}`);
+      const content = fs.readFileSync(f, 'utf8');
+      assert.equal(content.includes('?v=172'), false, `Leftover ?v=172 in ${f}`);
+      assert.equal(content.includes('?v=173'), false, `Leftover ?v=173 in ${f}`);
     }
   }
 
@@ -523,9 +623,239 @@ test('AK4: 5-theme WCAG-AA contrast, Mobile 36px, strict forced-colors, ?v=173 s
   const totalLines = budgetFiles.reduce((sum, f) => sum + rd(f).replace(/\n$/, '').split('\n').length, 0);
   assert.ok(totalLines <= 7105, `7-file production line budget exceeded: ${totalLines}`);
 
-  // ROADMAP #134 marked erledigt
+  // ROADMAP #134 marked erledigt and documents ?v=174 Nachzug
   const rm = rd('ROADMAP.md');
   const rm134 = rm.indexOf('## 134.');
   assert.ok(rm134 >= 0, 'ROADMAP.md missing ## 134.');
   assert.match(rm.slice(rm134), /- \[x\] \*\*Status:\*\* erledigt/);
+  assert.match(rm.slice(rm134), /\?v=174/);
+});
+
+test('AK5: Plot popover truncation gate, 180ms hover delay, hoverable, focus, Escape dismiss, XSS & delayed-layout sync', async () => {
+  const timers = createFakeTimers();
+  const doc = createMockDom();
+  const $ = (id) => doc.getElementById(id);
+  const xssLongPlot = '<img src=x onerror=alert(1)> Eine sehr lange Handlung über zwei Zeilen hinaus, die im schwebenden Popover vollständig und sicher angezeigt werden soll.';
+  let currentPlot = 'Kurzer Plot.';
+
+  const winListeners = {};
+  const fakeWindow = {
+    innerWidth: 1024,
+    innerHeight: 700,
+    addEventListener(ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+    dispatch(ev) { (winListeners[ev] || []).forEach((fn) => fn()); },
+  };
+
+  const wiz = createFilmWizard({
+    document: doc,
+    window: fakeWindow,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetch: async (url) => {
+      if (url.startsWith('/api/metadata/fetch')) {
+        return jr({
+          provider_order: ['tmdb'],
+          providers: {
+            tmdb: {
+              provider: 'tmdb', movie_id: '99', status: 'ok',
+              fields: { title: "Otto's Eleven", year: '2010', fsk: '0', genres: ['Komödie'], plot: currentPlot },
+            },
+          },
+        });
+      }
+      return jr({});
+    },
+  });
+
+  const plotEl = $('mw-wizard-meta-compact-plot');
+  const popEl = $('mw-wizard-meta-plot-popover');
+  const bodyEl = wiz.modalOverlay.querySelector('.mw-wizard-body');
+  let anchorRect = { top: 200, bottom: 240, left: 80, width: 520, height: 40 };
+  plotEl.getBoundingClientRect = () => anchorRect;
+  popEl.getBoundingClientRect = () => ({ width: 520, height: 140 });
+
+  // 1. Short non-truncated plot -> never gets .is-truncated / tabindex / title, never opens popover
+  plotEl.scrollHeight = 36;
+  plotEl.clientHeight = 36;
+  plotEl.setAttribute('title', 'legacy-tooltip');
+  wiz.open({ projectName: 'Ottos.Eleven.2010.mkv', query: "Otto's Eleven", autoSearch: false });
+  await wiz.selectMovieInWizard({ id: '99', name: "Otto's Eleven", provider: 'tmdb' }, true);
+
+  assert.equal(plotEl.classList.contains('is-truncated'), false);
+  assert.equal(plotEl.getAttribute('tabindex'), null);
+  assert.equal(plotEl.getAttribute('aria-describedby'), null);
+  assert.equal(plotEl.getAttribute('title'), null);
+  plotEl.dispatchEvent('mouseenter');
+  timers.advance(300);
+  assert.equal(popEl.classList.contains('hidden'), true);
+  assert.equal(popEl.getAttribute('aria-hidden'), 'true');
+  plotEl.dispatchEvent('mouseleave');
+  plotEl.dispatchEvent('focus');
+  assert.equal(popEl.classList.contains('hidden'), true);
+  plotEl.dispatchEvent('blur');
+
+  // 2. Truncated plot with XSS -> 180ms hover delay, hoverable, Escape dismiss, positioning & cleanup
+  currentPlot = xssLongPlot;
+  plotEl.scrollHeight = 112;
+  plotEl.clientHeight = 40;
+  await wiz.selectMovieInWizard({ id: '99', name: "Otto's Eleven", provider: 'tmdb' }, true);
+
+  assert.equal(plotEl.classList.contains('is-truncated'), true);
+  assert.equal(plotEl.getAttribute('tabindex'), '0');
+  assert.equal(plotEl.getAttribute('aria-describedby'), 'mw-wizard-meta-plot-popover');
+  assert.equal(plotEl.getAttribute('title'), null);
+
+  // Brief hover (< 180ms) cancelled by mouseleave must not open
+  plotEl.dispatchEvent('mouseenter');
+  timers.advance(179);
+  assert.equal(popEl.classList.contains('hidden'), true);
+  plotEl.dispatchEvent('mouseleave');
+  timers.advance(200);
+  assert.equal(popEl.classList.contains('hidden'), true);
+
+  // Sustained hover >= 180ms opens XSS-safe popover positioned below anchor
+  plotEl.dispatchEvent('mouseenter');
+  timers.advance(179);
+  assert.equal(popEl.classList.contains('hidden'), true);
+  timers.advance(1);
+  assert.equal(popEl.classList.contains('hidden'), false);
+  assert.equal(popEl.getAttribute('aria-hidden'), 'false');
+  assert.equal(popEl.textContent, xssLongPlot);
+  assert.equal(popEl.children.length, 0);
+  assert.equal(popEl.style.top, '246px');
+  assert.equal(popEl.style.left, '80px');
+  assert.equal(popEl.style.width, '520px');
+
+  // Hoverable: moving from plot to popover keeps popover open; leaving popover closes after 120ms grace
+  plotEl.dispatchEvent('mouseleave');
+  timers.advance(60);
+  assert.equal(popEl.classList.contains('hidden'), false);
+  popEl.dispatchEvent('mouseenter');
+  timers.advance(250);
+  assert.equal(popEl.classList.contains('hidden'), false);
+  popEl.dispatchEvent('mouseleave');
+  timers.advance(119);
+  assert.equal(popEl.classList.contains('hidden'), false);
+  timers.advance(1);
+  assert.equal(popEl.classList.contains('hidden'), true);
+  assert.equal(popEl.getAttribute('aria-hidden'), 'true');
+
+  // Flips above anchor when viewport space below is insufficient
+  anchorRect = { top: 600, bottom: 640, left: 80, width: 520, height: 40 };
+  plotEl.dispatchEvent('focus');
+  assert.equal(popEl.classList.contains('hidden'), false);
+  assert.equal(popEl.style.top, '454px');
+
+  // Escape dismisses ONLY popover, keeping wizard modal open
+  let prevented = false;
+  let stopped = false;
+  const escHandled = wiz.handleEscapeKey({
+    key: 'Escape',
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  });
+  assert.equal(escHandled, true);
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(popEl.classList.contains('hidden'), true);
+  assert.equal(wiz.modalOverlay.classList.contains('hidden'), false);
+
+  // Blur closes focus-opened popover
+  plotEl.dispatchEvent('focus');
+  assert.equal(popEl.classList.contains('hidden'), false);
+  plotEl.dispatchEvent('blur');
+  assert.equal(popEl.classList.contains('hidden'), true);
+
+  // Expanding editor or switching to Step 3 or scrolling closes popover & clears pending timers
+  plotEl.dispatchEvent('mouseenter');
+  $('mw-wizard-meta-toggle-btn').click();
+  assert.equal($('mw-wizard-meta-compact-card').classList.contains('is-expanded'), true);
+  assert.equal(timers.pendingCount(), 0);
+  timers.advance(300);
+  assert.equal(popEl.classList.contains('hidden'), true);
+
+  // Collapse again, open popover, then goToStep(3) closes popover & clears timers
+  $('mw-wizard-meta-toggle-btn').click();
+  plotEl.dispatchEvent('focus');
+  assert.equal(popEl.classList.contains('hidden'), false);
+  wiz.goToStep(3);
+  assert.equal(popEl.classList.contains('hidden'), true);
+  assert.equal(timers.pendingCount(), 0);
+
+  // Scroll inside .mw-wizard-body closes open popover
+  wiz.goToStep(2);
+  plotEl.dispatchEvent('focus');
+  assert.equal(popEl.classList.contains('hidden'), false);
+  bodyEl.dispatchEvent('scroll');
+  assert.equal(popEl.classList.contains('hidden'), true);
+
+  // 3. Delayed layout (display: none -> scrollHeight=0, clientHeight=0 initially, then 96/40)
+  plotEl.scrollHeight = 0;
+  plotEl.clientHeight = 0;
+  await wiz.selectMovieInWizard({ id: '99', name: "Otto's Eleven", provider: 'tmdb' }, true);
+  assert.equal(plotEl.classList.contains('is-truncated'), false);
+  assert.equal(plotEl.getAttribute('tabindex'), null);
+
+  // After layout becomes measurable: mouseenter evaluates truncation live and opens popover after 180ms
+  plotEl.scrollHeight = 96;
+  plotEl.clientHeight = 40;
+  plotEl.dispatchEvent('mouseenter');
+  assert.equal(plotEl.classList.contains('is-truncated'), true);
+  assert.equal(plotEl.getAttribute('tabindex'), '0');
+  assert.equal(plotEl.getAttribute('aria-describedby'), 'mw-wizard-meta-plot-popover');
+  timers.advance(180);
+  assert.equal(popEl.classList.contains('hidden'), false);
+  assert.equal(popEl.textContent, xssLongPlot);
+
+  // Window resize closes popover if plot is no longer truncated
+  plotEl.scrollHeight = 40;
+  plotEl.clientHeight = 40;
+  fakeWindow.dispatch('resize');
+  assert.equal(plotEl.classList.contains('is-truncated'), false);
+  assert.equal(popEl.classList.contains('hidden'), true);
+
+  // goToStep(2) also re-evaluates truncation freshly via immediate sync & requestAnimationFrame
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  const rafQueue = new Map();
+  let rafSeq = 1;
+  globalThis.requestAnimationFrame = (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id; };
+  globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
+  try {
+    plotEl.scrollHeight = 0;
+    plotEl.clientHeight = 0;
+    wiz.goToStep(2);
+    assert.equal(plotEl.classList.contains('is-truncated'), false);
+    assert.ok(rafQueue.size >= 1, 'Expected scheduled rAF truncation sync');
+    plotEl.scrollHeight = 96;
+    plotEl.clientHeight = 40;
+    for (const cb of [...rafQueue.values()]) cb();
+    rafQueue.clear();
+    assert.equal(plotEl.classList.contains('is-truncated'), true);
+    assert.equal(plotEl.getAttribute('tabindex'), '0');
+    assert.equal(plotEl.getAttribute('aria-describedby'), 'mw-wizard-meta-plot-popover');
+  } finally {
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCaf;
+  }
+
+  // 4. Transformed modal ancestor compensation (position:fixed inside transform containing block)
+  const modalOffsetLeft = 280;
+  const modalOffsetTop = 190;
+  plotEl.getBoundingClientRect = () => ({ top: 410, bottom: 447, left: 318, width: 760, height: 37 });
+  popEl.getBoundingClientRect = () => {
+    const cssLeft = Number.parseFloat(popEl.style.left) || 0;
+    const cssTop = Number.parseFloat(popEl.style.top) || 0;
+    return { left: modalOffsetLeft + cssLeft, top: modalOffsetTop + cssTop, width: 760, height: 120 };
+  };
+  plotEl.scrollHeight = 96;
+  plotEl.clientHeight = 37;
+  plotEl.dispatchEvent('focus');
+  assert.equal(popEl.classList.contains('hidden'), false);
+  const finalRect = popEl.getBoundingClientRect();
+  assert.equal(finalRect.left, 318, 'Popover left must align with plot anchor even inside transformed modal');
+  assert.equal(finalRect.top, 453, 'Popover top must sit 6px below plot anchor even inside transformed modal');
+  plotEl.dispatchEvent('blur');
 });

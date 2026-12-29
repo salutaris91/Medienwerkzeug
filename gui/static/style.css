@@ -6801,6 +6801,7 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
 }
 
 /* ROADMAP #134: Film-Wizard Step 2 Compact Metadata Preview */
+.mw-wizard-meta-header.hidden { display: none; }
 .mw-wizard-editor-host.hidden { display: none; }
 .mw-wizard-meta-compact-card {
   display: flex;
@@ -6827,6 +6828,17 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
   gap: 6px 10px;
   min-width: 0;
   flex: 1 1 auto;
+}
+.mw-wizard-meta-compact-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+body.theme-superfood-light .mw-wizard-meta-compact-card .mw-wizard-badge {
+  color: var(--primary);
 }
 .mw-wizard-meta-compact-title {
   font-weight: 600;
@@ -6872,6 +6884,38 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
   word-break: break-word;
 }
 .mw-wizard-meta-compact-plot.is-empty { font-style: italic; }
+.mw-wizard-meta-compact-plot.is-truncated {
+  cursor: default;
+  transition: color 0.15s ease;
+}
+.mw-wizard-meta-compact-plot.is-truncated:hover,
+.mw-wizard-meta-compact-plot.is-truncated:focus-visible {
+  color: var(--text-main);
+}
+.mw-wizard-meta-compact-plot.is-truncated:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.mw-wizard-meta-plot-popover {
+  position: fixed;
+  z-index: 1000015;
+  max-width: min(680px, calc(100vw - 32px));
+  max-height: 45vh;
+  overflow-y: auto;
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+.mw-wizard-meta-plot-popover.hidden { display: none; }
 .mw-wizard-meta-compact-edit-label {
   font-size: 0.84rem;
   font-weight: 600;
@@ -6891,6 +6935,12 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
   .mw-wizard-meta-compact-top {
     flex-direction: column;
     align-items: stretch;
+  }
+  .mw-wizard-meta-compact-edit-label {
+    align-self: flex-start;
+  }
+  .mw-wizard-meta-compact-actions {
+    justify-content: flex-start;
   }
   .mw-wizard-meta-toggle-btn,
   .mw-wizard-meta-compact-pill-warn {
@@ -6915,6 +6965,16 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
     color: CanvasText;
     border: 1px solid CanvasText;
   }
+  .mw-wizard-meta-compact-card .mw-wizard-badge {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid ButtonBorder;
+  }
+  .mw-wizard-meta-plot-popover {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
   .mw-wizard-meta-compact-pill-warn,
   .mw-wizard-meta-toggle-btn {
     background: ButtonFace;
@@ -6923,7 +6983,8 @@ body.theme-superfood-light #modal-tags-batch-preview .mw-tb-continue-btn:hover:n
     forced-color-adjust: auto;
   }
   .mw-wizard-meta-compact-pill-warn:focus-visible,
-  .mw-wizard-meta-toggle-btn:focus-visible {
+  .mw-wizard-meta-toggle-btn:focus-visible,
+  .mw-wizard-meta-compact-plot.is-truncated:focus-visible {
     outline-color: Highlight;
   }
 }

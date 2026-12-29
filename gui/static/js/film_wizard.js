@@ -9,12 +9,12 @@ import {
     renderTagsInlineBar,
     formatTagsSummary,
     isTagsModalOpen,
-} from './nfo_editor.js?v=173';
-import { formatBytes, formatConversionEstimate } from './format.js?v=173';
+} from './nfo_editor.js?v=174';
+import { formatBytes, formatConversionEstimate } from './format.js?v=174';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=173';
+} from './preview_render.js?v=174';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -455,9 +455,8 @@ function buildWizardDom(doc, modalOverlay) {
         "section",
         { id: "mw-wizard-step-2", cls: "mw-wizard-panel hidden", attrs: { "data-step-panel": "2" } },
         [
-            mkEl(doc, "div", { cls: "mw-wizard-meta-header" }, [
+            mkEl(doc, "div", { cls: "mw-wizard-meta-header hidden", attrs: { "aria-hidden": "true" } }, [
                 mkEl(doc, "span", { id: "mw-wizard-selected-info", cls: "mw-wizard-selected-info" }),
-                mkEl(doc, "span", { id: "mw-wizard-provider-badge", cls: "mw-wizard-badge" }),
             ]),
             mkEl(doc, "div", {
                 id: "mw-wizard-duration-check",
@@ -490,18 +489,26 @@ function buildWizardDom(doc, modalOverlay) {
                             cls: "mw-wizard-meta-compact-edit-label hidden",
                             text: "Metadaten bearbeiten",
                         }),
-                        mkEl(doc, "button", {
-                            id: "mw-wizard-meta-toggle-btn",
-                            cls: "btn btn-secondary btn-sm mw-wizard-meta-toggle-btn",
-                            type: "button",
-                            text: "Metadaten bearbeiten ▾",
-                            attrs: {
-                                "aria-expanded": "false",
-                                "aria-controls": "mw-wizard-nfo-editor-container",
-                            },
-                        }),
+                        mkEl(doc, "div", { cls: "mw-wizard-meta-compact-actions" }, [
+                            mkEl(doc, "span", { id: "mw-wizard-provider-badge", cls: "mw-wizard-badge" }),
+                            mkEl(doc, "button", {
+                                id: "mw-wizard-meta-toggle-btn",
+                                cls: "btn btn-secondary btn-sm mw-wizard-meta-toggle-btn",
+                                type: "button",
+                                text: "Metadaten bearbeiten ▾",
+                                attrs: {
+                                    "aria-expanded": "false",
+                                    "aria-controls": "mw-wizard-nfo-editor-container",
+                                },
+                            }),
+                        ]),
                     ]),
                     mkEl(doc, "p", { id: "mw-wizard-meta-compact-plot", cls: "mw-wizard-meta-compact-plot hidden" }),
+                    mkEl(doc, "div", {
+                        id: "mw-wizard-meta-plot-popover",
+                        cls: "mw-wizard-meta-plot-popover hidden",
+                        attrs: { role: "tooltip", "aria-hidden": "true" },
+                    }),
                 ]
             ),
             mkEl(doc, "div", { id: "mw-wizard-nfo-editor-container", cls: "mw-wizard-editor-host" }),
@@ -774,6 +781,11 @@ export function createFilmWizard(options = {}) {
     const metaCompactEditLabel = getEl("mw-wizard-meta-compact-edit-label");
     const metaToggleBtn = getEl("mw-wizard-meta-toggle-btn");
     const metaCompactPlot = getEl("mw-wizard-meta-compact-plot");
+    const metaPlotPopover = getEl("mw-wizard-meta-plot-popover");
+    const wizardBodyEl = modalOverlay && typeof modalOverlay.querySelector === "function"
+        ? modalOverlay.querySelector(".mw-wizard-body")
+        : null;
+    const winTarget = options.window || (typeof globalThis.window !== "undefined" ? globalThis.window : null);
     const editorContainer = getEl("mw-wizard-nfo-editor-container");
     const tmdbCollectionBannerEl = getEl("mw-wizard-tmdb-collection-banner");
     const tmdbCollectionTextEl = getEl("mw-wizard-tmdb-collection-text");
@@ -1094,6 +1106,191 @@ export function createFilmWizard(options = {}) {
         },
     });
 
+    const PLOT_POPOVER_OPEN_DELAY_MS = 180;
+    const PLOT_POPOVER_CLOSE_DELAY_MS = 120;
+    let plotPopoverOpenTimer = null;
+    let plotPopoverCloseTimer = null;
+    let plotPopoverOpen = false;
+    let plotHoverActive = false;
+    let popoverHoverActive = false;
+    let plotFocusActive = false;
+    let plotTruncationRafId = null;
+
+    function clearPlotPopoverOpenTimer() {
+        if (plotPopoverOpenTimer !== null) {
+            clearTimeoutFn(plotPopoverOpenTimer);
+            plotPopoverOpenTimer = null;
+        }
+    }
+
+    function clearPlotPopoverCloseTimer() {
+        if (plotPopoverCloseTimer !== null) {
+            clearTimeoutFn(plotPopoverCloseTimer);
+            plotPopoverCloseTimer = null;
+        }
+    }
+
+    function cancelScheduledPlotTruncationSync() {
+        if (plotTruncationRafId !== null && typeof globalThis.cancelAnimationFrame === "function") {
+            globalThis.cancelAnimationFrame(plotTruncationRafId);
+        }
+        plotTruncationRafId = null;
+    }
+
+    function isMetaPlotPopoverOpen() {
+        return Boolean(
+            plotPopoverOpen
+            && metaPlotPopover
+            && !metaPlotPopover.classList?.contains("hidden")
+        );
+    }
+
+    function hideMetaPlotPopover({ resetFlags = false } = {}) {
+        clearPlotPopoverOpenTimer();
+        clearPlotPopoverCloseTimer();
+        plotPopoverOpen = false;
+        if (resetFlags) {
+            plotHoverActive = false;
+            popoverHoverActive = false;
+            plotFocusActive = false;
+        }
+        if (metaPlotPopover) {
+            metaPlotPopover.classList?.add("hidden");
+            metaPlotPopover.setAttribute?.("aria-hidden", "true");
+        }
+    }
+
+    function scheduleClosePlotPopover(delayMs = PLOT_POPOVER_CLOSE_DELAY_MS) {
+        clearPlotPopoverCloseTimer();
+        plotPopoverCloseTimer = setTimeoutFn(() => {
+            plotPopoverCloseTimer = null;
+            if (!plotHoverActive && !popoverHoverActive && !plotFocusActive) {
+                hideMetaPlotPopover();
+            }
+        }, delayMs);
+    }
+
+    function isMetaCompactPlotTruncated() {
+        if (
+            !metaCompactPlot
+            || metaEditorExpanded
+            || currentStep !== 2
+            || metaCompactPlot.classList?.contains("hidden")
+            || metaCompactPlot.classList?.contains("is-empty")
+            || !String(metaCompactPlot.textContent || "").trim()
+        ) {
+            return false;
+        }
+        const sh = Number(metaCompactPlot.scrollHeight || 0);
+        const ch = Number(metaCompactPlot.clientHeight || 0);
+        return ch > 0 && sh > ch + 1;
+    }
+
+    function positionMetaPlotPopover() {
+        if (!metaPlotPopover || !metaCompactPlot || !metaPlotPopover.style) return;
+        if (typeof metaCompactPlot.getBoundingClientRect !== "function") return;
+        const anchorRect = metaCompactPlot.getBoundingClientRect();
+        if (!anchorRect || typeof anchorRect.top !== "number") return;
+
+        const vw = Number(winTarget?.innerWidth || doc.documentElement?.clientWidth || 1024);
+        const vh = Number(winTarget?.innerHeight || doc.documentElement?.clientHeight || 768);
+        const popWidth = Math.min(
+            680,
+            Math.max(260, Math.round(Number(anchorRect.width) || 560)),
+            Math.max(220, vw - 32)
+        );
+        metaPlotPopover.style.width = `${popWidth}px`;
+
+        const measuredRect = typeof metaPlotPopover.getBoundingClientRect === "function"
+            ? metaPlotPopover.getBoundingClientRect()
+            : null;
+        const popHeight = Math.max(
+            1,
+            Math.round(
+                Number(measuredRect?.height || metaPlotPopover.offsetHeight || metaPlotPopover.scrollHeight || 160)
+            )
+        );
+
+        const spaceBelow = vh - anchorRect.bottom - 12;
+        const spaceAbove = anchorRect.top - 12;
+        let top = anchorRect.bottom + 6;
+        if (spaceBelow < popHeight && spaceAbove > spaceBelow) {
+            top = Math.max(12, anchorRect.top - popHeight - 6);
+        } else {
+            top = Math.max(12, top);
+        }
+        const left = Math.max(16, Math.min(Number(anchorRect.left || 16), Math.max(16, vw - popWidth - 16)));
+        const targetTop = Math.round(top);
+        const targetLeft = Math.round(left);
+
+        metaPlotPopover.style.top = `${targetTop}px`;
+        metaPlotPopover.style.left = `${targetLeft}px`;
+        // Compensate when an ancestor (e.g. .mw-wizard-modal with CSS transform) creates a containing block for position:fixed
+        if (typeof metaPlotPopover.getBoundingClientRect === "function") {
+            const actualRect = metaPlotPopover.getBoundingClientRect();
+            if (actualRect && typeof actualRect.top === "number" && typeof actualRect.left === "number") {
+                const dx = actualRect.left - targetLeft;
+                const dy = actualRect.top - targetTop;
+                if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+                    metaPlotPopover.style.top = `${Math.round(targetTop - dy)}px`;
+                    metaPlotPopover.style.left = `${Math.round(targetLeft - dx)}px`;
+                }
+            }
+        }
+    }
+
+    function showMetaPlotPopover() {
+        if (!metaPlotPopover || !metaCompactPlot) return false;
+        clearPlotPopoverOpenTimer();
+        clearPlotPopoverCloseTimer();
+        if (!isMetaCompactPlotTruncated()) {
+            hideMetaPlotPopover();
+            return false;
+        }
+        const fullText = String(metaCompactPlot.textContent || "").trim();
+        if (!fullText) {
+            hideMetaPlotPopover();
+            return false;
+        }
+        metaPlotPopover.textContent = fullText;
+        metaPlotPopover.classList?.remove("hidden");
+        metaPlotPopover.setAttribute?.("aria-hidden", "false");
+        plotPopoverOpen = true;
+        positionMetaPlotPopover();
+        return true;
+    }
+
+    function syncMetaCompactPlotTruncation() {
+        if (!metaCompactPlot) return false;
+        metaCompactPlot.removeAttribute?.("title");
+        const truncated = isMetaCompactPlotTruncated();
+        if (truncated) {
+            metaCompactPlot.classList?.add("is-truncated");
+            metaCompactPlot.setAttribute?.("tabindex", "0");
+            metaCompactPlot.setAttribute?.("aria-describedby", "mw-wizard-meta-plot-popover");
+        } else {
+            metaCompactPlot.classList?.remove("is-truncated");
+            metaCompactPlot.removeAttribute?.("tabindex");
+            metaCompactPlot.removeAttribute?.("aria-describedby");
+            hideMetaPlotPopover();
+        }
+        return truncated;
+    }
+
+    function scheduleMetaCompactPlotTruncationSync() {
+        syncMetaCompactPlotTruncation();
+        if (typeof globalThis.requestAnimationFrame === "function") {
+            cancelScheduledPlotTruncationSync();
+            plotTruncationRafId = globalThis.requestAnimationFrame(() => {
+                plotTruncationRafId = null;
+                syncMetaCompactPlotTruncation();
+                if (isMetaPlotPopoverOpen()) {
+                    positionMetaPlotPopover();
+                }
+            });
+        }
+    }
+
     function resetMetaEditorDisclosureState() {
         metaEditorExpanded = false;
         userTouchedMetaEditorToggle = false;
@@ -1124,6 +1321,11 @@ export function createFilmWizard(options = {}) {
                 metaToggleBtn.setAttribute("aria-expanded", metaEditorExpanded ? "true" : "false");
             }
             metaToggleBtn.textContent = metaEditorExpanded ? "Vorschau einklappen ▴" : "Metadaten bearbeiten ▾";
+        }
+        if (metaEditorExpanded) {
+            hideMetaPlotPopover({ resetFlags: true });
+        } else {
+            scheduleMetaCompactPlotTruncationSync();
         }
     }
 
@@ -1201,6 +1403,11 @@ export function createFilmWizard(options = {}) {
                 metaCompactPlot.classList?.add("hidden");
                 metaCompactPlot.classList?.remove("is-empty");
             }
+        }
+        scheduleMetaCompactPlotTruncationSync();
+        if (isMetaPlotPopoverOpen() && metaPlotPopover && metaCompactPlot) {
+            metaPlotPopover.textContent = String(metaCompactPlot.textContent || "").trim();
+            positionMetaPlotPopover();
         }
     }
 
@@ -1640,6 +1847,8 @@ export function createFilmWizard(options = {}) {
         }
         syncCollectionsMatchContext({ preserveEpoch: true });
         clearLiveSearchTimer();
+        cancelScheduledPlotTruncationSync();
+        hideMetaPlotPopover({ resetFlags: true });
         abortActiveSearch();
         abortActiveArtwork();
         searchRequestSeq += 1;
@@ -4246,6 +4455,9 @@ export function createFilmWizard(options = {}) {
 
     function goToStep(stepNumber) {
         const nextStepNum = Math.max(1, Math.min(4, Number(stepNumber) || 1));
+        if (nextStepNum !== 2) {
+            hideMetaPlotPopover({ resetFlags: true });
+        }
         if (currentStep === 4 && nextStepNum !== 4) {
             snapshotPreviewCheckboxState();
             previewRequestSeq += 1;
@@ -4285,6 +4497,7 @@ export function createFilmWizard(options = {}) {
             renderDurationPlausibilityCheck();
             renderMetaCompactPreview();
             syncMetaEditorDisclosure({ fromUser: false });
+            scheduleMetaCompactPlotTruncationSync();
         }
         if (currentStep === 3) {
             artworkSkipped = false;
@@ -4577,6 +4790,8 @@ export function createFilmWizard(options = {}) {
 
     async function selectMovieInWizard(movie, fetchMeta = true, comparisonMovies = null) {
         clearLiveSearchTimer();
+        cancelScheduledPlotTruncationSync();
+        hideMetaPlotPopover({ resetFlags: true });
         abortActiveSearch();
         abortActiveArtwork();
         lastExecutedSearchQuery = "";
@@ -4882,6 +5097,8 @@ export function createFilmWizard(options = {}) {
 
     function resetCurrentMovieState() {
         clearLiveSearchTimer();
+        cancelScheduledPlotTruncationSync();
+        hideMetaPlotPopover({ resetFlags: true });
         abortActiveSearch();
         abortActiveArtwork();
         lastExecutedSearchQuery = "";
@@ -5072,6 +5289,8 @@ export function createFilmWizard(options = {}) {
     }
 
     function open(openOptions = {}) {
+        cancelScheduledPlotTruncationSync();
+        hideMetaPlotPopover({ resetFlags: true });
         sessionSeq += 1;
         prefetchedPreview = null;
         if (openOptions.onProcessSuccess) onProcessSuccessCallback = openOptions.onProcessSuccess;
@@ -5186,6 +5405,8 @@ export function createFilmWizard(options = {}) {
             if (!confirmFn(confirmMsg)) return false;
         }
         clearLiveSearchTimer();
+        cancelScheduledPlotTruncationSync();
+        hideMetaPlotPopover({ resetFlags: true });
         abortActiveSearch();
         abortActiveArtwork();
         lastExecutedSearchQuery = "";
@@ -5262,6 +5483,12 @@ export function createFilmWizard(options = {}) {
         if (!event || event.key !== "Escape") return false;
         if (isTagsModalOpen(doc)) return false;
         if (modalOverlay.classList.contains("hidden")) return false;
+        if (isMetaPlotPopoverOpen()) {
+            if (typeof event.preventDefault === "function") event.preventDefault();
+            if (typeof event.stopPropagation === "function") event.stopPropagation();
+            hideMetaPlotPopover();
+            return true;
+        }
         // E1-AK1 & D3: ESC schließt das Modal NUR im Schritt-1-Panel, mit Rückfrage bei geänderten Eingaben
         if (currentStep === 1) {
             if (typeof event.preventDefault === "function") event.preventDefault();
@@ -5380,6 +5607,79 @@ export function createFilmWizard(options = {}) {
         renderMetaCompactPreview();
         getEl("mw-wizard-nfo-fsk")?.focus?.();
     });
+    if (metaCompactPlot && typeof metaCompactPlot.addEventListener === "function") {
+        metaCompactPlot.addEventListener("mouseenter", () => {
+            plotHoverActive = true;
+            clearPlotPopoverCloseTimer();
+            syncMetaCompactPlotTruncation();
+            if (!isMetaCompactPlotTruncated()) return;
+            if (isMetaPlotPopoverOpen()) {
+                positionMetaPlotPopover();
+                return;
+            }
+            clearPlotPopoverOpenTimer();
+            plotPopoverOpenTimer = setTimeoutFn(() => {
+                plotPopoverOpenTimer = null;
+                if (plotHoverActive || plotFocusActive) {
+                    showMetaPlotPopover();
+                }
+            }, PLOT_POPOVER_OPEN_DELAY_MS);
+        });
+        metaCompactPlot.addEventListener("mouseleave", () => {
+            plotHoverActive = false;
+            clearPlotPopoverOpenTimer();
+            if (!popoverHoverActive && !plotFocusActive) {
+                scheduleClosePlotPopover(PLOT_POPOVER_CLOSE_DELAY_MS);
+            }
+        });
+        metaCompactPlot.addEventListener("focus", () => {
+            plotFocusActive = true;
+            clearPlotPopoverCloseTimer();
+            syncMetaCompactPlotTruncation();
+            if (isMetaCompactPlotTruncated()) {
+                showMetaPlotPopover();
+            }
+        });
+        metaCompactPlot.addEventListener("blur", () => {
+            plotFocusActive = false;
+            clearPlotPopoverOpenTimer();
+            if (!plotHoverActive && !popoverHoverActive) {
+                hideMetaPlotPopover();
+            }
+        });
+    }
+    if (metaPlotPopover && typeof metaPlotPopover.addEventListener === "function") {
+        metaPlotPopover.addEventListener("mouseenter", () => {
+            popoverHoverActive = true;
+            clearPlotPopoverCloseTimer();
+        });
+        metaPlotPopover.addEventListener("mouseleave", () => {
+            popoverHoverActive = false;
+            if (!plotHoverActive && !plotFocusActive) {
+                scheduleClosePlotPopover(PLOT_POPOVER_CLOSE_DELAY_MS);
+            }
+        });
+    }
+    if (wizardBodyEl && typeof wizardBodyEl.addEventListener === "function") {
+        wizardBodyEl.addEventListener("scroll", () => {
+            if (isMetaPlotPopoverOpen() || plotPopoverOpenTimer !== null) {
+                hideMetaPlotPopover({ resetFlags: true });
+            }
+        }, { passive: true });
+    }
+    if (winTarget && typeof winTarget.addEventListener === "function") {
+        winTarget.addEventListener("resize", () => {
+            if (modalOverlay.classList.contains("hidden") || currentStep !== 2) return;
+            scheduleMetaCompactPlotTruncationSync();
+            if (isMetaPlotPopoverOpen()) {
+                if (isMetaCompactPlotTruncated()) {
+                    positionMetaPlotPopover();
+                } else {
+                    hideMetaPlotPopover();
+                }
+            }
+        }, { passive: true });
+    }
 
     if (artworkSearchInputEl && typeof artworkSearchInputEl.addEventListener === "function") {
         artworkSearchInputEl.addEventListener("keydown", (e) => {
