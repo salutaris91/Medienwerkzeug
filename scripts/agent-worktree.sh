@@ -57,6 +57,18 @@ echo "Erzeuge Worktree in '$WORKTREE_DIR'..."
 mkdir -p .worktrees
 git worktree add "$WORKTREE_DIR" "$BRANCH"
 
+# 7. Neutralen Platzhalter STAND.md anlegen, falls nicht vorhanden und im Worktree gitignoriert
+if [ ! -e "$WORKTREE_DIR/STAND.md" ]; then
+  if git -C "$WORKTREE_DIR" check-ignore -q STAND.md; then
+    if ! printf '# STAND (Platzhalter)\n\nGitignorierter Platzhalter nur für die Pipeline-Prüfung des Pre-Commit-Hooks. Enthält keine Informationen; nichts weiter suchen.\n' > "$WORKTREE_DIR/STAND.md"; then
+      echo "Fehler: Konnte Platzhalter '$WORKTREE_DIR/STAND.md' nicht schreiben." >&2
+      exit 1
+    fi
+  else
+    echo "Hinweis: STAND.md ist in '$WORKTREE_DIR' nicht gitignoriert — lege keinen Platzhalter an (eine untracked Datei würde später kit-push-approved-head blockieren)." >&2
+  fi
+fi
+
 echo ""
 echo "=== Worktree erfolgreich erstellt ==="
 echo "Wechsle nun in das Verzeichnis, bevor du den Agenten startest:"
