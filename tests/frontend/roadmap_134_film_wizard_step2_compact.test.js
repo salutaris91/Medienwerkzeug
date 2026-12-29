@@ -840,4 +840,22 @@ test('AK5: Plot popover truncation gate, 180ms hover delay, hoverable, focus, Es
     if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
     else globalThis.cancelAnimationFrame = prevCaf;
   }
+
+  // 4. Transformed modal ancestor compensation (position:fixed inside transform containing block)
+  const modalOffsetLeft = 280;
+  const modalOffsetTop = 190;
+  plotEl.getBoundingClientRect = () => ({ top: 410, bottom: 447, left: 318, width: 760, height: 37 });
+  popEl.getBoundingClientRect = () => {
+    const cssLeft = Number.parseFloat(popEl.style.left) || 0;
+    const cssTop = Number.parseFloat(popEl.style.top) || 0;
+    return { left: modalOffsetLeft + cssLeft, top: modalOffsetTop + cssTop, width: 760, height: 120 };
+  };
+  plotEl.scrollHeight = 96;
+  plotEl.clientHeight = 37;
+  plotEl.dispatchEvent('focus');
+  assert.equal(popEl.classList.contains('hidden'), false);
+  const finalRect = popEl.getBoundingClientRect();
+  assert.equal(finalRect.left, 318, 'Popover left must align with plot anchor even inside transformed modal');
+  assert.equal(finalRect.top, 453, 'Popover top must sit 6px below plot anchor even inside transformed modal');
+  plotEl.dispatchEvent('blur');
 });

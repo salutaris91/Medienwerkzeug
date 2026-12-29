@@ -1220,9 +1220,23 @@ export function createFilmWizard(options = {}) {
             top = Math.max(12, top);
         }
         const left = Math.max(16, Math.min(Number(anchorRect.left || 16), Math.max(16, vw - popWidth - 16)));
+        const targetTop = Math.round(top);
+        const targetLeft = Math.round(left);
 
-        metaPlotPopover.style.top = `${Math.round(top)}px`;
-        metaPlotPopover.style.left = `${Math.round(left)}px`;
+        metaPlotPopover.style.top = `${targetTop}px`;
+        metaPlotPopover.style.left = `${targetLeft}px`;
+        // Compensate when an ancestor (e.g. .mw-wizard-modal with CSS transform) creates a containing block for position:fixed
+        if (typeof metaPlotPopover.getBoundingClientRect === "function") {
+            const actualRect = metaPlotPopover.getBoundingClientRect();
+            if (actualRect && typeof actualRect.top === "number" && typeof actualRect.left === "number") {
+                const dx = actualRect.left - targetLeft;
+                const dy = actualRect.top - targetTop;
+                if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+                    metaPlotPopover.style.top = `${Math.round(targetTop - dy)}px`;
+                    metaPlotPopover.style.left = `${Math.round(targetLeft - dx)}px`;
+                }
+            }
+        }
     }
 
     function showMetaPlotPopover() {
