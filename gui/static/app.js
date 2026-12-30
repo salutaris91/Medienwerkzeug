@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=174';
-import { cleanSeriesName } from './js/utils.js?v=174';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=174';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=174';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=174';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=174';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=174';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=174';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=174';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=174';
+import { applyTheme } from './js/theme.js?v=175';
+import { cleanSeriesName } from './js/utils.js?v=175';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=175';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=175';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=175';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=175';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=175';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=175';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=175';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=175';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=174';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=174';
+} from './js/nfo_editor.js?v=175';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=175';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -2852,8 +2852,10 @@ function updateSidebarProcessingStates(activeProjects) {
 function updateGroupRowProcessingUI(groupRow, activeProjects) {
     if (!groupRow) return;
     const members = Array.isArray(groupRow._groupMembers) ? groupRow._groupMembers : [];
-    const isGroupProcessing = members.some(m => isInboxProjectProcessing(m, activeProjects));
-    const groupStatus = isGroupProcessing ? (getInboxGroupJobStatus(members, activeProjects) || "running") : null;
+    const isGroupProcessing = Boolean(groupRow._isJobGroup) || members.some(m => isInboxProjectProcessing(m, activeProjects));
+    const groupStatus = isGroupProcessing
+        ? (getInboxGroupJobStatus(members, activeProjects) || groupRow._jobStatus || "running")
+        : null;
     const selectGroupBtn = groupRow.querySelector(".btn-select-group");
     if (selectGroupBtn) {
         selectGroupBtn.disabled = isGroupProcessing;
@@ -5179,8 +5181,9 @@ async function executeSeriesWorkflow() {
                     if (topProj) activeFilesSet.add(topProj);
                 }
             }
-            if (Array.isArray(job.files)) {
-                job.files.forEach(f => {
+            const addActiveFileEntries = (entries) => {
+                if (!Array.isArray(entries)) return;
+                entries.forEach(f => {
                     if (typeof f === "string" && f.trim()) {
                         activeFilesSet.add(f);
                         const stripped = f.replace(/^[\\/]+/, "");
@@ -5191,7 +5194,9 @@ async function executeSeriesWorkflow() {
                         if (topF) activeFilesSet.add(topF);
                     }
                 });
-            }
+            };
+            addActiveFileEntries(job.files);
+            addActiveFileEntries(job.renamed_files);
         });
         const overlapping = activeSeriesGroupFiles.filter(f => {
             const fStr = String(f || "");
@@ -11234,6 +11239,8 @@ async function pollQueue() {
 
 let prevQueueHadActiveJobs = undefined;
 let queueCompletionRefreshInFlight = false;
+let prevActiveGroupJobsSig = "[]";
+let prevActiveGroupJobIds = new Set();
 
 function renderQueue(jobs) {
     const list = document.getElementById("queue-list");
@@ -11260,6 +11267,14 @@ function renderQueue(jobs) {
         if (typeof refreshCleanupSuggestion === "function") {
             refreshTasks.push(Promise.resolve().then(() => refreshCleanupSuggestion({ force: true })).catch(() => {}));
         }
+        if (
+            typeof refreshSmartInbox === "function"
+            && document.getElementById("smart-inbox-list")
+            && Array.isArray(currentSmartInboxRawSuggestions)
+            && currentSmartInboxRawSuggestions.length > 0
+        ) {
+            refreshTasks.push(Promise.resolve().then(() => refreshSmartInbox({ force: false })).catch(() => {}));
+        }
         Promise.all(refreshTasks)
             .finally(() => {
                 queueCompletionRefreshInFlight = false;
@@ -11278,6 +11293,20 @@ function renderQueue(jobs) {
             stateMap.set(rawKey, status);
         }
     };
+    const registerFileEntries = (entries, status) => {
+        if (!Array.isArray(entries)) return;
+        entries.forEach(entry => {
+            if (typeof entry === "string" && entry.trim()) {
+                registerActiveKey(entry, status);
+                const stripped = entry.replace(/^[\\/]+/, "");
+                registerActiveKey(stripped, status);
+                const normSlash = stripped.replace(/\\/g, "/");
+                registerActiveKey(normSlash, status);
+                const topSeg = normSlash.split("/")[0];
+                if (topSeg) registerActiveKey(topSeg, status);
+            }
+        });
+    };
     currentQueueJobs.forEach(j => {
         if (j && isQueueJobActive(j.status)) {
             const p = j.project_name;
@@ -11289,19 +11318,8 @@ function renderQueue(jobs) {
                     if (topP) registerActiveKey(topP, j.status);
                 }
             }
-            if (Array.isArray(j.files)) {
-                j.files.forEach(entry => {
-                    if (typeof entry === "string" && entry.trim()) {
-                        registerActiveKey(entry, j.status);
-                        const stripped = entry.replace(/^[\\/]+/, "");
-                        registerActiveKey(stripped, j.status);
-                        const normSlash = stripped.replace(/\\/g, "/");
-                        registerActiveKey(normSlash, j.status);
-                        const topSeg = normSlash.split("/")[0];
-                        if (topSeg) registerActiveKey(topSeg, j.status);
-                    }
-                });
-            }
+            registerFileEntries(j.files, j.status);
+            registerFileEntries(j.renamed_files, j.status);
         }
     });
     activeProjectsProcessing = activeSet;
@@ -11311,6 +11329,36 @@ function renderQueue(jobs) {
         globalThis.activeProjectJobStates = activeProjectJobStates;
     }
     updateSidebarProcessingStates(activeProjectsProcessing);
+
+    const activeGroupJobs = currentQueueJobs.filter(isActiveSeriesGroupJob);
+    const activeGroupJobIds = new Set(activeGroupJobs.map(j => String(j.id || "")));
+    const nextGroupJobsSig = JSON.stringify(
+        activeGroupJobs.map(j => ({
+            id: String(j.id || ""),
+            status: String(j.status || ""),
+            name: String(j.name || ""),
+            files: j.files,
+            renamed_files: Array.isArray(j.renamed_files) ? j.renamed_files : []
+        }))
+    );
+    const hadGroupJobDisappear = Array.from(prevActiveGroupJobIds).some(id => !activeGroupJobIds.has(id));
+    const groupJobsChanged = nextGroupJobsSig !== prevActiveGroupJobsSig;
+    prevActiveGroupJobIds = activeGroupJobIds;
+    prevActiveGroupJobsSig = nextGroupJobsSig;
+
+    if (hadGroupJobDisappear) {
+        if (
+            !justFinishedQueue
+            && typeof refreshSmartInbox === "function"
+            && document.getElementById("smart-inbox-list")
+        ) {
+            Promise.resolve().then(() => refreshSmartInbox({ force: false })).catch(() => {});
+        }
+    } else if (groupJobsChanged) {
+        if (Array.isArray(currentSmartInboxRawSuggestions) && currentSmartInboxRawSuggestions.length > 0) {
+            renderSmartInboxList(currentSmartInboxRawSuggestions, activeProjectsProcessing);
+        }
+    }
 
     const activeJobs = jobs.filter(j => isQueueJobActive(j.status));
 
@@ -12524,7 +12572,41 @@ const inboxMediaTypeOverrides = new Map();
 const inboxMediaTypeOverrideGen = new Map();
 let openInboxTypeMenuProject = null;
 let inboxTypeMenuOutsideListenerBound = false;
-let appliedInboxGroups = new Set();
+const APPLIED_INBOX_GROUPS_SESSION_KEY = "smart-inbox-applied-groups";
+
+function loadAppliedInboxGroupsFromSession() {
+    const result = new Set();
+    try {
+        if (typeof sessionStorage !== "undefined" && sessionStorage !== null) {
+            const raw = sessionStorage.getItem(APPLIED_INBOX_GROUPS_SESSION_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) {
+                    parsed.forEach(entry => {
+                        if (typeof entry === "string" && entry.trim()) {
+                            result.add(entry);
+                        }
+                    });
+                }
+            }
+        }
+    } catch (err) {
+        console.warn("sessionStorage für angewendete Inbox-Gruppen nicht lesbar:", err);
+    }
+    return result;
+}
+
+function saveAppliedInboxGroupsToSession() {
+    try {
+        if (typeof sessionStorage !== "undefined" && sessionStorage !== null) {
+            sessionStorage.setItem(APPLIED_INBOX_GROUPS_SESSION_KEY, JSON.stringify(Array.from(appliedInboxGroups)));
+        }
+    } catch (err) {
+        console.warn("sessionStorage für angewendete Inbox-Gruppen nicht schreibbar:", err);
+    }
+}
+
+let appliedInboxGroups = loadAppliedInboxGroupsFromSession();
 let expandedInboxGroups = new Set();
 const expandedInboxSplitProjects = new Set();
 const splittingInboxProjects = new Set();
@@ -13088,9 +13170,173 @@ function detectInboxGroups(suggestions) {
     return validGroups;
 }
 
+function isActiveSeriesGroupJob(job) {
+    // Backend (/api/process) enforces media_type === "tv" for files[] group jobs (including anime);
+    // accept "tv"/"anime" here while leaving inbox item.media_type unrestricted during matching.
+    return Boolean(
+        job
+        && isQueueJobActive(job.status)
+        && (job.type === "tv" || job.type === "anime")
+        && Array.isArray(job.files)
+        && job.files.length >= 2
+    );
+}
+
+function normalizeInboxJobPath(rawPath) {
+    if (typeof rawPath !== "string") return "";
+    return rawPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+function compareInboxGroupMembers(a, b) {
+    const aSe = a && a._se ? a._se : null;
+    const bSe = b && b._se ? b._se : null;
+    if (aSe && bSe) {
+        if (aSe.season !== bSe.season) return aSe.season - bSe.season;
+        if (aSe.episode !== bSe.episode) return aSe.episode - bSe.episode;
+    } else if (aSe && !bSe) {
+        return -1;
+    } else if (!aSe && bSe) {
+        return 1;
+    }
+    return String((a && a.project) || "").localeCompare(
+        String((b && b.project) || ""),
+        "de",
+        { numeric: true, sensitivity: "base" }
+    );
+}
+
+function partitionActiveJobInboxGroups(suggestions) {
+    if (!Array.isArray(suggestions) || suggestions.length === 0) {
+        return { jobGroupEntries: [], unclaimedSuggestions: Array.isArray(suggestions) ? [...suggestions] : [] };
+    }
+    const queueList = Array.isArray(currentQueueJobs) ? currentQueueJobs : [];
+    const activeGroupJobs = queueList.filter(isActiveSeriesGroupJob);
+    if (activeGroupJobs.length === 0) {
+        return { jobGroupEntries: [], unclaimedSuggestions: [...suggestions] };
+    }
+
+    const claimedProjects = new Set();
+    const jobGroupEntries = [];
+
+    activeGroupJobs.forEach((job, jobIdx) => {
+        const jobExactPaths = new Set();
+        const jobLowerPaths = new Set();
+        const jobRawByLower = new Map();
+        const addJobPaths = (entries) => {
+            if (!Array.isArray(entries)) return;
+            entries.forEach(p => {
+                const norm = normalizeInboxJobPath(p);
+                if (!norm) return;
+                jobExactPaths.add(norm);
+                const lower = norm.toLowerCase();
+                jobLowerPaths.add(lower);
+                if (!jobRawByLower.has(lower)) {
+                    jobRawByLower.set(lower, norm);
+                }
+            });
+        };
+        addJobPaths(job.files);
+        addJobPaths(job.renamed_files);
+        if (jobExactPaths.size === 0) return;
+
+        const members = [];
+        suggestions.forEach(item => {
+            if (!item || item.is_group === true) return;
+            const projKey = String(item.project || "");
+            if (!projKey || claimedProjects.has(projKey)) return;
+
+            const candidatePaths = [];
+            if (item.is_dir === true) {
+                if (item.single_video_relpath) {
+                    candidatePaths.push(item.single_video_relpath);
+                    const entryPath = inboxFilesEntryForItem(item);
+                    if (entryPath && entryPath !== item.single_video_relpath) {
+                        candidatePaths.push(entryPath);
+                    }
+                }
+            } else {
+                const entryPath = inboxFilesEntryForItem(item);
+                if (entryPath) candidatePaths.push(entryPath);
+                if (item.single_video_relpath) candidatePaths.push(item.single_video_relpath);
+                if (item.project) candidatePaths.push(item.project);
+            }
+
+            let matchedJobPath = null;
+            for (const cand of candidatePaths) {
+                const normCand = normalizeInboxJobPath(cand);
+                if (!normCand) continue;
+                const lowerCand = normCand.toLowerCase();
+                if (jobExactPaths.has(normCand) || jobLowerPaths.has(lowerCand)) {
+                    matchedJobPath = jobRawByLower.get(lowerCand) || normCand;
+                    break;
+                }
+            }
+            if (!matchedJobPath) return;
+
+            claimedProjects.add(projKey);
+
+            let se = null;
+            if (item.is_dir === true && item.single_video_relpath) {
+                const filename = item.single_video_relpath.split('/').pop().split('\\').pop();
+                se = extractStrictSeasonEpisode(filename) || extractStrictSeasonEpisode(item.project);
+            } else {
+                se = extractStrictSeasonEpisode(item.project);
+            }
+            if (!se && matchedJobPath) {
+                const jobBasename = matchedJobPath.split('/').pop();
+                se = extractStrictSeasonEpisode(jobBasename) || extractStrictSeasonEpisode(matchedJobPath);
+            }
+
+            members.push({ ...item, _se: se || null });
+        });
+
+        if (members.length === 0) return;
+
+        const maxModifiedAt = members.reduce((max, m) => {
+            if (m.modified_at === null || m.modified_at === undefined) return max;
+            return max === null ? m.modified_at : Math.max(max, m.modified_at);
+        }, null);
+
+        const totalSize = members.reduce((sum, m) => {
+            if (m.total_size === null || m.total_size === undefined) return sum;
+            return sum + m.total_size;
+        }, 0);
+
+        const sortedMembers = [...members].sort(compareInboxGroupMembers);
+        const fallbackTitle = String(
+            (sortedMembers[0] && (sortedMembers[0].single_video_query || sortedMembers[0].suggested_query || sortedMembers[0].project))
+            || `job-${jobIdx + 1}`
+        ).trim();
+        const groupTitle = String(job.name || "").trim() || fallbackTitle;
+        const rawJobId = String(job.id || "").trim() || `${fallbackTitle}-${jobIdx}`;
+        const groupKey = "job:" + rawJobId;
+        const countLabel = sortedMembers.length === 1 ? "1 Folge" : `${sortedMembers.length} Folgen`;
+
+        jobGroupEntries.push({
+            is_group: true,
+            is_job_group: true,
+            job_status: job.status || null,
+            project: groupTitle,
+            group_key: groupKey,
+            media_type: "tv",
+            is_dir: false,
+            modified_at: maxModifiedAt,
+            total_size: totalSize,
+            video_count: sortedMembers.length,
+            has_inefficient_codec: sortedMembers.some(m => Boolean(m && m.has_inefficient_codec)),
+            items: sortedMembers,
+            reasons: [`Seriengruppe (${countLabel})`]
+        });
+    });
+
+    const unclaimedSuggestions = suggestions.filter(item => !item || !claimedProjects.has(String(item.project || "")));
+    return { jobGroupEntries, unclaimedSuggestions };
+}
+
 function buildGroupedInboxSuggestions(suggestions, appliedGroups) {
     if (!Array.isArray(suggestions)) return [];
-    const validGroups = detectInboxGroups(suggestions);
+    const { jobGroupEntries, unclaimedSuggestions } = partitionActiveJobInboxGroups(suggestions);
+    const validGroups = detectInboxGroups(unclaimedSuggestions);
     const groupedItemsByProject = new Map();
     const groupPseudoEntries = [];
 
@@ -13108,11 +13354,7 @@ function buildGroupedInboxSuggestions(suggestions, appliedGroups) {
                 return sum + m.total_size;
             }, 0);
 
-            const sortedMembers = [...members].sort((a, b) => {
-                if (a._se.season !== b._se.season) return a._se.season - b._se.season;
-                if (a._se.episode !== b._se.episode) return a._se.episode - b._se.episode;
-                return String(a.project || "").localeCompare(String(b.project || ""), "de", { numeric: true, sensitivity: "base" });
-            });
+            const sortedMembers = [...members].sort(compareInboxGroupMembers);
 
             groupPseudoEntries.push({
                 is_group: true,
@@ -13131,14 +13373,14 @@ function buildGroupedInboxSuggestions(suggestions, appliedGroups) {
     }
 
     const result = [];
-    suggestions.forEach(item => {
+    unclaimedSuggestions.forEach(item => {
         if (groupedItemsByProject.has(item.project)) {
             return;
         }
         result.push(item);
     });
 
-    result.push(...groupPseudoEntries);
+    result.push(...jobGroupEntries, ...groupPseudoEntries);
     return result;
 }
 
@@ -13426,6 +13668,7 @@ function updateGroupBannerUI(validGroups) {
             try {
                 bannerApplyErrors.delete(groupKey);
                 appliedInboxGroups.add(groupKey);
+                saveAppliedInboxGroupsToSession();
                 renderSmartInboxList(currentSmartInboxRawSuggestions, typeof activeProjectsProcessing !== "undefined" ? activeProjectsProcessing : new Set());
                 const seasonCount = new Set(members.map(m => m._se.season)).size;
                 if (seasonCount < 2) {
@@ -13439,6 +13682,7 @@ function updateGroupBannerUI(validGroups) {
                 }
             } catch (err) {
                 appliedInboxGroups.delete(groupKey);
+                saveAppliedInboxGroupsToSession();
                 console.error("Serien-Start aus Gruppenbanner fehlgeschlagen:", err);
                 bannerApplyErrors.set(groupKey, "Serien-Start fehlgeschlagen. Bitte erneut versuchen.");
                 renderSmartInboxList(currentSmartInboxRawSuggestions, typeof activeProjectsProcessing !== "undefined" ? activeProjectsProcessing : new Set());
@@ -14338,7 +14582,8 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
         const sortState = getInboxSortState();
         updateSmartInboxSortBarUI(sortState.field, sortState.direction);
 
-        const validGroups = detectInboxGroups(suggestions);
+        const { unclaimedSuggestions } = partitionActiveJobInboxGroups(suggestions);
+        const validGroups = detectInboxGroups(unclaimedSuggestions);
         updateGroupBannerUI(validGroups);
 
         const processedSuggestions = buildGroupedInboxSuggestions(suggestions, appliedInboxGroups);
@@ -14376,9 +14621,12 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 groupDiv.className = "smart-inbox-group-row";
                 groupDiv.setAttribute("data-group-key", item.group_key);
                 groupDiv._groupMembers = item.items;
+                groupDiv._isJobGroup = Boolean(item.is_job_group);
+                groupDiv._jobStatus = item.job_status || null;
                 groupDiv.style.cssText = "background: rgba(139, 92, 246, 0.04); border: 1px solid rgba(139, 92, 246, 0.25); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; transition: all 0.2s ease;";
 
-                const metaSegments = [`${escapeHTML(String(item.video_count))} Folgen`];
+                const episodeCountText = item.video_count === 1 ? "1 Folge" : `${escapeHTML(String(item.video_count))} Folgen`;
+                const metaSegments = [episodeCountText];
                 if (item.total_size !== null && item.total_size !== undefined && typeof item.total_size === 'number') {
                     metaSegments.push(formatBytes(item.total_size));
                 }
@@ -14418,14 +14666,16 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                     });
                 }
 
-                const distinctSeasons = Array.from(new Set(item.items.map(m => m._se.season))).sort((a, b) => a - b);
+                const distinctSeasons = Array.from(
+                    new Set(item.items.filter(m => m && m._se && Number.isInteger(m._se.season)).map(m => m._se.season))
+                ).sort((a, b) => a - b);
                 let seasonsDiv = null;
-                if (distinctSeasons.length >= 2) {
+                if (!item.is_job_group && distinctSeasons.length >= 2) {
                     seasonsDiv = document.createElement("div");
                     seasonsDiv.className = "smart-inbox-group-seasons";
                     seasonsDiv.style.cssText = "display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; border-top: 1px dashed rgba(139, 92, 246, 0.15);";
                     distinctSeasons.forEach(seasonNum => {
-                        const seasonMembers = item.items.filter(m => m._se.season === seasonNum);
+                        const seasonMembers = item.items.filter(m => m && m._se && m._se.season === seasonNum);
                         const seasonBtn = document.createElement("button");
                         seasonBtn.setAttribute("type", "button");
                         seasonBtn.className = "btn btn-secondary btn-xs";
@@ -14526,7 +14776,7 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                     const btn = e.currentTarget || e.target;
                     if (btn && btn.disabled) return;
                     const liveProc = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing) ? activeProjectsProcessing : currentProcessing;
-                    if (item.items.some(m => isInboxProjectProcessing(m, liveProc))) return;
+                    if (item.is_job_group || item.items.some(m => isInboxProjectProcessing(m, liveProc))) return;
                     groupWorkflowRunning = true;
                     let originalContent = "";
                     if (btn) {

@@ -995,7 +995,7 @@ def handle_api_process():
 
 @queue_api.route('/queue', methods=['GET', 'POST'])
 def handle_api_queue():
-    from gui.core.jobs import get_all_jobs
+    from gui.core.jobs import get_all_jobs, extract_group_job_renamed_root_files
     all_jobs = get_all_jobs()
     jobs_list = []
     for j in all_jobs:
@@ -1013,6 +1013,9 @@ def handle_api_queue():
         }
         if params.get("files") is not None:
             job_item["files"] = params.get("files")
+            renamed_files = extract_group_job_renamed_root_files(params, j.get("retry_state"))
+            if renamed_files:
+                job_item["renamed_files"] = renamed_files
         if j.get("paused_from") is not None:
             job_item["paused_from"] = j.get("paused_from")
         jobs_list.append(job_item)

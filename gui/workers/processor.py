@@ -1938,23 +1938,35 @@ def _process_worker_body(params):
                 else:
                     filtered_renames.append({"old": old_files[0], "new": new_f})
 
-            for r in filtered_renames:
-                old_path = os.path.join(current_dir, r["old"])
-                new_path = os.path.join(current_dir, r["new"])
-                if not os.path.exists(old_path) and old_path != new_path:
+            try:
+                for r in filtered_renames:
+                    old_path = os.path.join(current_dir, r["old"])
+                    new_path = os.path.join(current_dir, r["new"])
+                    if not os.path.exists(old_path) and old_path != new_path:
+                        if files_param is not None:
+                            raise RuntimeError(f"Datei nicht gefunden (TOCTOU): '{r['old']}' existiert nicht mehr.")
+                    if os.path.exists(old_path) and old_path != new_path:
+                        if files_param is not None and os.path.exists(new_path) and os.path.abspath(old_path) != os.path.abspath(new_path):
+                            raise RuntimeError(f"Kollision beim Umbenennen von Video: Ziel '{r['new']}' existiert bereits.")
+                        os.rename(old_path, new_path)
+                        _step0_renamed[r["old"]] = r["new"]
+                        _step0_renamed[r["new"]] = r["new"]
+                        log_message(f"Umbenannt/Hochgezogen: {r['old']} -> {r['new']}")
+                    elif old_path == new_path and os.path.isfile(old_path):
+                        _step0_renamed[r["old"]] = r["new"]
+            finally:
+                if _step0_renamed:
+                    if task_id:
+                        try:
+                            commit_job_retry_state(task_id, retry_state={"tv_renamed": dict(_step0_renamed)})
+                        except Exception as commit_err:
+                            log_message(f"⚠️ retry_state konnte nach Schritt-0-Rename nicht gespeichert werden: {commit_err}")
                     if files_param is not None:
-                        raise RuntimeError(f"Datei nicht gefunden (TOCTOU): '{r['old']}' existiert nicht mehr.")
-                if os.path.exists(old_path) and old_path != new_path:
-                    if files_param is not None and os.path.exists(new_path) and os.path.abspath(old_path) != os.path.abspath(new_path):
-                        raise RuntimeError(f"Kollision beim Umbenennen von Video: Ziel '{r['new']}' existiert bereits.")
-                    os.rename(old_path, new_path)
-                    _step0_renamed[r["old"]] = r["new"]
-                    _step0_renamed[r["new"]] = r["new"]
-                    log_message(f"Umbenannt/Hochgezogen: {r['old']} -> {r['new']}")
-                elif old_path == new_path and os.path.isfile(old_path):
-                    _step0_renamed[r["old"]] = r["new"]
-            if _step0_renamed and task_id:
-                commit_job_retry_state(task_id, retry_state={"tv_renamed": _step0_renamed})
+                        try:
+                            from gui.api.project_api import invalidate_inbox_cache
+                            invalidate_inbox_cache()
+                        except Exception as inv_err:
+                            log_message(f"⚠️ Inbox-Cache konnte nach Schritt-0-Rename nicht invalidiert werden: {inv_err}")
 
         if explicit_subs:
             for s in explicit_subs:
@@ -2445,6 +2457,12 @@ def _process_worker_body(params):
                                         task_id,
                                         retry_state={"tv_renamed": {filename: target_filename}},
                                     )
+                                if files_param is not None:
+                                    try:
+                                        from gui.api.project_api import invalidate_inbox_cache
+                                        invalidate_inbox_cache()
+                                    except Exception as inv_err:
+                                        log_message(f"⚠️ Inbox-Cache konnte nach Fallback-Rename nicht invalidiert werden: {inv_err}")
                             except JobCancelledError:
                                 raise
                             except Exception as e:
