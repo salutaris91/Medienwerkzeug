@@ -957,6 +957,121 @@ def get_all_jobs():
     return jobs_copy
 
 
+def extract_group_job_renamed_root_files(params, retry_state) -> list[str]:
+    """
+    Extracts authoritative inbox-root filenames produced by a files[] group job
+    from retry_state['tv_renamed']. Returns [] for non-files[] folder jobs so
+    in-folder TV renames never leak onto inbox_root.
+    """
+    if not isinstance(params, dict):
+        return []
+    files_list = params.get("files")
+    if not isinstance(files_list, (list, tuple, set)) or len(files_list) < 1:
+        return []
+    if not isinstance(retry_state, dict):
+        return []
+    tv_renamed = retry_state.get("tv_renamed")
+    if not isinstance(tv_renamed, dict) or not tv_renamed:
+        return []
+
+    is_convert = bool(params.get("convert"))
+    result: list[str] = []
+    seen_lower: set[str] = set()
+
+    def _add_name(candidate: str):
+        key = candidate.lower()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            result.append(candidate)
+
+    for new_val in tv_renamed.values():
+        if not isinstance(new_val, str):
+            continue
+        clean_new = new_val.strip()
+        if not clean_new or clean_new in (".", "..") or "/" in clean_new or "\\" in clean_new:
+            continue
+        _add_name(clean_new)
+        if is_convert:
+            stem, ext = os.path.splitext(clean_new)
+            if stem and ext.lower() != ".mkv":
+                _add_name(f"{stem}.mkv")
+
+    return result
+
+
+def get_claimed_group_source_top_folders_lower() -> set[str]:
+    """
+    Read-only snapshot helper returning lowercased top-level source folder names
+    for files[] group jobs:
+      1) Active jobs (ACTIVE_JOB_STATUSES, including queued items in job_queue)
+         via subfolder paths in params['files'].
+      2) Failed/cancelled jobs in active_jobs ('error', 'cancelled') via
+         subfolder old_key entries in retry_state['tv_renamed'] where old_key != new_val.
+    Strictly preserves the lock hierarchy: job_queue.mutex -> active_jobs_lock
+    with zero disk I/O under locks.
+    """
+    from gui.core.helpers import job_queue
+
+    folders: set[str] = set()
+
+    def _extract_top_folder_lower(raw_path):
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        norm = os.path.normpath(raw_path.strip()).replace("\\", "/").strip("/")
+        parts = [p for p in norm.split("/") if p and p not in (".", "..")]
+        if len(parts) >= 2:
+            return parts[0].lower()
+        return None
+
+    def _collect_from_job(item, fallback_id="", default_status=None, seen_ids=None):
+        if not isinstance(item, dict):
+            return
+        eff_id = str(item.get("id") or item.get("task_id") or fallback_id)
+        if seen_ids is not None:
+            if eff_id and eff_id in seen_ids:
+                return
+            if eff_id:
+                seen_ids.add(eff_id)
+        params = item.get("params")
+        if not isinstance(params, dict):
+            return
+        files_list = params.get("files")
+        if not isinstance(files_list, (list, tuple, set)):
+            return
+        status = item.get("status", default_status)
+        if status in ACTIVE_JOB_STATUSES:
+            for f_entry in files_list:
+                top = _extract_top_folder_lower(f_entry)
+                if top:
+                    folders.add(top)
+        elif status in ("error", "cancelled"):
+            retry_state = item.get("retry_state")
+            tv_renamed = retry_state.get("tv_renamed") if isinstance(retry_state, dict) else None
+            if isinstance(tv_renamed, dict):
+                for old_key, new_val in tv_renamed.items():
+                    if (
+                        isinstance(old_key, str)
+                        and isinstance(new_val, str)
+                        and old_key.strip() != new_val.strip()
+                    ):
+                        top = _extract_top_folder_lower(old_key)
+                        if top:
+                            folders.add(top)
+
+    # active_jobs is the authoritative mutable job state (e.g. cancelled/paused
+    # transitions); job_queue.queue may still hold an older queued copy of the
+    # same job ID, so active_jobs is scanned first (matching _snapshot_jobs_for_claims).
+    seen_ids: set[str] = set()
+    with job_queue.mutex:
+        with active_jobs_lock:
+            for j_id, job in active_jobs.items():
+                _collect_from_job(job, fallback_id=str(j_id), seen_ids=seen_ids)
+            for q_item in job_queue.queue:
+                _collect_from_job(q_item, default_status="queued", seen_ids=seen_ids)
+
+    return folders
+
+
 def _collect_claimed_inbox_top_folders_locked(exclude_job_id=None) -> set[str]:
     """
     Internal helper: collects all top-level inbox folder names and root file names
@@ -1005,6 +1120,8 @@ def _collect_claimed_inbox_top_folders_locked(exclude_job_id=None) -> set[str]:
         if job.get("status") not in ACTIVE_JOB_STATUSES:
             continue
         _collect_from_params(job.get("params"))
+        for rf in extract_group_job_renamed_root_files(job.get("params"), job.get("retry_state")):
+            claimed.add(rf)
 
     for q_item in job_queue.queue:
         if not isinstance(q_item, dict):
@@ -1017,6 +1134,8 @@ def _collect_claimed_inbox_top_folders_locked(exclude_job_id=None) -> set[str]:
         if q_item.get("status", "queued") not in ACTIVE_JOB_STATUSES:
             continue
         _collect_from_params(q_item.get("params"))
+        for rf in extract_group_job_renamed_root_files(q_item.get("params"), q_item.get("retry_state")):
+            claimed.add(rf)
 
     return claimed
 
@@ -1078,7 +1197,8 @@ def _snapshot_jobs_for_claims(statuses=ACTIVE_JOB_STATUSES, exclude_job_id=None,
             return
         params = copy.deepcopy(item.get("params")) if isinstance(item.get("params"), dict) else {}
         manifest = copy.deepcopy(item.get("manifest")) if isinstance(item.get("manifest"), dict) else {}
-        snapshots.append((eff_id, st, item.get("type") or "", params, manifest))
+        retry_state = copy.deepcopy(item.get("retry_state")) if isinstance(item.get("retry_state"), dict) else {}
+        snapshots.append((eff_id, st, item.get("type") or "", params, manifest, retry_state))
 
     with job_queue.mutex:
         with active_jobs_lock:
@@ -1174,11 +1294,18 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
             return _rel_under(raw, nas_root_real) or None
         return (raw.replace("\\", "/").strip("/") if not os.path.isabs(raw) else os.path.basename(raw.rstrip("/\\"))) or None
 
-    for _jid, _st, _jt, params, manifest in snapshots:
+    for snap in snapshots:
+        if len(snap) >= 6:
+            _jid, _st, _jt, params, manifest, retry_state = snap[:6]
+        else:
+            _jid, _st, _jt, params, manifest = snap[:5]
+            retry_state = {}
         _claim_path_token(params.get("project_name"))
         if isinstance(params.get("files"), (list, tuple, set)):
             for entry in params["files"]:
                 _claim_path_token(entry)
+        for rf in extract_group_job_renamed_root_files(params, retry_state):
+            _claim_path_token(rf)
 
         if isinstance(manifest, dict):
             for entry in manifest.values():

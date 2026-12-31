@@ -67,6 +67,7 @@ die aktive After-Release-Roadmap übernommen.
 | 60 | Theme-Autosave: Fehler sichtbar statt nur in Browser-Konsole | erledigt | klein |
 | 61 | Cache-Busting-Test erzwingt keine Erhöhung bei geänderter Datei | erledigt (2026-12-28) | klein–mittel |
 | 62 | Theme-Autosave: kein Request-Guard bei schnellen Themenwechseln | erledigt (2026-09-10) | klein |
+| 135 | Inbox-Gruppierung bei laufenden & eingereihten Serien-Gruppenaufträgen stabilisieren | erledigt (2026-12-30) | klein–mittel |
 
 ---
 
@@ -3224,3 +3225,19 @@ In Schritt 2 des Film-Assistenten stehen im Regelfall (einzelner TMDb-Treffer) a
 
 ### Aufwand (grob)
 Klein (`gui/static/index.html`, `gui/static/js/film_wizard.js`, `gui/static/style.css`, `ROADMAP.md`, synchrones `?v=174` & `tests/frontend/roadmap_134_film_wizard_step2_compact.test.js`).
+
+---
+
+## 135. Inbox-Gruppierung bei laufenden & eingereihten Serien-Gruppenaufträgen stabilisieren (Ansatz A)
+
+- [x] **Status:** erledigt (2026-12-30 — **Backend:** `try ... finally:`-Absicherung für `retry_state["tv_renamed"]` + `invalidate_inbox_cache()` nach Schritt-0- und Fallback-Rename bei `files[]`-Jobs in `gui/workers/processor.py`; autoritatives Root-Datei-Tracking `extract_group_job_renamed_root_files()` (inkl. `.mkv`-Konvertierungsziel bei `convert=True` und strenger Beschränkung auf `files[]`-Jobs) in `_collect_claimed_inbox_top_folders_locked()`, `_snapshot_jobs_for_claims()`/`_compute_cleanup_scopes_from_snapshots()` sowie lesender Snapshot-Helfer `get_claimed_group_source_top_folders_lower()` in `gui/core/jobs.py`; bedingtes Feld `renamed_files` in `GET /api/queue` (`gui/api/queue_api.py`); cache-giftningsfreier Live-Read-Filter `_filter_emptied_group_sample_folders()` außerhalb von `_inbox_state_lock` in `gui/api/project_api.py` unter vollem Erhalt unbeanspruchter Sample-Only-Ordner (`AK5`); **Frontend:** `renamed_files`-Registrierung in `renderQueue()` und `executeSeriesWorkflow()`, Job-gestützte Seriengruppen (`group_key: "job:<id>"`, `is_job_group: true`, bis hinunter zu `1 Folge`, null-safe für `_se === null`) mit Vorab-Abtrennung vor `detectInboxGroups()` und `updateGroupBannerUI()`, gezielte `renderQueue()`-Synchronisation (`renderSmartInboxList` bei Gruppen-Job-Änderungen & `refreshSmartInbox({ force: false })` bei Gruppen-Job-Abschluss), selektive `sessionStorage`-Persistenz (`smart-inbox-applied-groups`) für `appliedInboxGroups` ohne Schreibzugriffe im Render-/Ignorier-Pfad in `gui/static/app.js`; synchrones Cache-Busting `?v=175` über alle 9 statischen Produktionsdateien (`nfo_editor.js` `1070 <= 1073`, 7-Dateien-Budget `<= 7105`, `utilities.css?v=1` unverändert), `API.md`, `tests/test_roadmap_135_inbox_group_jobs.py` & `tests/frontend/roadmap_135_inbox_group_jobs.test.js`)
+
+**Ausgangslage & Ziel:**
+Bei laufenden und eingereihten Serien-Gruppenaufträgen (`params["files"]`, `len >= 2`) zerfiel die Smart-Inbox-Darstellung bisher in Einzeleinträge, verwaiste Sample-Restordner (~50 MB) und scheinbar ungesperrte hochgezogene Arbeitsdateien mit erneutem Gruppierungs-Banner:
+
+1. **Entleerte Sample-Quellordner live ausblenden:** `_filter_emptied_group_sample_folders()` blendet Sample-Only-Quellordner aktiver bzw. bereits per Schritt-0-Rename entleerter `files[]`-Gruppen-Jobs erst beim Lesen außerhalb von `_inbox_state_lock` aus — ohne `_inbox_cache` über Statusübergänge (`queued → cancel`) zu vergiften und ohne unbeanspruchte Sample-Ordner zu verbergen.
+2. **Autoritatives `renamed_files`-Tracking & Sperrschutz:** Schritt-0- und Fallback-Renames persistieren `retry_state["tv_renamed"]` atomar inkl. `invalidate_inbox_cache()`; `GET /api/queue`, Cleanup-Claims, `renderQueue()` und `executeSeriesWorkflow()` sperren die nach `inbox_root` hochgezogenen Arbeitsdateien zuverlässig gegen Doppelstarts und Löschung.
+3. **Stabile Job-Gruppen & selektive `sessionStorage`-Spiegelung:** Aktive Mehrdatei-TV-Gruppen-Jobs werden vor `detectInboxGroups()` als eindeutige `Serie (Gruppe)`-Zeilen (`group_key: "job:<id>"`) zusammengehalten (auch nach `F5`, bei `queued → running`, mit `renamed_files`, ohne `SxxExx` und bis zur letzten Folge `1 Folge`) und lösen kein doppeltes Gruppierungs-Banner aus; manuell eingeklappte ungestartete Gruppen überleben `F5` selektiv über `sessionStorage`.
+
+### Aufwand (grob)
+Klein–mittel (`gui/workers/processor.py`, `gui/core/jobs.py`, `gui/api/queue_api.py`, `gui/api/project_api.py`, `gui/static/app.js`, synchrones `?v=175`, `API.md`, `ROADMAP.md` & Backend-/Frontend-Tests).

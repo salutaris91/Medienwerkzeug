@@ -1776,32 +1776,65 @@ def get_cleaner_suggested_query(folder_name, video_name_no_ext):
     # Fallback
     return clean_scene_tags(folder_name)
 
+def _filter_emptied_group_sample_folders(suggestions: list) -> list:
+    """
+    Live-read filter (executed outside _inbox_state_lock) hiding sample-only source
+    subfolders whose main video belongs to an active or already-step0-renamed
+    files[] group job, without poisoning _inbox_cache or hiding unclaimed sample folders.
+    """
+    if not suggestions:
+        return []
+    from gui.core.jobs import get_claimed_group_source_top_folders_lower
+    claimed_folders = get_claimed_group_source_top_folders_lower()
+    if not claimed_folders:
+        return list(suggestions)
+    filtered = []
+    for suggestion in suggestions:
+        if (
+            isinstance(suggestion, dict)
+            and suggestion.get("is_dir") is True
+            and int(suggestion.get("video_count") or 0) > 0
+            and len(suggestion.get("video_filenames") or []) == 0
+            and str(suggestion.get("project") or "").strip().lower() in claimed_folders
+        ):
+            continue
+        filtered.append(suggestion)
+    return filtered
+
+
 def get_inbox_suggestions(phase="full", force=False):
     global _inbox_cache, _inbox_cache_time, _inbox_cache_codecs_complete, _last_inbox_updated_at, _active_scans_count
     normalized_phase = "structure" if str(phase or "full").strip().lower() == "structure" else "full"
     force = bool(force)
     now = time.time()
 
+    cached_result = None
+    start_gen = 0
     with _inbox_state_lock:
         if not force and _inbox_cache_time > 0 and isinstance(_inbox_cache, list) and (now - _inbox_cache_time < _INBOX_CACHE_TTL):
             if normalized_phase == "structure" or _inbox_cache_codecs_complete:
                 _last_inbox_updated_at = _inbox_cache_time
-                return list(_inbox_cache)
-        if force:
-            for k in list(_inbox_inflight_probes.keys()):
-                if _inbox_inflight_probes[k]["event"].is_set():
-                    del _inbox_inflight_probes[k]
-        start_gen = _inbox_generation
-        _active_scans_count += 1
+                cached_result = list(_inbox_cache)
+        if cached_result is None:
+            if force:
+                for k in list(_inbox_inflight_probes.keys()):
+                    if _inbox_inflight_probes[k]["event"].is_set():
+                        del _inbox_inflight_probes[k]
+            start_gen = _inbox_generation
+            _active_scans_count += 1
+
+    if cached_result is not None:
+        return _filter_emptied_group_sample_folders(cached_result)
 
     try:
-        return _scan_inbox_suggestions(normalized_phase, force, start_gen, now)
+        scanned = _scan_inbox_suggestions(normalized_phase, force, start_gen, now)
     finally:
         with _inbox_state_lock:
             _active_scans_count -= 1
             if _active_scans_count <= 0:
                 _active_scans_count = 0
                 _inbox_inflight_probes.clear()
+    return _filter_emptied_group_sample_folders(scanned)
 
 
 def _scan_inbox_suggestions(normalized_phase, force, start_gen, now):
