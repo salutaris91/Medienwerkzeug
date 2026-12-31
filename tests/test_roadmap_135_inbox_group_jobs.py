@@ -7,7 +7,6 @@ from unittest.mock import patch
 import gui.api.project_api as project_api
 import gui.core.jobs as jobs
 import gui.core.persistence as persistence
-import gui.core.utils as utils
 from gui.core.helpers import job_queue
 from gui.workers import processor
 
@@ -21,6 +20,7 @@ def _touch_sparse(path: str, size_bytes: int):
 class TestRoadmap135InboxGroupJobs(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
         self.inbox_dir = os.path.join(self.temp_dir.name, "inbox")
         self.outbox_dir = os.path.join(self.temp_dir.name, "outbox")
         self.nas_dir = os.path.join(self.temp_dir.name, "nas")
@@ -31,35 +31,44 @@ class TestRoadmap135InboxGroupJobs(unittest.TestCase):
         self.settings_file = os.path.join(self.temp_dir.name, "settings.json")
         self.jobs_state_file = os.path.join(self.temp_dir.name, "jobs_state.json")
         self.env_file = os.path.join(self.temp_dir.name, ".env")
+        self.action_log_file = os.path.join(self.temp_dir.name, "action_log.json")
 
-        self._orig_utils_settings_file = utils.SETTINGS_FILE
-        self._orig_utils_settings_dir = utils.SETTINGS_DIR
-        self._orig_persistence_settings_file = persistence.SETTINGS_FILE
+        self._env_keys = (
+            "MW_SETTINGS_FILE",
+            "MW_JOBS_STATE_FILE",
+            "MW_ENV_FILE",
+            "MW_DATA_DIR",
+            "MW_ACTION_LOG_FILE",
+            "FLASK_SECRET_KEY",
+        )
+        self._orig_env = {k: os.environ.get(k) for k in self._env_keys}
 
         os.environ["MW_SETTINGS_FILE"] = self.settings_file
         os.environ["MW_JOBS_STATE_FILE"] = self.jobs_state_file
         os.environ["MW_ENV_FILE"] = self.env_file
         os.environ["MW_DATA_DIR"] = self.temp_dir.name
+        os.environ["MW_ACTION_LOG_FILE"] = self.action_log_file
         os.environ["FLASK_SECRET_KEY"] = "test-secret-key-roadmap-135"
 
-        utils.SETTINGS_FILE = self.settings_file
-        utils.SETTINGS_DIR = self.temp_dir.name
-        utils._cached_settings = None
-        persistence.SETTINGS_FILE = self.settings_file
         persistence._cached_settings = None
+        persistence._cached_settings_path = None
+        persistence._MOCK_SETTINGS = None
         settings = persistence.load_settings()
         settings["inbox_dir"] = self.inbox_dir
         settings["outbox_dir"] = self.outbox_dir
         settings["nas_root"] = self.nas_dir
         for target in settings.get("storage_targets", []):
-            if isinstance(target, dict):
+            if isinstance(target, dict) and target.get("id") == "nas":
                 target["root_path"] = self.nas_dir
         persistence.save_settings(settings)
 
-        def _fake_send_to_trash(path, reason="cleanup"):
+        self._trash_counter = 0
+
+        def _fake_send_to_trash(path, force=False, *args, **kwargs):
             if os.path.exists(path):
+                self._trash_counter += 1
                 norm_p = os.path.normpath(path)
-                dest = os.path.join(self.trash_dir, f"{os.getpid()}_{os.path.basename(norm_p)}")
+                dest = os.path.join(self.trash_dir, f"{self._trash_counter}_{os.path.basename(norm_p)}")
                 shutil.move(path, dest)
                 return True
             return False
@@ -85,14 +94,14 @@ class TestRoadmap135InboxGroupJobs(unittest.TestCase):
 
     def tearDown(self):
         self._reset_state()
-        for key in ("MW_SETTINGS_FILE", "MW_JOBS_STATE_FILE", "MW_ENV_FILE", "MW_DATA_DIR", "FLASK_SECRET_KEY"):
-            os.environ.pop(key, None)
-        utils.SETTINGS_FILE = self._orig_utils_settings_file
-        utils.SETTINGS_DIR = self._orig_utils_settings_dir
-        utils._cached_settings = None
-        persistence.SETTINGS_FILE = self._orig_persistence_settings_file
+        for key, orig_val in self._orig_env.items():
+            if orig_val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = orig_val
         persistence._cached_settings = None
-        self.temp_dir.cleanup()
+        persistence._cached_settings_path = None
+        persistence._MOCK_SETTINGS = None
 
     # ------------------------------------------------------------------
     # AK 1: Live-Read-Filter for emptied sample-only source folders

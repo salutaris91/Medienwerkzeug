@@ -501,6 +501,16 @@ test('AK4: appliedInboxGroups survives reload via sessionStorage and group-job f
     // Cancel queued job -> falls back to appliedInboxGroups ('Dark') where Trennen IS available
     env2.api.renderQueue([{ ...queuedDarkJob, status: 'cancelled' }]);
     await new Promise(r => setImmediate(r));
+
+    // When a member of a non-job group is individually processing, Trennen is disabled and hidden
+    env2.api.renderSmartInboxList(darkSuggestions, new Set(['Dark.S01E01.mkv']));
+    const lockedGroupRow = globalThis.document.querySelector('#smart-inbox-list .smart-inbox-group-row');
+    assert.ok(lockedGroupRow);
+    const lockedUngroupBtn = lockedGroupRow.querySelector('.btn-ungroup-series');
+    assert.ok(lockedUngroupBtn);
+    assert.strictEqual(lockedUngroupBtn.disabled, true, 'Trennen must be disabled while a member is processing');
+    assert.strictEqual(lockedUngroupBtn.style.display, 'none', 'Trennen must be hidden while a member is processing');
+
     env2.api.renderSmartInboxList(darkSuggestions, new Set());
     const cancelledGroupRow = globalThis.document.querySelector('#smart-inbox-list .smart-inbox-group-row');
     assert.ok(cancelledGroupRow);
