@@ -491,6 +491,29 @@ test('AK4: appliedInboxGroups survives reload via sessionStorage and group-job f
     assert.strictEqual(rowsAfterReload.length, 1);
     assert.strictEqual(rowsAfterReload[0].getAttribute('data-group-key'), 'Dark');
 
+    // Ungroup ("Trennen") button splits non-active group (e.g. pre-grouped or after queue cancel) & syncs sessionStorage
+    const queuedDarkJob = { id: 'jDark', type: 'tv', name: 'Dark', status: 'queued', files: ['Dark.S01E01.mkv', 'Dark.S01E02.mkv'] };
+    env2.api.renderQueue([queuedDarkJob]);
+    const activeJobRow = globalThis.document.querySelector('#smart-inbox-list .smart-inbox-group-row');
+    assert.ok(activeJobRow);
+    assert.strictEqual(activeJobRow.querySelector('.btn-ungroup-series'), null, 'Active job group must not offer Trennen button');
+
+    // Cancel queued job -> falls back to appliedInboxGroups ('Dark') where Trennen IS available
+    env2.api.renderQueue([{ ...queuedDarkJob, status: 'cancelled' }]);
+    await new Promise(r => setImmediate(r));
+    env2.api.renderSmartInboxList(darkSuggestions, new Set());
+    const cancelledGroupRow = globalThis.document.querySelector('#smart-inbox-list .smart-inbox-group-row');
+    assert.ok(cancelledGroupRow);
+    const ungroupBtn = cancelledGroupRow.querySelector('.btn-ungroup-series');
+    assert.ok(ungroupBtn, 'Inactive/cancelled applied group must offer Trennen button');
+    assert.strictEqual(ungroupBtn.textContent.trim(), 'Trennen');
+    await ungroupBtn.click();
+
+    assert.strictEqual(env2.api.getAppliedInboxGroups().has('Dark'), false, 'Trennen must remove group from appliedInboxGroups');
+    assert.deepStrictEqual(JSON.parse(sessionBacking['smart-inbox-applied-groups']), [], 'Trennen must persist empty list to sessionStorage');
+    assert.strictEqual(globalThis.document.querySelectorAll('#smart-inbox-list .smart-inbox-group-row').length, 0, 'Group row must dissolve into individual items');
+    assert.strictEqual(globalThis.document.querySelectorAll('#smart-inbox-list .smart-inbox-item').length, 2, 'Individual items must reappear');
+
     // Refresh trigger on group-job completion (1st while another job still active, 2nd when queue empties)
     const refreshCalls = [];
     env2.api.setRefreshSmartInboxSpy(async (opts) => { refreshCalls.push(opts); });

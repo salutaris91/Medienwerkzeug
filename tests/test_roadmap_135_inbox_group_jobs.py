@@ -1,4 +1,5 @@
 import os
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -6,6 +7,7 @@ from unittest.mock import patch
 import gui.api.project_api as project_api
 import gui.core.jobs as jobs
 import gui.core.persistence as persistence
+import gui.core.utils as utils
 from gui.core.helpers import job_queue
 from gui.workers import processor
 
@@ -22,13 +24,17 @@ class TestRoadmap135InboxGroupJobs(unittest.TestCase):
         self.inbox_dir = os.path.join(self.temp_dir.name, "inbox")
         self.outbox_dir = os.path.join(self.temp_dir.name, "outbox")
         self.nas_dir = os.path.join(self.temp_dir.name, "nas")
-        os.makedirs(self.inbox_dir, exist_ok=True)
-        os.makedirs(self.outbox_dir, exist_ok=True)
-        os.makedirs(self.nas_dir, exist_ok=True)
+        self.trash_dir = os.path.join(self.temp_dir.name, "_trash")
+        for d in (self.inbox_dir, self.outbox_dir, self.nas_dir, self.trash_dir):
+            os.makedirs(d, exist_ok=True)
 
         self.settings_file = os.path.join(self.temp_dir.name, "settings.json")
         self.jobs_state_file = os.path.join(self.temp_dir.name, "jobs_state.json")
         self.env_file = os.path.join(self.temp_dir.name, ".env")
+
+        self._orig_utils_settings_file = utils.SETTINGS_FILE
+        self._orig_utils_settings_dir = utils.SETTINGS_DIR
+        self._orig_persistence_settings_file = persistence.SETTINGS_FILE
 
         os.environ["MW_SETTINGS_FILE"] = self.settings_file
         os.environ["MW_JOBS_STATE_FILE"] = self.jobs_state_file
@@ -36,12 +42,31 @@ class TestRoadmap135InboxGroupJobs(unittest.TestCase):
         os.environ["MW_DATA_DIR"] = self.temp_dir.name
         os.environ["FLASK_SECRET_KEY"] = "test-secret-key-roadmap-135"
 
+        utils.SETTINGS_FILE = self.settings_file
+        utils.SETTINGS_DIR = self.temp_dir.name
+        utils._cached_settings = None
+        persistence.SETTINGS_FILE = self.settings_file
         persistence._cached_settings = None
         settings = persistence.load_settings()
         settings["inbox_dir"] = self.inbox_dir
         settings["outbox_dir"] = self.outbox_dir
         settings["nas_root"] = self.nas_dir
+        for target in settings.get("storage_targets", []):
+            if isinstance(target, dict):
+                target["root_path"] = self.nas_dir
         persistence.save_settings(settings)
+
+        def _fake_send_to_trash(path, reason="cleanup"):
+            if os.path.exists(path):
+                norm_p = os.path.normpath(path)
+                dest = os.path.join(self.trash_dir, f"{os.getpid()}_{os.path.basename(norm_p)}")
+                shutil.move(path, dest)
+                return True
+            return False
+
+        self._patcher_trash = patch("gui.core.trash.send_to_trash", side_effect=_fake_send_to_trash)
+        self._patcher_trash.start()
+        self.addCleanup(self._patcher_trash.stop)
 
         self._reset_state()
 
@@ -62,6 +87,10 @@ class TestRoadmap135InboxGroupJobs(unittest.TestCase):
         self._reset_state()
         for key in ("MW_SETTINGS_FILE", "MW_JOBS_STATE_FILE", "MW_ENV_FILE", "MW_DATA_DIR", "FLASK_SECRET_KEY"):
             os.environ.pop(key, None)
+        utils.SETTINGS_FILE = self._orig_utils_settings_file
+        utils.SETTINGS_DIR = self._orig_utils_settings_dir
+        utils._cached_settings = None
+        persistence.SETTINGS_FILE = self._orig_persistence_settings_file
         persistence._cached_settings = None
         self.temp_dir.cleanup()
 

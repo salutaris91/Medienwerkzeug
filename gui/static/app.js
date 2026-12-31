@@ -2862,6 +2862,11 @@ function updateGroupRowProcessingUI(groupRow, activeProjects) {
         selectGroupBtn.style.opacity = isGroupProcessing ? "0.5" : "";
         selectGroupBtn.style.cursor = isGroupProcessing ? "not-allowed" : "";
     }
+    const ungroupBtn = groupRow.querySelector(".btn-ungroup-series");
+    if (ungroupBtn) {
+        ungroupBtn.disabled = isGroupProcessing;
+        ungroupBtn.style.display = isGroupProcessing ? "none" : "";
+    }
     const statusBadge = groupRow.querySelector(".smart-inbox-group-status-badge");
     if (statusBadge) {
         if (isGroupProcessing && groupStatus) {
@@ -14642,6 +14647,10 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                 headerDiv.className = "smart-inbox-group-header";
                 headerDiv.style.cssText = "display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%;";
 
+                const ungroupBtnHtml = item.is_job_group
+                    ? ""
+                    : `<button type="button" class="btn btn-secondary btn-sm btn-ungroup-series" data-group-key="${escapeHTML(item.group_key)}" title="Gruppierung aufheben und Folgen wieder einzeln anzeigen" style="white-space: nowrap;">Trennen</button>`;
+
                 headerDiv.innerHTML = `
                     <div style="display: flex; align-items: center; gap: 10px; flex-grow: 1; flex-wrap: wrap;">
                         <button type="button" class="smart-inbox-group-toggle" aria-expanded="${isGroupExpanded ? 'true' : 'false'}" aria-label="Folgen anzeigen" style="background:none; border:none; color:var(--text-muted); cursor:pointer; padding:4px; display:inline-flex; align-items:center;">
@@ -14653,6 +14662,7 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <button type="button" class="status-badge smart-inbox-status-badge smart-inbox-group-status-badge" style="display: none;"></button>
+                        ${ungroupBtnHtml}
                         <button class="btn btn-primary btn-sm btn-select-group" data-group-key="${escapeHTML(item.group_key)}" style="white-space: nowrap;">
                             <span style="display:inline-flex; align-items:center; gap:4px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-zap" style="height: 12px; width: 12px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Alle verarbeiten</span>
                         </button>
@@ -14770,6 +14780,21 @@ function renderSmartInboxList(rawSuggestions, processingSet) {
                         }
                     });
                 }
+
+                headerDiv.querySelector(".btn-ungroup-series")?.addEventListener("click", (e) => {
+                    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+                    if (groupWorkflowRunning) return;
+                    const btn = e.currentTarget || e.target;
+                    if (btn && btn.disabled) return;
+                    const liveProc = (typeof activeProjectsProcessing !== "undefined" && activeProjectsProcessing) ? activeProjectsProcessing : currentProcessing;
+                    if (item.is_job_group || item.items.some(m => isInboxProjectProcessing(m, liveProc))) return;
+                    appliedInboxGroups.delete(item.group_key);
+                    saveAppliedInboxGroupsToSession();
+                    expandedInboxGroups.delete(item.group_key);
+                    groupRowStartErrors.delete(item.group_key);
+                    bannerApplyErrors.delete(item.group_key);
+                    renderSmartInboxList(currentSmartInboxRawSuggestions, liveProc || new Set());
+                });
 
                 headerDiv.querySelector(".btn-select-group")?.addEventListener("click", async (e) => {
                     if (groupWorkflowRunning) return;
