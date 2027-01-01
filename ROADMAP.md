@@ -69,10 +69,13 @@ die aktive After-Release-Roadmap übernommen.
 | 62 | Theme-Autosave: kein Request-Guard bei schnellen Themenwechseln | erledigt (2026-09-10) | klein |
 | 135 | Inbox-Gruppierung bei laufenden & eingereihten Serien-Gruppenaufträgen stabilisieren | erledigt (2026-12-30) | klein–mittel |
 | 136 | Episoden-Vorschaubild-Mitnahme & Aufräum-Erkennung für `Serien-Hauptdateien` / verwaiste Inbox-Begleitbilder härten | erledigt (2027-01-01) | mittel |
+| 137 | **Top-Prio:** „Werkzeuge“ & „Bibliothek pflegen“ komplett restrukturieren & glattziehen (inkl. Direktzugang „Sammlungen verwalten“) | geplant (Top-Prio) | mittel |
 
 ---
 
 ## Empfohlene Reihenfolge & Abhängigkeiten (Review vom 07.06.2026)
+
+> **Aktuelle Top-Priorität (Stand 2027-01-01):** **#137** (*„Werkzeuge“ & „Bibliothek pflegen“ komplett restrukturieren & glattziehen*) steht als nächstes Vorhaben ganz oben, um die historisch gewachsene Doppelstruktur aus Seitenleisten-Menüpunkt „Werkzeuge“ (`#view-tools`) und Unter-Tab „Bibliothek pflegen → Werkzeuge“ (`#library-tab-tools`), doppelt vorhandene Direktwerkzeuge und versteckte Pflege-Dialoge (wie „Sammlungen verwalten“) in eine klare, aufgabenorientierte Informationsarchitektur zu überführen.
 
 Grundsatzentscheidungen, die die Reihenfolge prägen:
 - **Distributionsweg:** Docker hat Priorität (ist bereits der primäre Kanal,
@@ -3257,3 +3260,30 @@ Auf Basis des Live-Befunds `v175` auf `nas-ts` behebt dieses Item zwei gekoppelt
 
 ### Aufwand (grob)
 Mittel (`gui/workers/processor.py`, `gui/core/cleanup.py`, `API.md`, `ROADMAP.md`, `tests/test_roadmap_136_cleanup_and_thumbs.py` — reine Backend-Änderung ohne Frontend-Cache-Buster-Bump).
+
+---
+
+## 137. „Werkzeuge“ & „Bibliothek pflegen“ komplett restrukturieren & glattziehen (Top-Priorität)
+
+- [ ] **Status:** geplant (**Top-Priorität**, aufgenommen 2027-01-01)
+
+**Ausgangslage & konkrete Reibungspunkte am aktuellen Stand (`gui/static/index.html`, `#view-tools` vs. `#view-library`):**
+Über die letzten Ausbaustufen sind Pflege-, Kurations- und Einzelwerkzeuge an zwei konkurrierenden Stellen in der Oberfläche gewachsen, was im Alltag zu Suchaufwand, Dopplungen und versteckten Funktionen führt:
+
+1. **Doppelte Navigation & doppelt gepflegte Werkzeug-Kacheln:** In der linken Seitenleiste existiert ein eigener Hauptpunkt **„Werkzeuge“** (`#nav-tools-dashboard` → `#view-tools`) **und** direkt darunter unter **„Bibliothek pflegen“** (`#nav-library` → `#view-library`) ein dritter Reiter, der ebenfalls **„Werkzeuge“** heißt (`#tab-btn-tools` → `#library-tab-tools`). Vier Werkzeuge (*NFO Agent*, *H.265 Batch-Konvertierung*, *Ordner bereinigen*, *Speicherziel-Syncing*) liegen dadurch doppelt mit unterschiedlicher Ordner-Abfrage-Logik vor (`#tool-btn-*` vs. `#lib-tool-btn-*` mit `#lib-tools-manual-path`).
+2. **Versteckte Sammlungs-Verwaltung ohne Direktzugang:** Der zentrale Dialog **„Sammlungen verwalten“** (`#collections-manage-dialog`, inkl. Emby-Abgleich *„Jetzt abgleichen“*, Regeln/Keywords, Cover & Hintergrundbilder) besitzt aktuell **keinen** Einstieg unter „Werkzeuge“ oder „Bibliothek pflegen“, sondern ist nur über den kleinen Neben-Link *„Sammlungen verwalten…“* innerhalb eines geöffneten Film-/Serien-Assistenten oder NFO-Agenten erreichbar.
+3. **Uneinheitlich verstreute Pflege- & Kurationsfunktionen + Namensdopplung „Profile verwalten“:**
+   - *Kinder-Freigaben & Tags (Stapel)* (`#widget-tags-batch`, inkl. *„Profile verwalten…“* für Kinder-/Freigabe-Profile) und das *NAS-Renaming-Tool* (`#widget-nas-renamer`) stecken tief im dritten Unter-Tab `Bibliothek pflegen → Werkzeuge`.
+   - *Serien-Profile verwalten* (`#tool-btn-profiles` — fast namensgleich zu Kinder-Profilen!), *Dateien hochziehen* (`#tool-btn-pull-files`) und *Globale Pfad-Bereinigung (Inbox & Output)* (`#tool-btn-paths-clean`) liegen hingegen nur unter `#view-tools` (bzw. teils auf der Startseite).
+4. **Zersplitterter Prüf- & Aufräum-Fluss in „Bibliothek pflegen“ & Alt-Markup:** Unter `#view-library` sind Scan-Start (*Tab 1: Übersicht*) und Befund-Bearbeitung (*Tab 2: Aufräumen* mit Unter-Tabs *Struktur*, *Filme & Serien*, *Duplikate* — wobei *Duplikate* und *Filmstruktur aufräumen* wiederum eigene Zustände/Trigger haben) getrennt; zudem bestehen weite Teile von `#view-tools` und `#view-library` noch aus historischem Inline-Style-Markup (`style="..."`, `inline-style-*`).
+
+### Ziele der Neustrukturierung (vor Umsetzung über 2–3 Architektur-Ansätze mit Alex abzustimmen, optional mit Kreativteam-Kurzberatung)
+
+1. **Klare, überschneidungsfreie Informationsarchitektur (kein doppeltes „Werkzeuge“ mehr):** Eindeutige Aufgabentrennung (oder Zusammenführung in **einen** klar gegliederten Pflege- & Werkzeug-Bereich), z. B. entlang verständlicher Alltags-Aufgaben statt technischer Historie:
+   - **Kuratieren & Freigaben (Sammlungen, Kinder-Freigaben & Tags, Serien-Profile):** Erstklassiger 1-Klick-Zugang zu **„Sammlungen verwalten“** (inkl. direktem Emby-Status/Abgleich), **„Kinder-Freigaben & Stapel-Tagging / Familien-Check“** und eindeutig benannten **„Serien-Profilen“** vs. **„Kinder-/Freigabe-Profilen“**.
+   - **Bibliothek prüfen & bereinigen (NAS-Gesundheit, Struktur & Duplikate):** Ruhiger, zusammenhängender Ablauf von Prüfung zu Befund-Lösung ohne unnötige Tab-/Subtab-Sprünge.
+   - **Gezielte Ordner- & Arbeitsbereich-Werkzeuge (einmal statt doppelt):** Einheitlicher Einstieg für *Inbox & Outbox aufräumen*, *NFO-Agent*, *NAS-Serien umbenennen*, *H.265-Konvertierung*, *Dateien hochziehen*, *Einzelordner bereinigen* und *Speicherziel-Sync* — jedes Werkzeug genau einmal mit konsistenter Ordnerwahl.
+2. **Sprachlicher & visueller Feinschliff im 5-Theme-Designsystem:** Ablösung der historischen Inline-Styles in `#view-tools` / `#view-library` durch saubere Theme-Klassen (WCAG-AA-Kontrast in allen 5 Themes + `forced-colors`), selbsterklärende Alltagsbegriffe ohne Fachjargon und vollständiger Erhalt aller bestehenden Werkzeug-Funktionen & Tastatur-/Dialog-Flüsse.
+
+### Aufwand (grob)
+Mittel–groß (vorab Konzept-/Ansätze-Entscheidung mit Alex, ggf. Aufteilung in 2 saubere Etappen: E1 Informationsarchitektur, Zusammenführung & Direktzugänge inkl. „Sammlungen verwalten“; E2 Scan-/Aufräum-Fluss & Inline-Style-/5-Theme-Bereinigung).
