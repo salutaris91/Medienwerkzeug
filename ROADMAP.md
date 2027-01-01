@@ -68,6 +68,7 @@ die aktive After-Release-Roadmap übernommen.
 | 61 | Cache-Busting-Test erzwingt keine Erhöhung bei geänderter Datei | erledigt (2026-12-28) | klein–mittel |
 | 62 | Theme-Autosave: kein Request-Guard bei schnellen Themenwechseln | erledigt (2026-09-10) | klein |
 | 135 | Inbox-Gruppierung bei laufenden & eingereihten Serien-Gruppenaufträgen stabilisieren | erledigt (2026-12-30) | klein–mittel |
+| 136 | Episoden-Vorschaubild-Mitnahme & Aufräum-Erkennung für `Serien-Hauptdateien` / verwaiste Inbox-Begleitbilder härten | erledigt (2027-01-01) | mittel |
 
 ---
 
@@ -3241,3 +3242,18 @@ Bei laufenden und eingereihten Serien-Gruppenaufträgen (`params["files"]`, `len
 
 ### Aufwand (grob)
 Klein–mittel (`gui/workers/processor.py`, `gui/core/jobs.py`, `gui/api/queue_api.py`, `gui/api/project_api.py`, `gui/static/app.js`, synchrones `?v=175`, `API.md`, `ROADMAP.md` & Backend-/Frontend-Tests).
+
+---
+
+## 136. Episoden-Vorschaubild-Mitnahme & Aufräum-Erkennung für `Serien-Hauptdateien` / verwaiste Inbox-Begleitbilder härten (Option C)
+
+- [x] **Status:** erledigt (2027-01-01 — **Backend (`gui/workers/processor.py`):** `NameError`-Fixes (`import copy`, lokale `JobCancelledError`/`commit_job_retry_state`-Imports in `_apply_episode_thumb_or_fallback` und `_patch_nfo_tags_safe`), `tv_thumb_override`-Retry-Persistenz & Wiederherstellung vor/nach Outbox-Move (inkl. Schutz gegen abgelaufene `_STAGED_ARTWORK_REGISTRY` und neu erzeugtes Standard-`.jpg`), Aufnahme von `ep_thumb_name` in `episode_allowed_files`, Auto-Duplikatprüfung über alle Bild-Endungen in Outbox & NAS (inkl. Bestandsschutz bei leerer Outbox sowie bei `mode in ("keep", "none")` über `_dir_has_episode_thumb()` in `generate_episode_nfo`, Outbox-Move und `nas_transfer`), sichere Konkurrenz-Bereinigung bei explizitem Override (Outbox per `os.remove`, NAS nicht-destruktiv via `trash.send_to_trash(..., force=False)`), `movie_renamed`-Persistenz im `retry_state` beim In-Place-Rename loser Einzel-Filme sowie `create_backup=False` auf allen Serien-Staging-NFO-Patches bei unverändertem `create_backup=True` auf echten NAS-Pfaden; **Cleanup (`gui/core/cleanup.py`):** echt case-sensitive `.nfo.bak*`-Sibling-Deckung in `_verify_outbox_unit`, validator-synchrone Rollenäquivalenz `_has_equivalent_nas_show_meta_artwork()` (nummerierte Backdrops exakt indexgleich, Primärrollen, Staffelposter ohne Präfix-Fehlmatch), Serien-Hauptdateien-Verbuchung in `record_outbox_target_sync()` & `show_meta_cloud_ok` für `seasons == []` unter Erhalt von F2/F5, verwaiste lose Inbox-Begleitbilder als `junk` inkl. mechanischem Job-Sidecar-Claim-Schutz in `is_inbox_rel_claimed()` und `_get_claimed_cleanup_scopes_for_cleanup()` für laufende/pausierte `files[]`-Gruppen- sowie Einzeldatei-Root-Jobs ohne `files[]` (auch nach Verlassen der Inbox, ohne Fehl-Sperre durch Unterordner-Jobs), Schutz aktiver/laufender Videos & Temp-Downloads sowie Schutz privater Bilder ohne Medien-Kennung; `API.md`, `ROADMAP.md` & `tests/test_roadmap_136_cleanup_and_thumbs.py`)
+
+**Ausgangslage & Ziel:**
+Auf Basis des Live-Befunds `v175` auf `nas-ts` behebt dieses Item zwei gekoppelte Störungen in der Serien-Verarbeitung und im Aufräum-Dialog:
+
+1. **Episoden-Vorschaubilder zuverlässig mitnehmen & Retry-sicher machen:** Fehlende Imports (`commit_job_retry_state`, `JobCancelledError`, `copy`) in `gui/workers/processor.py` führten bei gesetzter `task_id` zu still abgefangenen `NameError`s, sodass per Override oder Video-Fallback erzeugte `*-thumb.*`-Dateien verwaist in der Inbox zurückblieben. Mit expliziten Imports, `tv_thumb_override` im `retry_state`, Aufnahme in `episode_allowed_files` und nicht-destruktiver Endungsbereinigung auf dem NAS (`trash.send_to_trash(..., force=False)`) werden Episoden-Thumbs vollständig bis ins Ziel übertragen und überleben Step-Retries.
+2. **Saubere Aufräum-Erkennung ohne Fehlalarme:** Staging-Patches in Inbox/Outbox erzeugen keine lokalen `tvshow.nfo.bak.*`-Dateien mehr; bereits vorhandene `.nfo.bak*`-Reste werden gegen die echt case-sensitive NAS-Basis-NFO gedeckt. `Serien-Hauptdateien` (`show_metadata`) erkennen validator-synchron abweichende Bild-Endungen/Varianten auf Bestandsserien und nutzen das Cloud-Ledger (`sync_ledger.json`) auch bei bereits weggeräumten Staffelordnern (`seasons == []`). Verwaiste lose Begleitbilder in der Inbox werden als `junk` vorausgewählt, während aktive Jobs (`in_progress` / HTTP `409`), unverarbeitete Videos, laufende Downloads und private Bilder geschützt bleiben.
+
+### Aufwand (grob)
+Mittel (`gui/workers/processor.py`, `gui/core/cleanup.py`, `API.md`, `ROADMAP.md`, `tests/test_roadmap_136_cleanup_and_thumbs.py` — reine Backend-Änderung ohne Frontend-Cache-Buster-Bump).

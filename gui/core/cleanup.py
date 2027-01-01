@@ -3,13 +3,16 @@ import re
 import threading
 import time
 
+from gui.core import artwork_validators, jobs as _jobs_mod
 from gui.core.helpers import (
     GROUP_VIDEO_EXTENSIONS,
     find_sample_video_files,
     get_category_media_type,
     is_season_folder_name,
+    limit_filename_length,
     log_message,
     normalize_series_name,
+    sanitize_filename,
 )
 from gui.core.jobs import get_claimed_cleanup_scopes, get_failed_cleanup_scopes
 from gui.core.persistence import (
@@ -33,9 +36,15 @@ class CleanupClaimConflictError(Exception):
 _IGNORABLE_OS_FILES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
 _IGNORABLE_OS_DIRS = frozenset({"@eadir", ".@__thumb", ".medienwerkzeug-trash"})
 _INBOX_LOOSE_JUNK_EXTS = (".txt", ".url", ".sfv", ".db", ".ds_store")
+_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 _RSYNC_TEMP_RE = re.compile(r"^\.(?!_).+\.[A-Za-z0-9]{6}$")
 _SERIES_META_PREFIXES = ("tvshow.nfo", "poster.", "fanart.", "fanart-", "folder.", "backdrop.", "backdrop-", "logo.", "clearlogo.", "banner.")
-_NUMBERED_BACKDROP_RE = re.compile(r"^(?:fanart|backdrop)-[1-9]\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
+_NUMBERED_BACKDROP_RE = re.compile(r"^(?:fanart|backdrop)-([1-9]\d*)\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
+_NFO_BACKUP_RE = re.compile(r"^(.+\.nfo)\.bak(?:\.\d{8}_\d{6}(?:_\d+)?)?$", re.IGNORECASE)
+_SEASON_POSTER_META_RE = re.compile(r"^season(?:(0\d?|[1-9]\d*)|(-specials))(?:-poster)?\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
+_INBOX_ALL_ART_SIDECAR_RE = re.compile(r"^(.+)-(thumb|poster|fanart|backdrop|logo|clearlogo|banner|landscape)\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
+_INBOX_MEDIA_MARKER_RE = re.compile(r"(?:\bS\d{1,4}\s*E\d{1,4}\b|\((?:19|20)\d{2}\))", re.IGNORECASE)
+_SUBTITLE_SIDE_EXTS = (".srt", ".vtt", ".ass", ".ssa", ".sub", ".idx")
 _MTIME_TOLERANCE_SECONDS = 2.0
 _NAS_HEALTH_TTL_S = 3.0
 _SUGGEST_TTL_S = 900.0
@@ -199,14 +208,14 @@ def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings
     except (ValueError, OSError):
         return 0
 
-    found_videos: list[tuple[str, int]] = []
+    found_records: list[tuple[str, int]] = []
     if os.path.isfile(sub_real):
         fname = os.path.basename(sub_real)
         if sub_real != outbox_real and is_video_file(fname) and not is_ignorable_os_file(fname) and not is_temp_or_partial_file(fname):
             try:
                 sz = int(os.stat(sub_real).st_size)
                 if sz > 0:
-                    found_videos.append((os.path.relpath(sub_real, outbox_real).replace("\\", "/"), sz))
+                    found_records.append((os.path.relpath(sub_real, outbox_real).replace("\\", "/"), sz))
             except OSError:
                 pass
     elif os.path.isdir(sub_real):
@@ -222,11 +231,45 @@ def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings
                     st = os.stat(fp)
                     if st.st_size > 0:
                         rel_posix = os.path.relpath(os.path.realpath(fp), outbox_real).replace("\\", "/")
-                        found_videos.append((rel_posix, int(st.st_size)))
+                        found_records.append((rel_posix, int(st.st_size)))
                 except OSError:
                     continue
 
-    if not found_videos:
+        if sub_real != outbox_real and not is_season_folder_name(os.path.basename(sub_real)):
+            rel_sub_posix = os.path.relpath(sub_real, outbox_real).replace("\\", "/")
+            cats = _build_category_entries(eff_settings)
+            cat_entry = _match_category_for_rel(rel_sub_posix, cats)
+            rel_segs = [s for s in rel_sub_posix.split("/") if s]
+            is_series_root = _is_series_dir(sub_real, None) or bool(
+                cat_entry is not None
+                and cat_entry.get("media_type") == "series"
+                and len(rel_segs) == len(cat_entry["segments"]) + 1
+            )
+            if is_series_root:
+                try:
+                    root_entries = sorted(os.listdir(sub_real))
+                except OSError:
+                    root_entries = []
+                for fname in root_entries:
+                    if (
+                        is_ignorable_os_file(fname)
+                        or is_temp_or_partial_file(fname)
+                        or is_video_file(fname)
+                        or _NFO_BACKUP_RE.match(fname)
+                    ):
+                        continue
+                    fp = os.path.join(sub_real, fname)
+                    if os.path.islink(fp) or not os.path.isfile(fp):
+                        continue
+                    try:
+                        st = os.stat(fp)
+                        if st.st_size > 0:
+                            rel_posix = os.path.relpath(os.path.realpath(fp), outbox_real).replace("\\", "/")
+                            found_records.append((rel_posix, int(st.st_size)))
+                    except OSError:
+                        continue
+
+    if not found_records:
         return 0
 
     now = time.time()
@@ -239,7 +282,7 @@ def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings
             data["outbox_transfers"] = outbox_map
         if not isinstance(data.get("inbox_originals"), dict):
             data["inbox_originals"] = {}
-        for rel_posix, sz in found_videos:
+        for rel_posix, sz in found_records:
             existing = outbox_map.get(rel_posix)
             if isinstance(existing, dict) and existing.get("size_bytes") == sz and isinstance(existing.get("targets"), dict):
                 targets_map = dict(existing["targets"])
@@ -254,7 +297,7 @@ def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings
         _prune_ledger_bucket(outbox_map, _MAX_OUTBOX_LEDGER_ENTRIES)
 
     update_json_file(get_sync_ledger_file_path(), sync_ledger_lock, _mutate, _DEFAULT_SYNC_LEDGER)
-    return len(found_videos)
+    return len(found_records)
 
 
 def record_retained_inbox_original(
@@ -358,10 +401,10 @@ def prune_sync_ledger_paths(inbox_rel_paths=None, outbox_rel_paths=None) -> None
     update_json_file(ledger_path, sync_ledger_lock, _mutate, _DEFAULT_SYNC_LEDGER)
 
 
-def _all_videos_verified_in_cloud_ledger(video_records: list[dict], active_cloud: list[str], outbox_ledger: dict | None) -> bool:
-    if not video_records or not active_cloud or not isinstance(outbox_ledger, dict):
+def _all_records_verified_in_cloud_ledger(records: list[dict], active_cloud: list[str], outbox_ledger: dict | None) -> bool:
+    if not records or not active_cloud or not isinstance(outbox_ledger, dict):
         return False
-    for rec in video_records:
+    for rec in records:
         entry = outbox_ledger.get(rec["rel_path"])
         if not isinstance(entry, dict):
             return False
@@ -375,6 +418,9 @@ def _all_videos_verified_in_cloud_ledger(video_records: list[dict], active_cloud
             if not isinstance(ts, (int, float)) or ts <= 0:
                 return False
     return True
+
+
+_all_videos_verified_in_cloud_ledger = _all_records_verified_in_cloud_ledger
 
 
 def _is_inbox_video_verified(
@@ -532,13 +578,223 @@ def _is_category_or_strict_prefix(rel_posix: str, category_entries: list[dict]) 
     return bool(segs) and any(len(segs) <= len(e["segments"]) and e["segments"][: len(segs)] == segs for e in category_entries)
 
 
+def _extract_claimed_root_video_stems_lower(scopes: dict | None) -> set[str]:
+    """Extracts lowercase video stems from claimed top-level inbox filenames (ignoring non-video folders)."""
+    stems: set[str] = set()
+    if not scopes:
+        return stems
+    for raw_name in scopes.get("inbox_top_names_lower", set()) or ():
+        if not isinstance(raw_name, str) or not is_video_file(raw_name):
+            continue
+        stem = os.path.splitext(raw_name)[0].lower()
+        if not stem:
+            continue
+        stems.add(stem)
+        if stem.endswith("_neu") and len(stem) > 4:
+            stems.add(stem[:-4])
+    return stems
+
+
+def _extract_root_sidecar_video_stems_lower(filename: str) -> set[str]:
+    """Returns candidate lowercase video stems for a top-level inbox sidecar filename."""
+    if not filename or not isinstance(filename, str):
+        return set()
+    low = filename.lower()
+    if low.endswith("_neu.mkv") and len(low) > 8:
+        return {low[:-8]}
+    if low.endswith(".nfo") and len(low) > 4:
+        return {low[:-4]}
+    m_art = _INBOX_ALL_ART_SIDECAR_RE.match(filename)
+    if m_art:
+        stem = m_art.group(1).lower()
+        return {stem} if stem else set()
+    base, ext = os.path.splitext(low)
+    if ext in _SUBTITLE_SIDE_EXTS and base:
+        parts = base.split(".")
+        return {".".join(parts[:i]) for i in range(1, len(parts) + 1) if ".".join(parts[:i])}
+    return set()
+
+
+def _match_orphanable_inbox_art_stem_lower(filename: str) -> str | None:
+    """Returns lowercase video stem for a loose inbox artwork sidecar eligible for orphan-junk cleanup."""
+    if not filename or not isinstance(filename, str):
+        return None
+    m_art = _INBOX_ALL_ART_SIDECAR_RE.match(filename)
+    if not m_art:
+        return None
+    stem, role = m_art.group(1), m_art.group(2).lower()
+    if not stem:
+        return None
+    if role in ("thumb", "fanart", "backdrop", "clearlogo"):
+        return stem.lower()
+    if role in ("poster", "logo", "banner", "landscape") and _INBOX_MEDIA_MARKER_RE.search(stem):
+        return stem.lower()
+    return None
+
+
+def _is_direct_inbox_root_video_project(raw_project_name, inbox_dir: str, inbox_real: str) -> str | None:
+    """Returns the basename if raw_project_name names a direct top-level video file in inbox_dir (never a subfolder)."""
+    if not isinstance(raw_project_name, str):
+        return None
+    proj = raw_project_name.strip()
+    if not proj or proj in (".", "..") or proj.endswith(("/", "\\")):
+        return None
+    if os.path.isabs(proj):
+        if not inbox_real:
+            return None
+        base = os.path.basename(proj)
+        if not is_video_file(base):
+            return None
+        try:
+            parent_real = os.path.realpath(os.path.dirname(proj))
+        except OSError:
+            return None
+        if parent_real != inbox_real:
+            return None
+        if os.path.isdir(proj):
+            return None
+        return base
+    if "/" in proj or "\\" in proj:
+        return None
+    if not is_video_file(proj):
+        return None
+    if inbox_dir and os.path.isdir(os.path.join(inbox_dir, proj)):
+        return None
+    return proj
+
+
+def _get_claimed_cleanup_scopes_for_cleanup(inbox_dir: str, outbox_dir: str, settings: dict | None = None) -> dict:
+    """Extends get_claimed_cleanup_scopes with renamed root-video claims for active single-file inbox jobs."""
+    base_scopes = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    scopes = dict(base_scopes) if isinstance(base_scopes, dict) else {}
+    inbox_top_lower = set(scopes.get("inbox_top_names_lower") or ())
+    scopes["inbox_top_names_lower"] = inbox_top_lower
+
+    try:
+        snapshots = _jobs_mod._snapshot_jobs_for_claims(_jobs_mod.ACTIVE_JOB_STATUSES, include_queue=True)
+    except Exception as exc:
+        log_message(f"⚠️ Aktive Job-Snapshots für Cleanup-Claims konnten nicht gelesen werden: {exc}")
+        return scopes
+
+    inbox_real = os.path.realpath(inbox_dir) if inbox_dir else ""
+
+    for snap in snapshots:
+        if len(snap) >= 6:
+            _jid, _st, _jt, params, manifest, retry_state = snap[:6]
+        else:
+            _jid, _st, _jt, params, manifest = snap[:5]
+            retry_state = {}
+        if not isinstance(params, dict):
+            continue
+        if params.get("files"):
+            continue
+
+        orig_video_name = _is_direct_inbox_root_video_project(params.get("project_name"), inbox_dir, inbox_real)
+        if not orig_video_name:
+            continue
+
+        convert_enabled = bool(params.get("convert"))
+        orig_ext = os.path.splitext(orig_video_name)[1].lower()
+
+        def _add_root_video_cand(cand) -> None:
+            if not isinstance(cand, str):
+                return
+            name = cand.strip()
+            if not name or name in (".", "..") or "/" in name or "\\" in name:
+                return
+            if not is_video_file(name):
+                return
+            inbox_top_lower.add(name.lower())
+            if convert_enabled:
+                stem, _ = os.path.splitext(name)
+                if stem:
+                    inbox_top_lower.add(f"{stem}.mkv".lower())
+
+        _add_root_video_cand(orig_video_name)
+
+        if isinstance(retry_state, dict):
+            for rs_key in ("tv_renamed", "movie_renamed"):
+                renamed_map = retry_state.get(rs_key)
+                if isinstance(renamed_map, dict):
+                    for renamed_val in renamed_map.values():
+                        _add_root_video_cand(renamed_val)
+
+        explicit_renames = params.get("explicit_renames")
+        if isinstance(explicit_renames, list):
+            for item in explicit_renames:
+                if isinstance(item, dict):
+                    _add_root_video_cand(item.get("new"))
+                    _add_root_video_cand(item.get("old"))
+                elif isinstance(item, str):
+                    _add_root_video_cand(item)
+        elif isinstance(explicit_renames, dict):
+            for old_k, new_v in explicit_renames.items():
+                _add_root_video_cand(old_k)
+                _add_root_video_cand(new_v)
+
+        if isinstance(manifest, dict):
+            for m_entry in manifest.values():
+                if not isinstance(m_entry, dict):
+                    continue
+                _add_root_video_cand(m_entry.get("target_filename"))
+                m_clean_title = m_entry.get("clean_title")
+                if isinstance(m_clean_title, str) and m_clean_title.strip() and orig_ext:
+                    _add_root_video_cand(f"{m_clean_title.strip()}{orig_ext}")
+                m_clean_movie = m_entry.get("clean_movie_name")
+                if isinstance(m_clean_movie, str) and m_clean_movie.strip() and orig_ext:
+                    _add_root_video_cand(f"{m_clean_movie.strip()}{orig_ext}")
+
+        if params.get("media_type") == "movie":
+            raw_movie_name = params.get("movie_name")
+            if isinstance(raw_movie_name, str) and raw_movie_name.strip():
+                nfo_overrides = params.get("nfo_overrides")
+                movie_overrides = nfo_overrides.get("movie") if isinstance(nfo_overrides, dict) else None
+                override_title = (
+                    str(movie_overrides.get("title") or "").strip()
+                    if isinstance(movie_overrides, dict)
+                    else ""
+                )
+                has_explicit_bracketed_override = bool(override_title and "[" in override_title)
+                m_name = re.sub(r"\s*\(Mediathek.*?\)", "", raw_movie_name)
+                m_name = re.sub(r"\s*\(Freie Mediathek.*?\)", "", m_name).strip()
+                if not has_explicit_bracketed_override:
+                    m_name = re.sub(r"\s*\[[^\[\]]+\](?=\s*(?:\(\d{4}\))?\s*$)", "", m_name).strip()
+                movie_variants: set[str] = set()
+                if m_name:
+                    movie_variants.add(limit_filename_length(sanitize_filename(m_name)))
+                if isinstance(movie_overrides, dict) and movie_overrides.get("year"):
+                    year_str = str(movie_overrides.get("year")).strip()
+                    if year_str.isdigit() and len(year_str) == 4 and m_name:
+                        m_no_year = re.sub(r"\s*\(\d{4}\)$", "", m_name).strip()
+                        if m_no_year:
+                            movie_variants.add(limit_filename_length(sanitize_filename(f"{m_no_year} ({year_str})")))
+                for clean_m in movie_variants:
+                    if clean_m:
+                        if orig_ext:
+                            _add_root_video_cand(f"{clean_m}{orig_ext}")
+                        _add_root_video_cand(f"{clean_m}.mkv")
+
+    return scopes
+
+
 def is_inbox_rel_claimed(rel_path: str, scopes: dict) -> bool:
     if not scopes:
         return False
     if scopes.get("inbox_lock_all"):
         return True
     norm = rel_path.replace("\\", "/").strip("/")
-    return bool(norm) and norm.split("/")[0].lower() in scopes.get("inbox_top_names_lower", set())
+    if not norm:
+        return False
+    top_low = norm.split("/")[0].lower()
+    if top_low in scopes.get("inbox_top_names_lower", set()):
+        return True
+    if "/" not in norm:
+        claimed_video_stems = _extract_claimed_root_video_stems_lower(scopes)
+        if claimed_video_stems:
+            sidecar_stems = _extract_root_sidecar_video_stems_lower(norm)
+            if sidecar_stems and not sidecar_stems.isdisjoint(claimed_video_stems):
+                return True
+    return False
 
 
 def is_outbox_rel_claimed(rel_path: str, scopes: dict, category_entries=None, series_folder_name=None, match_descendants=True) -> bool:
@@ -679,9 +935,130 @@ def _collect_subtree_files(base_dir: str, subtree_rel: str) -> tuple[list[dict],
     return records, has_sym, has_tmp
 
 
+def _has_ci_rel_regular_file(base_dir: str, rel_posix: str) -> bool:
+    """Checks segment-by-segment case-insensitively that rel_posix resolves to a regular non-symlink file (>0B)."""
+    parts = [p for p in rel_posix.replace("\\", "/").split("/") if p]
+    if not parts:
+        return False
+
+    def _walk_parts(curr_dir: str, idx: int) -> bool:
+        try:
+            entries = os.listdir(curr_dir)
+        except OSError:
+            return False
+        seg_low = parts[idx].lower()
+        is_last = idx == len(parts) - 1
+        for entry in entries:
+            if entry.lower() != seg_low:
+                continue
+            nxt = os.path.join(curr_dir, entry)
+            if os.path.islink(nxt):
+                continue
+            if is_last:
+                if os.path.isfile(nxt):
+                    try:
+                        if os.stat(nxt).st_size > 0:
+                            return True
+                    except OSError:
+                        continue
+            else:
+                if os.path.isdir(nxt) and _walk_parts(nxt, idx + 1):
+                    return True
+        return False
+
+    return _walk_parts(base_dir, 0)
+
+
+def _has_equivalent_nas_show_meta_artwork(nas_show_dir: str, fname: str, settings: dict | None = None) -> bool:
+    """Checks validator-synchronized artwork role equivalence on NAS for a series root artwork file."""
+    if not nas_show_dir or not fname or os.path.islink(nas_show_dir) or not os.path.isdir(nas_show_dir):
+        return False
+    val = artwork_validators.get_validator((settings or {}).get("media_server", "emby") or "emby")
+
+    # Case A: numbered backdrop (exact same index only; never matches unnumbered fanart.jpg or another index)
+    m_nb = _NUMBERED_BACKDROP_RE.match(fname)
+    if m_nb:
+        idx = m_nb.group(1)
+        allowed = {f"fanart-{idx}{ext}" for ext in _IMG_EXTS} | {f"backdrop-{idx}{ext}" for ext in _IMG_EXTS}
+        try:
+            entries = os.listdir(nas_show_dir)
+        except OSError:
+            return False
+        for entry in entries:
+            if entry.lower() not in allowed:
+                continue
+            ep = os.path.join(nas_show_dir, entry)
+            if os.path.islink(ep) or not os.path.isfile(ep):
+                continue
+            try:
+                if os.stat(ep).st_size > 0:
+                    return True
+            except OSError:
+                continue
+        return False
+
+    # Case B: unnumbered primary series roles (poster, backdrop, logo, banner)
+    fname_low = fname.lower()
+    role_lists: list[list[str]] = [
+        val.get_series_poster_names(),
+        val.get_series_backdrop_names(),
+    ]
+    if val.supports_logos:
+        role_lists.append(val.get_series_logo_names())
+    if val.supports_banners:
+        role_lists.append(val.get_series_banner_names())
+    for role_names in role_lists:
+        role_set = {
+            f"{os.path.splitext(name)[0].lower()}{ext}"
+            for name in role_names
+            for ext in _IMG_EXTS
+            if "/" not in name
+        }
+        if fname_low in role_set:
+            try:
+                entries = os.listdir(nas_show_dir)
+            except OSError:
+                return False
+            for entry in entries:
+                if entry.lower() not in role_set:
+                    continue
+                ep = os.path.join(nas_show_dir, entry)
+                if os.path.islink(ep) or not os.path.isfile(ep):
+                    continue
+                try:
+                    if os.stat(ep).st_size > 0:
+                        return True
+                except OSError:
+                    continue
+            return False
+
+    # Case C: season posters (only when validator supports season posters; exact path match without suffix regex)
+    m_sp = _SEASON_POSTER_META_RE.match(fname)
+    if m_sp and val.supports_season_posters:
+        s_num = 0 if m_sp.group(2) else int(m_sp.group(1))
+        raw_candidates = val.get_season_poster_names(s_num)
+        expanded_candidates: list[str] = []
+        seen_cand: set[str] = set()
+        for raw_c in raw_candidates:
+            stem_c, _ = os.path.splitext(raw_c)
+            for ext in _IMG_EXTS:
+                cand = f"{stem_c}{ext}"
+                cand_low = cand.lower()
+                if cand_low not in seen_cand:
+                    seen_cand.add(cand_low)
+                    expanded_candidates.append(cand)
+        for cand in expanded_candidates:
+            if _has_ci_rel_regular_file(nas_show_dir, cand):
+                return True
+        return False
+
+    return False
+
+
 def _verify_outbox_unit(unit_rel_dir, records, has_sym, has_tmp, cat_entry, media_type, nas_state,
                         active_nas, active_cloud, locked, failed, is_show_meta=False, known_meta=None,
-                        is_loose_file=False, outbox_ledger=None, show_meta_cloud_ok=False) -> tuple[str, bool]:
+                        is_loose_file=False, outbox_ledger=None, show_meta_cloud_ok=False,
+                        settings=None) -> tuple[str, bool]:
     if locked:
         return "in_progress", False
     if failed or has_sym or has_tmp:
@@ -717,9 +1094,36 @@ def _verify_outbox_unit(unit_rel_dir, records, has_sym, has_tmp, cat_entry, medi
                     any_missing = True
             if any_incomplete:
                 break
+        nas_show_dir = _resolve_nas_path(target, cat_entry, unit_rel_dir, media_type) if is_show_meta else ""
         for rec in records:
             nas_fp = _resolve_nas_path(target, cat_entry, rec["rel_path"], media_type)
             if os.path.islink(nas_fp) or not os.path.isfile(nas_fp):
+                rec_base = os.path.basename(rec["rel_path"])
+                m_bak = _NFO_BACKUP_RE.match(rec_base)
+                if m_bak:
+                    base_nfo = m_bak.group(1)
+                    nas_parent_dir = os.path.dirname(nas_fp)
+                    if nas_parent_dir and os.path.isdir(nas_parent_dir) and not os.path.islink(nas_parent_dir):
+                        try:
+                            parent_entries = os.listdir(nas_parent_dir)
+                        except OSError:
+                            any_incomplete = True
+                            continue
+                        if base_nfo in parent_entries:
+                            sib_fp = os.path.join(nas_parent_dir, base_nfo)
+                            try:
+                                if os.path.islink(sib_fp) or not os.path.isfile(sib_fp) or os.stat(sib_fp).st_size <= 0:
+                                    any_incomplete = True
+                                else:
+                                    any_found = True
+                            except OSError:
+                                any_incomplete = True
+                            continue
+                    any_missing = True
+                    continue
+                if is_show_meta and _has_equivalent_nas_show_meta_artwork(nas_show_dir, rec_base, settings):
+                    any_found = True
+                    continue
                 any_missing = True
                 continue
             try:
@@ -748,7 +1152,7 @@ def _verify_outbox_unit(unit_rel_dir, records, has_sym, has_tmp, cat_entry, medi
     if is_show_meta:
         return ("synced", True) if show_meta_cloud_ok else ("nas_only_cloud_unverified", False)
     video_recs = [r for r in records if r["is_video"]]
-    if video_recs and _all_videos_verified_in_cloud_ledger(video_recs, active_cloud, outbox_ledger):
+    if video_recs and _all_records_verified_in_cloud_ledger(video_recs, active_cloud, outbox_ledger):
         return "synced", True
     return "nas_only_cloud_unverified", False
 
@@ -934,8 +1338,32 @@ def _scan_outbox_projects(outbox_dir, settings, nas_state, active_nas, active_cl
         locked_any = s_whole_locked or any(s["locked"] for s in seasons)
         show_meta = None
         if meta_recs or meta_tmp:
+            non_bak_meta_recs = [r for r in meta_recs if not _NFO_BACKUP_RE.match(os.path.basename(r["rel_path"]))]
             all_seasons_synced = bool(seasons) and all(s["status"] == "synced" and not s["locked"] for s in seasons)
-            m_st, m_ok = _verify_outbox_unit(proj_rel, meta_recs, meta_sym, meta_tmp, cat_entry, "series", nas_state, active_nas, active_cloud, locked_any, s_whole_err, is_show_meta=True, known_meta=known_meta, outbox_ledger=outbox_ledger, show_meta_cloud_ok=all_seasons_synced)
+            own_meta_cloud_ok = (
+                _all_records_verified_in_cloud_ledger(non_bak_meta_recs, active_cloud, outbox_ledger)
+                if non_bak_meta_recs
+                else bool(meta_recs)
+            )
+            show_meta_cloud_ok = all_seasons_synced or (not seasons and own_meta_cloud_ok)
+            m_st, m_ok = _verify_outbox_unit(
+                proj_rel,
+                meta_recs,
+                meta_sym,
+                meta_tmp,
+                cat_entry,
+                "series",
+                nas_state,
+                active_nas,
+                active_cloud,
+                locked_any,
+                s_whole_err,
+                is_show_meta=True,
+                known_meta=known_meta,
+                outbox_ledger=outbox_ledger,
+                show_meta_cloud_ok=show_meta_cloud_ok,
+                settings=settings,
+            )
             m_pre = bool(m_ok and m_st == "synced" and not locked_any and all(s["status"] == "synced" and not s["locked"] for s in seasons))
             show_meta = {"size_bytes": sum(r["size_bytes"] for r in meta_recs), "status": m_st, "locked": locked_any, "preselected": m_pre, "files": _ser_files(meta_recs, m_pre)}
 
@@ -984,6 +1412,62 @@ def _scan_inbox_projects(
         entries = sorted(os.listdir(inbox_dir), key=_natural_sort_key)
     except OSError:
         return []
+
+    active_loose_video_stems_lower: set[str] = set(_extract_claimed_root_video_stems_lower(claimed_scopes))
+    for entry in entries:
+        if is_ignorable_os_dir(entry) or is_ignorable_os_file(entry):
+            continue
+        e_abs = os.path.join(inbox_dir, entry)
+        if os.path.islink(e_abs) or not os.path.isfile(e_abs):
+            continue
+        if is_temp_or_partial_file(entry):
+            low = entry.lower()
+            if low.endswith("_neu.mkv") and len(low) > 8:
+                active_loose_video_stems_lower.add(low[:-8])
+            elif _RSYNC_TEMP_RE.match(entry):
+                inner = entry[1:].rsplit(".", 1)[0]
+                if is_video_file(inner):
+                    inner_stem = os.path.splitext(inner)[0].lower()
+                    if inner_stem:
+                        active_loose_video_stems_lower.add(inner_stem)
+            else:
+                inner = ""
+                if ".mwtmp." in low:
+                    inner = entry[: low.index(".mwtmp.")]
+                elif low.endswith(".mwtmp"):
+                    inner = entry[:-6]
+                elif low.endswith(".part"):
+                    inner = entry[:-5]
+                elif low.endswith(".tmp"):
+                    inner = entry[:-4]
+                if inner and is_video_file(inner):
+                    inner_stem = os.path.splitext(inner)[0].lower()
+                    if inner_stem:
+                        active_loose_video_stems_lower.add(inner_stem)
+            continue
+        if is_video_file(entry):
+            if "sample" in entry.lower():
+                continue
+            entry_stem = os.path.splitext(entry)[0].lower()
+            if not entry_stem:
+                continue
+            try:
+                st = os.stat(e_abs)
+            except OSError:
+                st = None
+            if st is not None and not is_inbox_rel_claimed(entry, claimed_scopes):
+                v_rec = {
+                    "rel_path": entry,
+                    "display_name": entry,
+                    "size_bytes": int(st.st_size),
+                    "mtime": float(st.st_mtime),
+                    "mtime_ns": int(st.st_mtime_ns),
+                    "is_video": True,
+                }
+                if _is_inbox_video_verified(v_rec, inbox_ledger, nas_state, eff_nas, eff_cloud, eff_cats):
+                    continue
+            active_loose_video_stems_lower.add(entry_stem)
+
     for entry in entries:
         if is_ignorable_os_dir(entry):
             continue
@@ -1052,6 +1536,11 @@ def _scan_inbox_projects(
                     status, group, pre = "unprocessed", "unprocessed", False
             elif entry.lower().endswith(_INBOX_LOOSE_JUNK_EXTS) or is_ignorable_os_file(entry):
                 status, group, pre = "junk", "junk", True
+            elif (
+                (art_stem := _match_orphanable_inbox_art_stem_lower(entry)) is not None
+                and art_stem not in active_loose_video_stems_lower
+            ):
+                status, group, pre = "junk", "junk", True
             else:
                 status, group, pre = "unprocessed", "unprocessed", False
             projects.append({"project_id": f"inbox:{entry}", "kind": "loose_file", "group": group, "title": entry, "rel_path": entry, "size_bytes": rec["size_bytes"], "status": status, "locked": locked, "preselected": pre, "files": _ser_files([rec], pre)})
@@ -1085,7 +1574,7 @@ def build_cleanup_preview(settings=None, scan_inbox=True, scan_output=True, nas_
     inbox_dir, outbox_dir = settings.get("inbox_dir") or "", settings.get("outbox_dir") or ""
     active_nas, active_cloud = _get_storage_targets_partition(settings)
     nas_state, nas_msg = _check_nas_health(settings, nas_health_fn=nas_health_fn, bypass_cache=bypass_nas_cache)
-    claimed = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    claimed = _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)
     failed = get_failed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
     cats = _build_category_entries(settings)
     ledger = load_sync_ledger()
@@ -1105,7 +1594,7 @@ def build_cleanup_preview(settings=None, scan_inbox=True, scan_output=True, nas_
 
 def _filter_suggest_snapshot_live(snapshot: dict, settings: dict) -> dict:
     inbox_dir, outbox_dir = settings.get("inbox_dir") or "", settings.get("outbox_dir") or ""
-    claimed = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    claimed = _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)
     cats = _build_category_entries(settings)
 
     outbox_proj_count = 0
@@ -1388,7 +1877,7 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
     for raw_f, posix_rel, _ in val_out:
         if _is_category_or_strict_prefix(posix_rel, cats):
             return {"error": f"Kategorie-Stammordner darf nicht bereinigt werden: output/{raw_f}"}, 400
-    initial_scopes = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    initial_scopes = _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)
     for raw_f, posix_rel, _ in val_in:
         if is_inbox_rel_claimed(posix_rel, initial_scopes):
             return {"error": f"Bereinigung blockiert: Pfad wird aktuell von einem aktiven Job verwendet (inbox/{raw_f})."}, 409
@@ -1412,7 +1901,7 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
             ("output", outbox_dir, val_out, lambda r, s: is_outbox_rel_claimed(r, s, category_entries=cats), moved_out_rels),
         ):
             for raw_f, posix_rel, _ in items:
-                if is_claimed(posix_rel, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)):
+                if is_claimed(posix_rel, _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)):
                     return {"error": f"Bereinigung abgebrochen: Ein neuer Job sperrt {prefix}/{raw_f}.", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 409
                 try:
                     _, path_f = validate_clean_rel_path(base_dir, raw_f, is_path_allowed_fn, abspath_fn=abspath_fn)
@@ -1452,14 +1941,14 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
             (
                 "inbox",
                 inbox_dir,
-                lambda d: is_inbox_rel_claimed(d, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)),
+                lambda d: is_inbox_rel_claimed(d, _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)),
                 lambda d: is_inbox_rel_claimed(d, initial_scopes),
                 None,
             ),
             (
                 "output",
                 outbox_dir,
-                lambda d: is_outbox_rel_claimed(d, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings), category_entries=cats),
+                lambda d: is_outbox_rel_claimed(d, _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings), category_entries=cats),
                 lambda d: is_outbox_rel_claimed(d, initial_scopes, category_entries=cats),
                 out_protected_fn,
             ),
