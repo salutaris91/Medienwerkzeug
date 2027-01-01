@@ -1,9 +1,9 @@
 ---
 kind: plan
-status: draft
+status: approved
 approved_by: alex
 approved_on: 2027-01-01
-approval_quote: ""
+approval_quote: "ja Freigabe dafür"
 source: roadmap#38
 ---
 
