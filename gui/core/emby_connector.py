@@ -591,8 +591,11 @@ class EmbyConnector:
             raw0 = self._fetch_emby_image_raw(emby_id, artwork_type, 0)
             dedup_bd = artwork_type == "backdrop" and remote_bd_count > 1
             if dedup_bd:
+                if remote_bd_count > 10:
+                    log_message(f"⚠️ [Emby] Mehr als 10 Hintergrundbilder ({remote_bd_count}) in Emby für „{self._safe(col_name)}“ — Übernahme übersprungen (bitte Wunschbild auswählen).")
+                    return None, None, True
                 sha0 = sha256_bytes(raw0)
-                for idx in range(1, min(remote_bd_count, 10)):
+                for idx in range(1, remote_bd_count):
                     try:
                         raw_i = self._fetch_emby_image_raw(emby_id, "backdrop", idx)
                     except EmbyNotFoundError:
@@ -765,24 +768,23 @@ class EmbyConnector:
     def _sync_artwork_pair(
         self, profile: dict, boxset_id: str, *, cover_data: bytes | None, backdrop_data: bytes | None,
         cover_sha: str | None, backdrop_sha: str | None, base_cover_sha: str | None = None, base_backdrop_sha: str | None = None,
-        has_remote_cover: bool = False, remote_bd_count: int = 0, force_push: bool = False,
+        has_remote_cover: bool | None = None, remote_bd_count: int | None = None, force_push: bool = False,
         forced_types: set[str] | None = None, initial_mode: bool = False,
     ) -> tuple[str | None, str | None]:
-        forced, target = forced_types or set(), dict(profile, emby_id=boxset_id)
-        max_clear = max(25, remote_bd_count + 5)
-        out_shas = {"cover": cover_sha, "backdrop": backdrop_sha}
-        for art_type, art_data, art_sha, base_sha, has_remote in (
-            ("cover", cover_data, cover_sha, base_cover_sha, has_remote_cover),
-            ("backdrop", backdrop_data, backdrop_sha, base_backdrop_sha, remote_bd_count > 0),
+        forced, target, bd_n = forced_types or set(), dict(profile, emby_id=boxset_id), int(remote_bd_count or 0)
+        max_clear, out_shas = max(25, bd_n + 5), {"cover": cover_sha, "backdrop": backdrop_sha}
+        for art_type, art_data, art_sha, base_sha, has_remote, missing_remote in (
+            ("cover", cover_data, cover_sha, base_cover_sha, bool(has_remote_cover), has_remote_cover is False),
+            ("backdrop", backdrop_data, backdrop_sha, base_backdrop_sha, bd_n > 0, remote_bd_count == 0),
         ):
-            extra_bd = art_type == "backdrop" and remote_bd_count > 1
+            extra_bd = art_type == "backdrop" and bd_n > 1
             if art_data:
-                if (force_push or not has_remote or extra_bd or art_type in forced) if initial_mode else (art_sha != base_sha or extra_bd or art_type in forced or force_push):
+                if (force_push or not has_remote or extra_bd or art_type in forced) if initial_mode else (art_sha != base_sha or missing_remote or extra_bd or art_type in forced or force_push):
                     self.push_artwork(target, art_type, art_data, max_clear_slots=max_clear)
-            elif (art_type in forced and (has_remote or not initial_mode)) or (not initial_mode and base_sha is not None):
+            elif ((art_type in forced or force_push) and has_remote) or (art_type in forced and not initial_mode) or (not initial_mode and base_sha is not None):
                 self.delete_artwork(target, art_type, max_clear_slots=max_clear)
             elif not force_push and base_sha is None and art_type not in forced and has_remote:
-                saved, dedup_b, _ = self._adopt_emby_artwork(boxset_id, profile["id"], profile["name"], art_type, remote_bd_count=remote_bd_count)
+                saved, dedup_b, _ = self._adopt_emby_artwork(boxset_id, profile["id"], profile["name"], art_type, remote_bd_count=bd_n)
                 if saved:
                     out_shas[art_type] = saved["sha256"]
                 if dedup_b:
@@ -956,11 +958,9 @@ class EmbyConnector:
                 if boxset is None:
                     return self._handle_vanished_boxset(profile, emby_id, all_boxsets)
 
-                emby_name = str(boxset.get("Name") or "").strip()
-                emby_desc = str(boxset.get("Overview") or "").strip()
-                emby_tmdb = _boxset_tmdb_id(boxset)
-                emby_img_tags = boxset.get("ImageTags") if isinstance(boxset.get("ImageTags"), dict) else {}
-                emby_bd_tags = boxset.get("BackdropImageTags") if isinstance(boxset.get("BackdropImageTags"), list) else []
+                emby_name, emby_desc, emby_tmdb = str(boxset.get("Name") or "").strip(), str(boxset.get("Overview") or "").strip(), _boxset_tmdb_id(boxset)
+                rem_cov = bool(boxset["ImageTags"].get("Primary")) if isinstance(boxset.get("ImageTags"), dict) else None
+                rem_bd_n = len(boxset["BackdropImageTags"]) if isinstance(boxset.get("BackdropImageTags"), list) else None
                 emby_members = self._fetch_boxset_members(emby_id)
                 local_idx = local_index if local_index is not None else self._build_local_nfo_index()
 
@@ -990,7 +990,7 @@ class EmbyConnector:
                     to_add_local = [emby_matched[p] for p in sorted(emby_paths_set - local_paths_set)]
                     to_add_emby = [resolved_map[p] for p in sorted(local_paths_set - emby_paths_set) if p in resolved_map]
                     to_rem_emby: list[str] = []
-                    art_kw = dict(has_remote_cover=bool(emby_img_tags.get("Primary")), remote_bd_count=len(emby_bd_tags), force_push=force_push_local, initial_mode=True)
+                    art_kw = dict(has_remote_cover=rem_cov, remote_bd_count=rem_bd_n, force_push=force_push_local, initial_mode=True)
                 else:
                     # Step 5c: Regular Baseline Diff (force_push_local overrides conflicts non-destructively)
                     base_paths = set(baseline.get("item_paths") or [])
@@ -1026,7 +1026,7 @@ class EmbyConnector:
                         if (eid := (emby_matched.get(p) or {}).get("emby_item_id") or self.resolve_item(p, cached_items=items_cache)) and eid in emby_member_ids
                     ))
                     to_add_local = [emby_matched[p] for p in sorted(emby_paths_set - base_paths - local_paths_set)]
-                    art_kw = dict(base_cover_sha=baseline.get("cover_sha256"), base_backdrop_sha=baseline.get("backdrop_sha256"), has_remote_cover=bool(emby_img_tags.get("Primary")), remote_bd_count=len(emby_bd_tags), force_push=force_push_local, initial_mode=False)
+                    art_kw = dict(base_cover_sha=baseline.get("cover_sha256"), base_backdrop_sha=baseline.get("backdrop_sha256"), has_remote_cover=rem_cov, remote_bd_count=rem_bd_n, force_push=force_push_local, initial_mode=False)
 
                 if to_add_emby:
                     self.assign_items(emby_id, to_add_emby)
@@ -1278,13 +1278,11 @@ class EmbyConnector:
                     if isinstance(t_bs := self._get_item_by_id(target_eid), dict) and t_bs.get("Type") == "BoxSet":
                         t_img = t_bs.get("ImageTags") if isinstance(t_bs.get("ImageTags"), dict) else {}
                         t_bds = t_bs.get("BackdropImageTags") if isinstance(t_bs.get("BackdropImageTags"), list) else []
-                        if t_img.get("Primary"):
-                            self._adopt_emby_artwork(target_eid, clean_id, emby_name or profile["name"], "cover", overwrite_local=True)
-                        if t_bds:
-                            _, _, ambig = self._adopt_emby_artwork(target_eid, clean_id, emby_name or profile["name"], "backdrop", remote_bd_count=len(t_bds), overwrite_local=True)
-                            if ambig and get_collection(clean_id).get("backdrop_artwork_id"):
-                                delete_collection_artwork_file(clean_id, "backdrop")
-                                update_collection_sync_metadata(clean_id, backdrop_artwork_id=None)
+                        for a_type, a_field, has_rem in (("cover", "cover_artwork_id", bool(t_img.get("Primary"))), ("backdrop", "backdrop_artwork_id", bool(t_bds))):
+                            sv = self._adopt_emby_artwork(target_eid, clean_id, emby_name or profile["name"], a_type, remote_bd_count=len(t_bds), overwrite_local=True)[0] if has_rem else None
+                            if sv is None and get_collection(clean_id).get(a_field):
+                                delete_collection_artwork_file(clean_id, a_type)
+                                update_collection_sync_metadata(clean_id, **{a_field: None})
                     update_collection_sync_metadata(clean_id, emby_id=target_eid, pending_conflict=None, last_synced=None)
             elif kind == "emby_deleted":
                 update_collection_sync_metadata(clean_id, emby_id=None, last_synced=None, pending_conflict=None, sync_state="pending")
