@@ -934,6 +934,240 @@ class TestRoadmap136CleanupAndThumbs(unittest.TestCase):
         section_136 = roadmap_doc.split("## 136.", 1)[1]
         self.assertIn("- [x] **Status:** erledigt", section_136)
 
+    # ------------------------------------------------------------------
+    # AK 6 (QZ 1): NAS-Bestandsschutz bei leerer Outbox & keep/none
+    # ------------------------------------------------------------------
+    def test_ak6_nas_only_episode_thumb_protected_with_empty_outbox_and_keep_none(self):
+        cfg = self._base_settings(cloud_enabled=False)
+        self._set_mock_settings(cfg)
+
+        def fake_gen_ep_nfo(_p, _sid, _s, _e, folder, clean_title, **_kw):
+            _write_file(os.path.join(folder, f"{clean_title}.nfo"), b"<episodedetails/>")
+            _write_file(os.path.join(folder, f"{clean_title}-thumb.jpg"), b"unwanted-provider-jpg")
+            return {"nfo": True, "thumb": True}
+
+        def fake_rsync(src, dst, **_kw):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(src, "rb") as rf:
+                _write_file(dst, rf.read())
+            return True
+
+        cases = [
+            (1, "auto", ".webp"),
+            (2, "auto", ".jpg"),
+            (3, "keep", ".webp"),
+            (4, "keep", ".jpg"),
+            (5, "none", ".webp"),
+            (6, "none", ".jpg"),
+        ]
+
+        for ep_num, mode, nas_ext in cases:
+            with self.subTest(mode=mode, nas_ext=nas_ext):
+                ep_file = f"Scrubs.S02E0{ep_num}.mkv"
+                clean_title = f"Scrubs (2026) - S02E0{ep_num} - Ep{ep_num}"
+                _write_file(os.path.join(self.inbox, ep_file), f"vid-{ep_num}".encode())
+
+                # Outbox episode folder must be completely absent (empty Outbox)
+                out_ep_dir = os.path.join(self.outbox, "Serien", "Scrubs (2026)", "Staffel 2", clean_title)
+                self.assertFalse(os.path.exists(out_ep_dir))
+
+                # Pre-existing thumb ONLY on NAS
+                nas_ep_dir = os.path.join(self.nas, "Serien", "Scrubs (2026)", "Staffel 2", clean_title)
+                nas_orig_bytes = f"existing-nas-{mode}-{nas_ext}".encode()
+                nas_orig_path = _write_file(os.path.join(nas_ep_dir, f"{clean_title}-thumb{nas_ext}"), nas_orig_bytes)
+
+                overrides = {} if mode == "auto" else {ep_file: {"mode": mode}}
+                tid = self._register_job(f"r136-ak6-{mode}-{ep_num}")
+                with (
+                    patch("gui.mw_metadata.generate_tvshow_nfo", side_effect=lambda _p, _id, d, **_kw: _write_file(os.path.join(d, "tvshow.nfo"), b"<tvshow/>") and {"nfo": True}),
+                    patch("gui.mw_metadata.fetch_tmdb_tv", return_value={str(ep_num): {"title": f"Ep{ep_num}"}}),
+                    patch("gui.mw_metadata.generate_episode_nfo", side_effect=fake_gen_ep_nfo),
+                    patch("gui.mw_metadata.apply_series_auto_artwork_fallback", return_value={}),
+                    patch("gui.mw_metadata.apply_season_poster_overrides", return_value={}),
+                    patch("gui.workers.processor.ensure_nas_mounted", return_value=True),
+                    patch("gui.workers.processor.run_rsync_with_progress", side_effect=fake_rsync),
+                ):
+                    process_worker({
+                        "task_id": tid,
+                        "media_type": "tv",
+                        "project_name": self.inbox,
+                        "files": [ep_file],
+                        "show_name": "Scrubs (2026)",
+                        "provider": "tmdb_tv",
+                        "show_id": "999",
+                        "season": 2,
+                        "mappings": {ep_file: {"season": 2, "episode": ep_num, "title": f"Ep{ep_num}"}},
+                        "episode_artwork_overrides": overrides,
+                        "overwrite_nfo": False,
+                        "convert": False,
+                        "copy_to_nas": True,
+                        "destination": os.path.join(self.nas, "Serien"),
+                    })
+
+                # No provider .jpg leftover in inbox or outbox
+                self.assertEqual([f for f in os.listdir(self.inbox) if "-thumb." in f.lower()], [])
+                self.assertEqual([f for f in os.listdir(out_ep_dir) if "-thumb." in f.lower()], [])
+
+                # Original NAS thumb preserved verbatim and no duplicate .jpg added
+                nas_thumbs = sorted(f for f in os.listdir(nas_ep_dir) if "-thumb." in f.lower())
+                self.assertEqual(nas_thumbs, [f"{clean_title}-thumb{nas_ext}"])
+                with open(nas_orig_path, "rb") as rf:
+                    self.assertEqual(rf.read(), nas_orig_bytes)
+
+        # Direct double-guard check on _handle_transfer_task (nas_transfer) when a stray Outbox thumb exists
+        for mode_case, ovr_flag, ow_flag in (("auto", False, False), ("keep", False, True), ("none", False, True)):
+            with self.subTest(transfer_guard_mode=mode_case):
+                ct = f"GuardShow - S01E01 - {mode_case}"
+                out_d = os.path.join(self.outbox, "Serien", "GuardShow", "Staffel 1", ct)
+                nas_d = os.path.join(self.nas, "Serien", "GuardShow", "Staffel 1", ct)
+                _write_file(os.path.join(out_d, f"{ct}.mkv"), b"mkv")
+                _write_file(os.path.join(out_d, f"{ct}.nfo"), b"<episodedetails/>")
+                _write_file(os.path.join(out_d, f"{ct}-thumb.jpg"), b"stray-outbox-jpg")
+                nas_kept = _write_file(os.path.join(nas_d, f"{ct}-thumb.webp"), b"nas-original-webp")
+                with patch("gui.workers.processor.run_rsync_with_progress", side_effect=fake_rsync):
+                    _handle_transfer_task(
+                        {
+                            "type": "nas_transfer",
+                            "target_id": "nas",
+                            "file_idx": 0,
+                            "dest_dir_outbox": out_d,
+                            "dest_dir_nas": nas_d,
+                            "final_filename": f"{ct}.mkv",
+                            "clean_title": ct,
+                            "ep_thumb_override_applied": ovr_flag,
+                            "ep_thumb_name": None,
+                            "overwrite_nfo": ow_flag,
+                            "ep_thumb_mode": mode_case,
+                        },
+                        None,
+                        {"nas": [0]},
+                        {"nas": [""]},
+                        threading.Lock(),
+                        1,
+                        lambda _m: None,
+                        lambda: None,
+                    )
+                self.assertEqual(sorted(f for f in os.listdir(nas_d) if "-thumb." in f.lower()), [f"{ct}-thumb.webp"])
+                with open(nas_kept, "rb") as rf:
+                    self.assertEqual(rf.read(), b"nas-original-webp")
+
+    # ------------------------------------------------------------------
+    # AK 7 (QZ 4): Einzeldatei-Root-Jobs sperren umbenanntes Video & Sidecars
+    # ------------------------------------------------------------------
+    def test_ak7_single_file_root_jobs_lock_renamed_video_and_sidecars_even_after_move(self):
+        self.assertFalse(hasattr(cleanup, "_extract_root_sidecar_video_stem_lower"))
+        cfg = self._base_settings(cloud_enabled=False)
+        self._set_mock_settings(cfg)
+
+        # 1. Verify movie single-file in-place rename persists retry_state['movie_renamed']
+        movie_orig = "Matrix.1999.mp4"
+        movie_renamed = "The Matrix (1999).mp4"
+        _write_file(os.path.join(self.inbox, movie_orig), b"movie-bytes")
+        tid_persist = self._register_job(
+            "r136-ak7-movie-persist",
+            status="running",
+            params={"media_type": "movie", "project_name": movie_orig, "movie_name": "The Matrix (1999)"},
+        )
+        with patch("gui.mw_metadata.generate_movie_nfo", side_effect=JobCancelledError("pause-after-rename")):
+            try:
+                process_worker({
+                    "task_id": tid_persist,
+                    "media_type": "movie",
+                    "project_name": movie_orig,
+                    "movie_name": "The Matrix (1999)",
+                    "provider": "tmdb_movie",
+                    "movie_id": "603",
+                    "convert": False,
+                    "copy_to_nas": False,
+                    "destination": os.path.join(self.nas, "Filme"),
+                })
+            except JobCancelledError:
+                pass
+        self.assertEqual(
+            jobs.active_jobs[tid_persist]["retry_state"].get("movie_renamed"),
+            {movie_orig: movie_renamed},
+        )
+        # Clean up finished test job before preview/clean assertions
+        jobs.active_jobs.pop(tid_persist, None)
+
+        # 2. Active single-episode TV job (running) & paused single-movie job (no params['files'])
+        tv_orig = "Scrubs.S02E09.mkv"
+        tv_renamed = "Scrubs (2026) - S02E09 - Pilot.mkv"
+        tv_thumb = "Scrubs (2026) - S02E09 - Pilot-thumb.webp"
+        tv_nfo = "Scrubs (2026) - S02E09 - Pilot.nfo"
+
+        movie_thumb = "The Matrix (1999)-thumb.webp"
+        movie_nfo = "The Matrix (1999).nfo"
+
+        # Normal subfolder job must NEVER lock foreign root files
+        os.makedirs(os.path.join(self.inbox, "SubFolder"), exist_ok=True)
+        _write_file(os.path.join(self.inbox, "SubFolder", "sub_ep.mkv"), b"sub-vid")
+        foreign_root_thumb = "ForeignShow (2026) - S01E01-thumb.webp"
+
+        for fn in (tv_renamed, tv_thumb, tv_nfo, movie_thumb, movie_nfo, foreign_root_thumb):
+            _write_file(os.path.join(self.inbox, fn), b"data")
+
+        self._register_job(
+            "r136-ak7-tv-single",
+            status="running",
+            params={"media_type": "tv", "project_name": tv_orig, "convert": False},
+            retry_state={"tv_renamed": {tv_orig: tv_renamed}},
+        )
+        self._register_job(
+            "r136-ak7-movie-single",
+            status="paused",
+            params={
+                "media_type": "movie",
+                "project_name": movie_orig,
+                "movie_name": "The Matrix (1999)",
+                "convert": True,
+            },
+            retry_state={"movie_renamed": {movie_orig: movie_renamed}},
+        )
+        self._register_job(
+            "r136-ak7-subfolder",
+            status="running",
+            params={"media_type": "tv", "project_name": "SubFolder"},
+            retry_state={"tv_renamed": {"sub_ep.mkv": "ForeignShow (2026) - S01E01.mkv"}},
+        )
+
+        # Phase A: renamed videos AND sidecars present in inbox_root
+        locked_targets_phase_a = [tv_renamed, tv_thumb, tv_nfo, movie_renamed, movie_thumb, movie_nfo]
+        p_a = build_cleanup_preview(settings=cfg, nas_health_fn=lambda _s: {"status": "connected", "has_root": True})
+        in_a = {p["title"]: p for p in p_a["inbox_projects"]}
+        for fn in locked_targets_phase_a:
+            self.assertEqual(in_a[fn]["status"], "in_progress", f"Phase A expected in_progress for {fn}")
+            self.assertTrue(in_a[fn]["locked"], f"Phase A expected locked=True for {fn}")
+            self.assertFalse(in_a[fn]["preselected"], f"Phase A expected preselected=False for {fn}")
+            resp = self.client.post("/api/paths/clean", json={"inbox_files": [fn], "output_files": []})
+            self.assertEqual(resp.status_code, 409, f"Phase A expected HTTP 409 for {fn}")
+
+        # Subfolder job must NOT lock foreign root thumb
+        self.assertFalse(in_a[foreign_root_thumb]["locked"])
+        self.assertEqual(in_a[foreign_root_thumb]["status"], "junk")
+        self.assertTrue(in_a[foreign_root_thumb]["preselected"])
+
+        # Phase B: renamed videos have ALREADY LEFT inbox_root (moved to Outbox); sidecars remain
+        os.remove(os.path.join(self.inbox, tv_renamed))
+        os.remove(os.path.join(self.inbox, movie_renamed))
+        # Also test TV single-file job while paused + absolute project_name path
+        jobs.active_jobs["r136-ak7-tv-single"]["status"] = "paused"
+        jobs.active_jobs["r136-ak7-tv-single"]["params"]["project_name"] = os.path.join(self.inbox, tv_orig)
+
+        p_b = build_cleanup_preview(settings=cfg, nas_health_fn=lambda _s: {"status": "connected", "has_root": True})
+        in_b = {p["title"]: p for p in p_b["inbox_projects"]}
+        for fn in (tv_thumb, tv_nfo, movie_thumb, movie_nfo):
+            self.assertEqual(in_b[fn]["status"], "in_progress", f"Phase B expected in_progress for {fn}")
+            self.assertTrue(in_b[fn]["locked"], f"Phase B expected locked=True for {fn}")
+            self.assertFalse(in_b[fn]["preselected"], f"Phase B expected preselected=False for {fn}")
+            resp = self.client.post("/api/paths/clean", json={"inbox_files": [fn], "output_files": []})
+            self.assertEqual(resp.status_code, 409, f"Phase B expected HTTP 409 for {fn}")
+
+        # Foreign root thumb STILL unlocked and junk
+        self.assertFalse(in_b[foreign_root_thumb]["locked"])
+        self.assertEqual(in_b[foreign_root_thumb]["status"], "junk")
+        self.assertTrue(in_b[foreign_root_thumb]["preselected"])
+
 
 if __name__ == "__main__":
     unittest.main()

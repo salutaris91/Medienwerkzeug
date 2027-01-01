@@ -65,15 +65,65 @@ def _extract_dirty_show_patch(show_overrides):
     return {df: show_overrides[df] for df in show_overrides["dirty_fields"] if df in ("title", "year", "plot", "fsk", "genres") and df in show_overrides and show_overrides[df] is not None}
 
 
+_EPISODE_THUMB_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _dir_has_episode_thumb(dir_path, clean_title):
+    """Returns True if dir_path is a non-symlink directory containing a non-empty, non-symlink episode thumb."""
+    if not dir_path or not clean_title or os.path.islink(dir_path) or not os.path.isdir(dir_path):
+        return False
+    thumb_cands_lower = {f"{clean_title.lower()}-thumb{ext}" for ext in _EPISODE_THUMB_EXTS}
+    try:
+        entries = os.listdir(dir_path)
+    except OSError:
+        return False
+    for entry in entries:
+        if entry.lower() in thumb_cands_lower:
+            cand_path = os.path.join(dir_path, entry)
+            if os.path.isfile(cand_path) and not os.path.islink(cand_path):
+                try:
+                    if os.stat(cand_path).st_size > 0:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
+def _resolve_episode_thumb_override(episode_artwork_overrides, filename, target_filename, tv_origin_map, tv_renamed_map):
+    """Resolves (mode, payload, parse_error) for an episode thumb override via the canonical key lookup."""
+    spec = next(
+        (
+            episode_artwork_overrides[lk]
+            for lk in (
+                filename,
+                filename.replace("\\", "/"),
+                tv_origin_map.get(filename),
+                tv_origin_map.get(target_filename),
+                tv_renamed_map.get(filename),
+                target_filename,
+                os.path.basename(filename),
+            )
+            if isinstance(episode_artwork_overrides, dict) and lk and lk in episode_artwork_overrides
+        ),
+        None,
+    )
+    if spec is None:
+        return "auto", "", None
+    try:
+        mode, payload = mw_metadata._parse_series_artwork_override_spec(spec, role="thumb", _allow_multi=False)
+        return mode, payload, None
+    except ValueError as err:
+        return "invalid", "", err
+
+
 def _apply_episode_thumb_or_fallback(filename, target_filename, target_filepath, current_dir, dest_dir_outbox, nas_serien, clean_show_name, ep_season, clean_title, ep_thumb_name, ep_thumb_path, episode_artwork_overrides, tv_origin_map, tv_renamed_map, tv_thumb_map, protected_episode_paths, task_id, log_fn, tv_thumb_override_map=None):
     from gui.core.jobs import JobCancelledError, commit_job_retry_state
-    spec = next((episode_artwork_overrides[lk] for lk in (filename, filename.replace("\\", "/"), tv_origin_map.get(filename), tv_origin_map.get(target_filename), tv_renamed_map.get(filename), target_filename, os.path.basename(filename)) if isinstance(episode_artwork_overrides, dict) and lk and lk in episode_artwork_overrides), None)
-    mode, payload = "auto", ""
-    if spec is not None:
-        try: mode, payload = mw_metadata._parse_series_artwork_override_spec(spec, role="thumb", _allow_multi=False)
-        except ValueError as err:
-            log_fn(f"⚠️ [Episoden-Bild] Ungültiger Override für {clean_title}: {err}")
-            return ep_thumb_name, ep_thumb_path, False, False
+    mode, payload, parse_err = _resolve_episode_thumb_override(
+        episode_artwork_overrides, filename, target_filename, tv_origin_map, tv_renamed_map
+    )
+    if parse_err is not None:
+        log_fn(f"⚠️ [Episoden-Bild] Ungültiger Override für {clean_title}: {parse_err}")
+        return ep_thumb_name, ep_thumb_path, False, False
     if mode in ("staged", "upload", "url"):
         try:
             saved = mw_metadata._save_series_artwork_item(mode, payload, current_dir, f"{clean_title}-thumb", role="thumb", label=clean_title)
@@ -88,10 +138,9 @@ def _apply_episode_thumb_or_fallback(filename, target_filename, target_filepath,
             log_fn(f"⚠️ [Episoden-Bild] Override ({mode}) für {clean_title} fehlgeschlagen: {exc}")
             return ep_thumb_name, ep_thumb_path, False, False
     if mode != "auto" or tv_thumb_map.get(filename): return ep_thumb_name, ep_thumb_path, False, False
-    _has = lambda d: bool(d and os.path.isdir(d) and any(os.path.isfile(os.path.join(d, f"{clean_title}-thumb{e}")) for e in (".jpg", ".jpeg", ".png", ".webp")))
     try: nas_ep_dir = os.path.join(nas_serien, clean_show_name, f"Staffel {int(ep_season)}", clean_title)
     except (ValueError, TypeError): nas_ep_dir = None
-    if _has(current_dir) or _has(dest_dir_outbox) or _has(nas_ep_dir): return ep_thumb_name, ep_thumb_path, False, False
+    if _dir_has_episode_thumb(current_dir, clean_title) or _dir_has_episode_thumb(dest_dir_outbox, clean_title) or _dir_has_episode_thumb(nas_ep_dir, clean_title): return ep_thumb_name, ep_thumb_path, False, False
     vsrc = next((p for p in (target_filepath, os.path.join(current_dir, tv_renamed_map.get(filename, "")) if tv_renamed_map.get(filename) else None, os.path.join(current_dir, filename)) if p and os.path.isfile(p) and not os.path.islink(p)), None)
     if not vsrc: return ep_thumb_name, ep_thumb_path, False, False
     tmp_p = f"{ep_thumb_path}.tmp"
@@ -409,8 +458,23 @@ def _handle_transfer_task(
                         completed_targets_run.add(target_id)
                 # Copy accompanying files
                 os.makedirs(dest_dir_nas, exist_ok=True)
+                thumb_prefix_lower = f"{clean_title.lower()}-thumb."
+                skip_nas_ep_thumb = (
+                    task.get("ep_thumb_mode") in ("keep", "none")
+                    or (
+                        not task.get("ep_thumb_override_applied")
+                        and not task.get("overwrite_nfo")
+                        and _dir_has_episode_thumb(dest_dir_nas, clean_title)
+                    )
+                )
                 for f in os.listdir(dest_dir_outbox):
                     if f.startswith(clean_title) and f != final_filename:
+                        if skip_nas_ep_thumb and f.lower().startswith(thumb_prefix_lower):
+                            log_message(
+                                f"[Transfer Thread]: Episoden-Vorschaubild '{f}' auf NAS übersprungen "
+                                f"(Modus '{task.get('ep_thumb_mode') or 'auto'}' bzw. vorhandenes NAS-Bild geschützt)."
+                            )
+                            continue
                         shutil.copy(os.path.join(dest_dir_outbox, f), os.path.join(dest_dir_nas, f))
                 if task.get("ep_thumb_override_applied"):
                     ovr_thumb_name = task.get("ep_thumb_name")
@@ -2624,6 +2688,26 @@ def _process_worker_body(params):
                         outbox_remembered_p = os.path.join(dest_dir_outbox, remembered_thumb)
                         if os.path.isfile(outbox_remembered_p) and not os.path.islink(outbox_remembered_p):
                             ep_thumb_override_applied = True
+                ep_ovr_mode, _, _ = _resolve_episode_thumb_override(
+                    episode_artwork_overrides,
+                    filename,
+                    target_filename,
+                    tv_origin_map,
+                    tv_renamed_map,
+                )
+                try:
+                    nas_ep_dir_check = os.path.join(nas_serien, clean_show_name, f"Staffel {int(ep_season)}", clean_title)
+                except (ValueError, TypeError):
+                    nas_ep_dir_check = None
+                suppress_provider_ep_thumb = (ep_ovr_mode in ("keep", "none")) or (
+                    not ep_thumb_override_applied
+                    and ep_ovr_mode not in ("url", "staged", "upload")
+                    and not overwrite_nfo
+                    and (
+                        _dir_has_episode_thumb(dest_dir_outbox, clean_title)
+                        or _dir_has_episode_thumb(nas_ep_dir_check, clean_title)
+                    )
+                )
                 if show_id and provider:
                     ep_nfo_path = os.path.join(current_dir, f"{clean_title}.nfo")
                     ep_nfo_was_generated = is_metadata_done or (tv_nfo_map.get(filename) == os.path.basename(ep_nfo_path))
@@ -2689,6 +2773,20 @@ def _process_worker_body(params):
                                 ):
                                     try:
                                         os.remove(default_jpg_thumb)
+                                    except OSError:
+                                        pass
+                            elif suppress_provider_ep_thumb:
+                                if (
+                                    not existed_default_jpg_before
+                                    and os.path.isfile(default_jpg_thumb)
+                                    and not os.path.islink(default_jpg_thumb)
+                                ):
+                                    try:
+                                        os.remove(default_jpg_thumb)
+                                        log_message(
+                                            f"Episoden-Vorschaubild '{default_jpg_name}' existiert bereits im Zielordner "
+                                            f"oder ist per Modus '{ep_ovr_mode}' unterdrückt (Duplikat entfernt)."
+                                        )
                                     except OSError:
                                         pass
                             elif (
@@ -2910,27 +3008,28 @@ def _process_worker_body(params):
                                         episode_allowed_files.add(item["new"])
 
                         thumb_candidates_lower = {
-                            f"{clean_title.lower()}-thumb{ext}" for ext in (".jpg", ".jpeg", ".png", ".webp")
+                            f"{clean_title.lower()}-thumb{ext}" for ext in _EPISODE_THUMB_EXTS
                         }
                         dst_thumb = os.path.join(dest_dir_outbox, ep_thumb_name)
                         if ep_thumb_generated_this_run and os.path.isfile(ep_thumb_path):
-                            has_existing_outbox_thumb = False
-                            if not overwrite_nfo and not ep_thumb_override_applied:
+                            should_discard_local_thumb = (
+                                ep_ovr_mode in ("keep", "none")
+                                or (
+                                    not overwrite_nfo
+                                    and not ep_thumb_override_applied
+                                    and (
+                                        _dir_has_episode_thumb(dest_dir_outbox, clean_title)
+                                        or _dir_has_episode_thumb(nas_ep_dir_check, clean_title)
+                                    )
+                                )
+                            )
+                            if should_discard_local_thumb:
                                 try:
-                                    for out_entry in os.listdir(dest_dir_outbox):
-                                        if out_entry.lower() in thumb_candidates_lower:
-                                            cand_out_p = os.path.join(dest_dir_outbox, out_entry)
-                                            if os.path.isfile(cand_out_p) and not os.path.islink(cand_out_p):
-                                                has_existing_outbox_thumb = True
-                                                break
-                                except OSError:
-                                    pass
-                            if has_existing_outbox_thumb and not overwrite_nfo and not ep_thumb_override_applied:
-                                try:
-                                    os.remove(ep_thumb_path)
+                                    if not os.path.islink(ep_thumb_path):
+                                        os.remove(ep_thumb_path)
                                     log_message(
                                         f"Episoden-Vorschaubild '{ep_thumb_name}' existiert bereits im Zielordner "
-                                        f"und wird nicht überschrieben (Duplikat entfernt)."
+                                        f"oder ist per Modus '{ep_ovr_mode}' unterdrückt (Duplikat entfernt)."
                                     )
                                 except OSError as rm_err:
                                     log_message(
@@ -3055,6 +3154,8 @@ def _process_worker_body(params):
                             "clean_title": clean_title,
                             "ep_thumb_override_applied": bool(ep_thumb_override_applied),
                             "ep_thumb_name": ep_thumb_name if ep_thumb_override_applied else None,
+                            "overwrite_nfo": bool(overwrite_nfo),
+                            "ep_thumb_mode": ep_ovr_mode,
                         })
                     else:
                         if t_id in target_progresses:
@@ -3789,6 +3890,14 @@ def _process_worker_body(params):
                     except Exception as e:
                         log_message(f"Fehler beim Umbenennen: {e}")
                         continue
+                    if task_id:
+                        try:
+                            commit_job_retry_state(
+                                task_id,
+                                retry_state={"movie_renamed": {video_file: target_filename}},
+                            )
+                        except Exception as commit_err:
+                            log_message(f"⚠️ retry_state konnte nach Film-Umbenennung nicht gespeichert werden: {commit_err}")
 
                 # Generate movie NFO
                 movie_overrides = nfo_overrides.get("movie") if isinstance(nfo_overrides, dict) else None

@@ -3,14 +3,16 @@ import re
 import threading
 import time
 
-from gui.core import artwork_validators
+from gui.core import artwork_validators, jobs as _jobs_mod
 from gui.core.helpers import (
     GROUP_VIDEO_EXTENSIONS,
     find_sample_video_files,
     get_category_media_type,
     is_season_folder_name,
+    limit_filename_length,
     log_message,
     normalize_series_name,
+    sanitize_filename,
 )
 from gui.core.jobs import get_claimed_cleanup_scopes, get_failed_cleanup_scopes
 from gui.core.persistence import (
@@ -613,14 +615,6 @@ def _extract_root_sidecar_video_stems_lower(filename: str) -> set[str]:
     return set()
 
 
-def _extract_root_sidecar_video_stem_lower(filename: str) -> str | None:
-    """Returns the primary lowercase video stem for a top-level inbox sidecar filename, or None."""
-    stems = _extract_root_sidecar_video_stems_lower(filename)
-    if not stems:
-        return None
-    return min(stems, key=len)
-
-
 def _match_orphanable_inbox_art_stem_lower(filename: str) -> str | None:
     """Returns lowercase video stem for a loose inbox artwork sidecar eligible for orphan-junk cleanup."""
     if not filename or not isinstance(filename, str):
@@ -636,6 +630,151 @@ def _match_orphanable_inbox_art_stem_lower(filename: str) -> str | None:
     if role in ("poster", "logo", "banner", "landscape") and _INBOX_MEDIA_MARKER_RE.search(stem):
         return stem.lower()
     return None
+
+
+def _is_direct_inbox_root_video_project(raw_project_name, inbox_dir: str, inbox_real: str) -> str | None:
+    """Returns the basename if raw_project_name names a direct top-level video file in inbox_dir (never a subfolder)."""
+    if not isinstance(raw_project_name, str):
+        return None
+    proj = raw_project_name.strip()
+    if not proj or proj in (".", "..") or proj.endswith(("/", "\\")):
+        return None
+    if os.path.isabs(proj):
+        if not inbox_real:
+            return None
+        base = os.path.basename(proj)
+        if not is_video_file(base):
+            return None
+        try:
+            parent_real = os.path.realpath(os.path.dirname(proj))
+        except OSError:
+            return None
+        if parent_real != inbox_real:
+            return None
+        if os.path.isdir(proj):
+            return None
+        return base
+    if "/" in proj or "\\" in proj:
+        return None
+    if not is_video_file(proj):
+        return None
+    if inbox_dir and os.path.isdir(os.path.join(inbox_dir, proj)):
+        return None
+    return proj
+
+
+def _get_claimed_cleanup_scopes_for_cleanup(inbox_dir: str, outbox_dir: str, settings: dict | None = None) -> dict:
+    """Extends get_claimed_cleanup_scopes with renamed root-video claims for active single-file inbox jobs."""
+    base_scopes = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    scopes = dict(base_scopes) if isinstance(base_scopes, dict) else {}
+    inbox_top_lower = set(scopes.get("inbox_top_names_lower") or ())
+    scopes["inbox_top_names_lower"] = inbox_top_lower
+
+    try:
+        snapshots = _jobs_mod._snapshot_jobs_for_claims(_jobs_mod.ACTIVE_JOB_STATUSES, include_queue=True)
+    except Exception as exc:
+        log_message(f"⚠️ Aktive Job-Snapshots für Cleanup-Claims konnten nicht gelesen werden: {exc}")
+        return scopes
+
+    inbox_real = os.path.realpath(inbox_dir) if inbox_dir else ""
+
+    for snap in snapshots:
+        if len(snap) >= 6:
+            _jid, _st, _jt, params, manifest, retry_state = snap[:6]
+        else:
+            _jid, _st, _jt, params, manifest = snap[:5]
+            retry_state = {}
+        if not isinstance(params, dict):
+            continue
+        if params.get("files"):
+            continue
+
+        orig_video_name = _is_direct_inbox_root_video_project(params.get("project_name"), inbox_dir, inbox_real)
+        if not orig_video_name:
+            continue
+
+        convert_enabled = bool(params.get("convert"))
+        orig_ext = os.path.splitext(orig_video_name)[1].lower()
+
+        def _add_root_video_cand(cand) -> None:
+            if not isinstance(cand, str):
+                return
+            name = cand.strip()
+            if not name or name in (".", "..") or "/" in name or "\\" in name:
+                return
+            if not is_video_file(name):
+                return
+            inbox_top_lower.add(name.lower())
+            if convert_enabled:
+                stem, _ = os.path.splitext(name)
+                if stem:
+                    inbox_top_lower.add(f"{stem}.mkv".lower())
+
+        _add_root_video_cand(orig_video_name)
+
+        if isinstance(retry_state, dict):
+            for rs_key in ("tv_renamed", "movie_renamed"):
+                renamed_map = retry_state.get(rs_key)
+                if isinstance(renamed_map, dict):
+                    for renamed_val in renamed_map.values():
+                        _add_root_video_cand(renamed_val)
+
+        explicit_renames = params.get("explicit_renames")
+        if isinstance(explicit_renames, list):
+            for item in explicit_renames:
+                if isinstance(item, dict):
+                    _add_root_video_cand(item.get("new"))
+                    _add_root_video_cand(item.get("old"))
+                elif isinstance(item, str):
+                    _add_root_video_cand(item)
+        elif isinstance(explicit_renames, dict):
+            for old_k, new_v in explicit_renames.items():
+                _add_root_video_cand(old_k)
+                _add_root_video_cand(new_v)
+
+        if isinstance(manifest, dict):
+            for m_entry in manifest.values():
+                if not isinstance(m_entry, dict):
+                    continue
+                _add_root_video_cand(m_entry.get("target_filename"))
+                m_clean_title = m_entry.get("clean_title")
+                if isinstance(m_clean_title, str) and m_clean_title.strip() and orig_ext:
+                    _add_root_video_cand(f"{m_clean_title.strip()}{orig_ext}")
+                m_clean_movie = m_entry.get("clean_movie_name")
+                if isinstance(m_clean_movie, str) and m_clean_movie.strip() and orig_ext:
+                    _add_root_video_cand(f"{m_clean_movie.strip()}{orig_ext}")
+
+        if params.get("media_type") == "movie":
+            raw_movie_name = params.get("movie_name")
+            if isinstance(raw_movie_name, str) and raw_movie_name.strip():
+                nfo_overrides = params.get("nfo_overrides")
+                movie_overrides = nfo_overrides.get("movie") if isinstance(nfo_overrides, dict) else None
+                override_title = (
+                    str(movie_overrides.get("title") or "").strip()
+                    if isinstance(movie_overrides, dict)
+                    else ""
+                )
+                has_explicit_bracketed_override = bool(override_title and "[" in override_title)
+                m_name = re.sub(r"\s*\(Mediathek.*?\)", "", raw_movie_name)
+                m_name = re.sub(r"\s*\(Freie Mediathek.*?\)", "", m_name).strip()
+                if not has_explicit_bracketed_override:
+                    m_name = re.sub(r"\s*\[[^\[\]]+\](?=\s*(?:\(\d{4}\))?\s*$)", "", m_name).strip()
+                movie_variants: set[str] = set()
+                if m_name:
+                    movie_variants.add(limit_filename_length(sanitize_filename(m_name)))
+                if isinstance(movie_overrides, dict) and movie_overrides.get("year"):
+                    year_str = str(movie_overrides.get("year")).strip()
+                    if year_str.isdigit() and len(year_str) == 4 and m_name:
+                        m_no_year = re.sub(r"\s*\(\d{4}\)$", "", m_name).strip()
+                        if m_no_year:
+                            movie_variants.add(limit_filename_length(sanitize_filename(f"{m_no_year} ({year_str})")))
+                for clean_m in movie_variants:
+                    if clean_m:
+                        if orig_ext:
+                            _add_root_video_cand(f"{clean_m}{orig_ext}")
+                        _add_root_video_cand(f"{clean_m}.mkv")
+
+    return scopes
 
 
 def is_inbox_rel_claimed(rel_path: str, scopes: dict) -> bool:
@@ -1435,7 +1574,7 @@ def build_cleanup_preview(settings=None, scan_inbox=True, scan_output=True, nas_
     inbox_dir, outbox_dir = settings.get("inbox_dir") or "", settings.get("outbox_dir") or ""
     active_nas, active_cloud = _get_storage_targets_partition(settings)
     nas_state, nas_msg = _check_nas_health(settings, nas_health_fn=nas_health_fn, bypass_cache=bypass_nas_cache)
-    claimed = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    claimed = _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)
     failed = get_failed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
     cats = _build_category_entries(settings)
     ledger = load_sync_ledger()
@@ -1455,7 +1594,7 @@ def build_cleanup_preview(settings=None, scan_inbox=True, scan_output=True, nas_
 
 def _filter_suggest_snapshot_live(snapshot: dict, settings: dict) -> dict:
     inbox_dir, outbox_dir = settings.get("inbox_dir") or "", settings.get("outbox_dir") or ""
-    claimed = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    claimed = _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)
     cats = _build_category_entries(settings)
 
     outbox_proj_count = 0
@@ -1738,7 +1877,7 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
     for raw_f, posix_rel, _ in val_out:
         if _is_category_or_strict_prefix(posix_rel, cats):
             return {"error": f"Kategorie-Stammordner darf nicht bereinigt werden: output/{raw_f}"}, 400
-    initial_scopes = get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)
+    initial_scopes = _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)
     for raw_f, posix_rel, _ in val_in:
         if is_inbox_rel_claimed(posix_rel, initial_scopes):
             return {"error": f"Bereinigung blockiert: Pfad wird aktuell von einem aktiven Job verwendet (inbox/{raw_f})."}, 409
@@ -1762,7 +1901,7 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
             ("output", outbox_dir, val_out, lambda r, s: is_outbox_rel_claimed(r, s, category_entries=cats), moved_out_rels),
         ):
             for raw_f, posix_rel, _ in items:
-                if is_claimed(posix_rel, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)):
+                if is_claimed(posix_rel, _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)):
                     return {"error": f"Bereinigung abgebrochen: Ein neuer Job sperrt {prefix}/{raw_f}.", "deleted_files": deleted_files, "deleted_dirs": deleted_dirs}, 409
                 try:
                     _, path_f = validate_clean_rel_path(base_dir, raw_f, is_path_allowed_fn, abspath_fn=abspath_fn)
@@ -1802,14 +1941,14 @@ def execute_paths_clean_request(settings, inbox_files, output_files, require_syn
             (
                 "inbox",
                 inbox_dir,
-                lambda d: is_inbox_rel_claimed(d, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings)),
+                lambda d: is_inbox_rel_claimed(d, _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings)),
                 lambda d: is_inbox_rel_claimed(d, initial_scopes),
                 None,
             ),
             (
                 "output",
                 outbox_dir,
-                lambda d: is_outbox_rel_claimed(d, get_claimed_cleanup_scopes(inbox_dir, outbox_dir, settings=settings), category_entries=cats),
+                lambda d: is_outbox_rel_claimed(d, _get_claimed_cleanup_scopes_for_cleanup(inbox_dir, outbox_dir, settings=settings), category_entries=cats),
                 lambda d: is_outbox_rel_claimed(d, initial_scopes, category_entries=cats),
                 out_protected_fn,
             ),
