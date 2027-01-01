@@ -894,6 +894,20 @@ class TestRoadmap117118E1Reconciler(unittest.TestCase):
             self.assertEqual(ca.read_collection_artwork_bytes(c_coll["id"], "backdrop")[0], bd_rem_jpeg)
             self.assertEqual(srv.images[("bs-coll-emby", "Backdrop")], [png_bd_a])
 
+            # unlinked_collision + keep_local on locally empty profile does NOT pull foreign Emby artwork
+            c_keep = cs.create_collection({"name": "LokalLeerBehalten"})[0]
+            cs.update_collection_sync_metadata(c_keep["id"], items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}])
+            srv.boxsets["bs-keep-emby"] = {
+                "Id": "bs-keep-emby", "Name": "LokalLeerBehalten", "Overview": "Fremd", "Type": "BoxSet",
+                "ProviderIds": {}, "LockedFields": [], "LockData": False,
+                "ImageTags": {"Primary": "pk"}, "BackdropImageTags": [],
+            }
+            srv.members["bs-keep-emby"] = ["em-w1"]
+            srv.images[("bs-keep-emby", "Primary")] = [png_cov]
+            self.assertEqual(conn.reconcile_collection(c_keep["id"])["conflict_kind"], "unlinked_collision")
+            conn.resolve_conflict(c_keep["id"], "keep_local")
+            self.assertIsNone(cs.get_collection(c_keep["id"])["cover_artwork_id"])
+
         # Corrupt remote image bytes do not fail reconcile or delete Emby image
         c_corrupt = cs.create_collection({"name": "KorruptTest"})[0]
         cs.update_collection_sync_metadata(c_corrupt["id"], emby_id="bs-bad", items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}])

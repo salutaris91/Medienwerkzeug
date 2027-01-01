@@ -781,7 +781,7 @@ class EmbyConnector:
                     self.push_artwork(target, art_type, art_data, max_clear_slots=max_clear)
             elif (art_type in forced and (has_remote or not initial_mode)) or (not initial_mode and base_sha is not None):
                 self.delete_artwork(target, art_type, max_clear_slots=max_clear)
-            elif base_sha is None and art_type not in forced and has_remote:
+            elif not force_push and base_sha is None and art_type not in forced and has_remote:
                 saved, dedup_b, _ = self._adopt_emby_artwork(boxset_id, profile["id"], profile["name"], art_type, remote_bd_count=remote_bd_count)
                 if saved:
                     out_shas[art_type] = saved["sha256"]
