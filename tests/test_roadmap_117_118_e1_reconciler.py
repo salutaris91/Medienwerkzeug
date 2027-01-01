@@ -127,12 +127,16 @@ class _FakeEmbyServer:
             bid, kind = parts[3], parts[5]
             if method == "GET":
                 imgs = self.images.get((bid, kind)) or []
-                if not imgs:
+                idx = int(parts[6]) if len(parts) > 6 and parts[6].isdigit() else 0
+                if idx >= len(imgs):
                     raise ec.EmbyNotFoundError("404")
-                return (200, {"content-type": "image/png"}, imgs[0])
+                return (200, {"content-type": "image/png"}, imgs[idx])
             if method == "POST":
                 raw = base64.b64decode(kw.get("raw_body") or b"")
-                self.images.setdefault((bid, kind), []).append(raw)
+                if kind == "Primary":
+                    self.images[(bid, kind)] = [raw]
+                else:
+                    self.images.setdefault((bid, kind), []).append(raw)
                 if bid in self.boxsets:
                     if kind == "Primary":
                         self.boxsets[bid].setdefault("ImageTags", {})["Primary"] = "t1"
@@ -144,11 +148,11 @@ class _FakeEmbyServer:
                 if not imgs:
                     raise ec.EmbyNotFoundError("404")
                 imgs.pop(0)
-                if not imgs and bid in self.boxsets:
-                    if kind == "Primary":
+                if bid in self.boxsets:
+                    if kind == "Primary" and not imgs:
                         self.boxsets[bid].setdefault("ImageTags", {}).pop("Primary", None)
-                    elif kind == "Backdrop":
-                        self.boxsets[bid]["BackdropImageTags"] = []
+                    elif kind == "Backdrop" and self.boxsets[bid].get("BackdropImageTags"):
+                        self.boxsets[bid]["BackdropImageTags"].pop(0)
                 return (204, {}, b"")
         return (204, {}, b"")
 
@@ -758,6 +762,235 @@ class TestRoadmap117118E1Reconciler(unittest.TestCase):
         self.assertTrue(bool(c_final["emby_id"]))
         self.assertEqual(c_final["last_synced"]["item_paths"], [nfo_tt])
         self.assertTrue(c_final["last_synced"]["mw_locked"])
+
+    def test_backdrop_6slot_self_heal_mid_push_recovery_remote_adopt_and_open_unresolved(self):
+        """Self-heal 6+ duplicate backdrops, recover mid-push errors, adopt remote first images safely, and avoid redundant open_unresolved pushes."""
+        nfo_1 = self._wf(os.path.join(self.nas_root, "Filme", "W1", "W1.nfo"), "<movie><title>W1</title></movie>")
+        nfo_2 = self._wf(os.path.join(self.nas_root, "Filme", "W2", "W2.nfo"), "<movie><title>W2</title></movie>")
+        bd_jpeg = b"\xff\xd8\xff\xe0BD_LOCAL\xff\xd9"
+        cov_jpeg = b"\xff\xd8\xff\xe0COV_REMOTE\xff\xd9"
+        bd_rem_jpeg = b"\xff\xd8\xff\xe0BD_REMOTE\xff\xd9"
+
+        # 1. Self-heal 6 existing duplicate Backdrop slots (> old limit 5) on an already synced profile + idempotent 2nd pass
+        col = cs.create_collection({"name": "Weihnachten"})[0]
+        with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_fake_reencode(bd_jpeg)):
+            bd_info = ca.process_and_save_artwork_bytes(col["id"], "backdrop", _png(1280, 720))
+        cs.update_collection_sync_metadata(
+            col["id"], emby_id="bs-6", backdrop_artwork_id=bd_info["artwork_id"], sync_state="synced",
+            items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}],
+            last_synced={
+                "emby_id": "bs-6", "name": "Weihnachten", "description": "", "tmdb_collection_id": None,
+                "cover_sha256": None, "backdrop_sha256": bd_info["sha256"], "item_paths": [nfo_1],
+                "mw_locked": True, "synced_at": "2026-12-20T10:00:00Z",
+            },
+        )
+        srv = _FakeEmbyServer(
+            boxsets=[{
+                "Id": "bs-6", "Name": "Weihnachten", "Overview": "", "Type": "BoxSet",
+                "ProviderIds": {}, "LockedFields": ["Name", "Overview"], "LockData": True,
+                "ImageTags": {}, "BackdropImageTags": [f"b{i}" for i in range(6)],
+            }],
+            library_items=[{"Id": "em-w1", "Type": "Movie", "Path": os.path.join(self.nas_root, "Filme", "W1", "W1.mkv"), "Name": "W1"}],
+            members={"bs-6": ["em-w1"]},
+            images={("bs-6", "Backdrop"): [bd_jpeg] * 6},
+        )
+        conn = self._conn(srv)
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "synced")
+        self.assertEqual(srv.images[("bs-6", "Backdrop")], [bd_jpeg])
+        self.assertEqual(len(srv.boxsets["bs-6"]["BackdropImageTags"]), 1)
+        srv.req_calls.clear()
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "synced")
+        self.assertEqual([c for c in srv.req_calls if "/Images/" in c[1]], [])
+
+        # Isolated backdrop removal clears 7+ backdrop slots without touching Primary cover; missing remote artwork restores on next sync
+        with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_fake_reencode(cov_jpeg)):
+            cov_info = ca.process_and_save_artwork_bytes(col["id"], "cover", _png(400, 600))
+        cs.update_collection_sync_metadata(col["id"], cover_artwork_id=cov_info["artwork_id"])
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "synced")
+        self.assertEqual(srv.images[("bs-6", "Primary")], [cov_jpeg])
+        srv.images[("bs-6", "Backdrop")] = [bd_jpeg] * 7
+        srv.boxsets["bs-6"]["BackdropImageTags"] = [f"b{i}" for i in range(7)]
+        conn.delete_artwork({"id": col["id"], "emby_id": "bs-6"}, "backdrop")
+        self.assertEqual((srv.images[("bs-6", "Backdrop")], srv.images[("bs-6", "Primary")]), ([], [cov_jpeg]))
+        # Missing remote backdrop (0 slots in Emby while local backdrop is set) is automatically restored on regular reconcile
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "synced")
+        self.assertEqual(srv.images[("bs-6", "Backdrop")], [bd_jpeg])
+
+        # 2. Mid-push EmbyConnectionError AFTER _clear_backdrop_slots clears last_synced.backdrop_sha256 -> retry restores Slot 0
+        srv.images[("bs-6", "Backdrop")] = [bd_jpeg] * 6
+        srv.boxsets["bs-6"]["BackdropImageTags"] = [f"b{i}" for i in range(6)]
+        fail_post = {"on": True}
+        real_srv_req = srv.request
+
+        def _flaky_post(m, ep_, **kw):
+            if fail_post["on"] and m == "POST" and ep_.endswith("/Images/Backdrop"):
+                fail_post["on"] = False
+                raise ec.EmbyConnectionError("dropped after slot clear")
+            return real_srv_req(m, ep_, **kw)
+
+        conn.client.request.side_effect = _flaky_post
+        r_drop = conn.reconcile_collection(col["id"])
+        self.assertEqual(r_drop["state"], "pending")
+        self.assertEqual(srv.images[("bs-6", "Backdrop")], [])
+        self.assertIsNone(cs.get_collection(col["id"])["last_synced"]["backdrop_sha256"])
+        r_recover = conn.reconcile_collection(col["id"])
+        self.assertEqual(r_recover["state"], "synced")
+        self.assertEqual(srv.images[("bs-6", "Backdrop")], [bd_jpeg])
+        self.assertEqual(cs.get_collection(col["id"])["last_synced"]["backdrop_sha256"], bd_info["sha256"])
+
+        # 3. Remote first-image adoption on linked, locally empty collection (1 slot, identical multi-slot, ambiguous multi-slot & corrupt image)
+        c_adopt = cs.create_collection({"name": "Klassiker 2010er"})[0]
+        cs.update_collection_sync_metadata(
+            c_adopt["id"], emby_id="bs-adopt", sync_state="synced",
+            items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}],
+            last_synced={
+                "emby_id": "bs-adopt", "name": "Klassiker 2010er", "description": "", "tmdb_collection_id": None,
+                "cover_sha256": None, "backdrop_sha256": None, "item_paths": [nfo_1],
+                "mw_locked": True, "synced_at": "2027-01-01T10:00:00Z",
+            },
+        )
+        png_cov, png_bd_a, png_bd_b = _png(400, 600), _png(640, 360), _png(800, 450)
+        srv.boxsets["bs-adopt"] = {
+            "Id": "bs-adopt", "Name": "Klassiker 2010er", "Overview": "", "Type": "BoxSet",
+            "ProviderIds": {}, "LockedFields": ["Name", "Overview"], "LockData": True,
+            "ImageTags": {"Primary": "p1"}, "BackdropImageTags": ["d0", "d1"],
+        }
+        srv.members["bs-adopt"] = ["em-w1"]
+        # Ambiguous remote backdrops (2 distinct images) -> cover adopted, backdrops untouched in Emby & local backdrop stays None
+        srv.images[("bs-adopt", "Primary")] = [png_cov]
+        srv.images[("bs-adopt", "Backdrop")] = [png_bd_a, png_bd_b]
+
+        def _reenc_by_size(in_p: str, out_p: str, timeout=8) -> bool:
+            with open(in_p, "rb") as rfh:
+                raw = rfh.read()
+            with open(out_p, "wb") as fh:
+                fh.write(cov_jpeg if raw == png_cov else bd_rem_jpeg)
+            return True
+
+        with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_reenc_by_size):
+            self.assertEqual(conn.reconcile_collection(c_adopt["id"])["state"], "synced")
+            adopted_1 = cs.get_collection(c_adopt["id"])
+            self.assertIsNotNone(adopted_1["cover_artwork_id"])
+            self.assertIsNone(adopted_1["backdrop_artwork_id"])
+            self.assertEqual(len(srv.images[("bs-adopt", "Backdrop")]), 2)
+
+            # Safety brake for >10 remote backdrops on locally empty profile -> skips without deleting Slot 10+
+            srv.images[("bs-adopt", "Backdrop")] = [png_bd_a] * 10 + [png_bd_b]
+            srv.boxsets["bs-adopt"]["BackdropImageTags"] = [f"d{i}" for i in range(11)]
+            self.assertEqual(conn.reconcile_collection(c_adopt["id"])["state"], "synced")
+            self.assertIsNone(cs.get_collection(c_adopt["id"])["backdrop_artwork_id"])
+            self.assertEqual(len(srv.images[("bs-adopt", "Backdrop")]), 11)
+
+            # Identical duplicate backdrops in Emby -> adopted locally AND deduplicated to 1 slot in Emby in 1 pass
+            srv.images[("bs-adopt", "Backdrop")] = [png_bd_a, png_bd_a, png_bd_a]
+            srv.boxsets["bs-adopt"]["BackdropImageTags"] = ["d0", "d1", "d2"]
+            self.assertEqual(conn.reconcile_collection(c_adopt["id"])["state"], "synced")
+            adopted_2 = cs.get_collection(c_adopt["id"])
+            self.assertIsNotNone(adopted_2["backdrop_artwork_id"])
+            self.assertEqual(srv.images[("bs-adopt", "Backdrop")], [bd_rem_jpeg])
+            self.assertEqual(adopted_2["last_synced"]["backdrop_sha256"], hashlib.sha256(bd_rem_jpeg).hexdigest())
+
+            # Step 3 discovery auto-import in reconcile_all deduplicates identical multi-slot backdrops in 1 pass
+            srv.boxsets["bs-disc-dup"] = {
+                "Id": "bs-disc-dup", "Name": "NeuEntdecktDup", "Overview": "", "Type": "BoxSet",
+                "ProviderIds": {}, "LockedFields": [], "LockData": False,
+                "ImageTags": {}, "BackdropImageTags": ["x0", "x1", "x2"],
+            }
+            srv.members["bs-disc-dup"] = ["em-w1"]
+            srv.images[("bs-disc-dup", "Backdrop")] = [png_bd_a, png_bd_a, png_bd_a]
+            self.assertEqual(conn.reconcile_all()["imported"], 1)
+            self.assertEqual(srv.images[("bs-disc-dup", "Backdrop")], [bd_rem_jpeg])
+
+            # unlinked_collision + accept_emby adopts Emby artwork AND clears stale local artwork when Emby slot is empty or ambiguous/corrupt
+            c_coll = cs.create_collection({"name": "Kollisionsbild"})[0]
+            ca.process_and_save_artwork_bytes(c_coll["id"], "cover", _png(400, 600))
+            ca.process_and_save_artwork_bytes(c_coll["id"], "backdrop", _png(1280, 720))
+            cs.update_collection_sync_metadata(
+                c_coll["id"], cover_artwork_id=f"{c_coll['id']}_cover", backdrop_artwork_id=f"{c_coll['id']}_backdrop",
+                items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}],
+            )
+            srv.boxsets["bs-coll-emby"] = {
+                "Id": "bs-coll-emby", "Name": "Kollisionsbild", "Overview": "Aus Emby", "Type": "BoxSet",
+                "ProviderIds": {}, "LockedFields": [], "LockData": False,
+                "ImageTags": {}, "BackdropImageTags": ["bc0", "bc1"],
+            }
+            srv.members["bs-coll-emby"] = ["em-w1"]
+            srv.images[("bs-coll-emby", "Backdrop")] = [b"corrupt-bytes", png_bd_b]
+            self.assertEqual(conn.reconcile_collection(c_coll["id"])["conflict_kind"], "unlinked_collision")
+            conn.resolve_conflict(c_coll["id"], "accept_emby")
+            c_coll_done = cs.get_collection(c_coll["id"])
+            self.assertEqual((c_coll_done["description"], c_coll_done["cover_artwork_id"], c_coll_done["backdrop_artwork_id"]), ("Aus Emby", None, None))
+            self.assertEqual(srv.images.get(("bs-coll-emby", "Primary"), []), [])
+            self.assertEqual(srv.images[("bs-coll-emby", "Backdrop")], [b"corrupt-bytes", png_bd_b])
+
+            # Positive accept_emby case: valid Emby Primary + identical multi-slot Backdrop overwrite local & deduplicate Emby
+            c_coll_ok = cs.create_collection({"name": "KollisionGueltig"})[0]
+            cs.update_collection_sync_metadata(c_coll_ok["id"], items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}])
+            srv.boxsets["bs-coll-ok"] = {
+                "Id": "bs-coll-ok", "Name": "KollisionGueltig", "Overview": "", "Type": "BoxSet",
+                "ProviderIds": {}, "LockedFields": [], "LockData": False,
+                "ImageTags": {"Primary": "pok"}, "BackdropImageTags": ["b0", "b1"],
+            }
+            srv.members["bs-coll-ok"] = ["em-w1"]
+            srv.images[("bs-coll-ok", "Primary")] = [png_cov]
+            srv.images[("bs-coll-ok", "Backdrop")] = [png_bd_a, png_bd_a]
+            self.assertEqual(conn.reconcile_collection(c_coll_ok["id"])["conflict_kind"], "unlinked_collision")
+            conn.resolve_conflict(c_coll_ok["id"], "accept_emby")
+            c_ok_done = cs.get_collection(c_coll_ok["id"])
+            self.assertTrue(bool(c_ok_done["cover_artwork_id"]) and bool(c_ok_done["backdrop_artwork_id"]))
+            self.assertEqual(srv.images[("bs-coll-ok", "Backdrop")], [bd_rem_jpeg])
+
+            # unlinked_collision + keep_local on locally empty profile clears foreign Emby image and stays None on subsequent reconcile
+            c_keep = cs.create_collection({"name": "LokalLeerBehalten"})[0]
+            cs.update_collection_sync_metadata(c_keep["id"], items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}])
+            srv.boxsets["bs-keep-emby"] = {
+                "Id": "bs-keep-emby", "Name": "LokalLeerBehalten", "Overview": "Fremd", "Type": "BoxSet",
+                "ProviderIds": {}, "LockedFields": [], "LockData": False,
+                "ImageTags": {"Primary": "pk"}, "BackdropImageTags": [],
+            }
+            srv.members["bs-keep-emby"] = ["em-w1"]
+            srv.images[("bs-keep-emby", "Primary")] = [png_cov]
+            self.assertEqual(conn.reconcile_collection(c_keep["id"])["conflict_kind"], "unlinked_collision")
+            conn.resolve_conflict(c_keep["id"], "keep_local")
+            self.assertIsNone(cs.get_collection(c_keep["id"])["cover_artwork_id"])
+            self.assertEqual(srv.images.get(("bs-keep-emby", "Primary"), []), [])
+            self.assertEqual(conn.reconcile_collection(c_keep["id"])["state"], "synced")
+            self.assertIsNone(cs.get_collection(c_keep["id"])["cover_artwork_id"])
+
+        # Corrupt remote image bytes do not fail reconcile or delete Emby image
+        c_corrupt = cs.create_collection({"name": "KorruptTest"})[0]
+        cs.update_collection_sync_metadata(c_corrupt["id"], emby_id="bs-bad", items=[{"nfo_path": nfo_1, "media_type": "movie", "title": "W1"}])
+        srv.boxsets["bs-bad"] = {
+            "Id": "bs-bad", "Name": "KorruptTest", "Overview": "", "Type": "BoxSet",
+            "ProviderIds": {}, "LockedFields": [], "LockData": False, "ImageTags": {"Primary": "bad"}, "BackdropImageTags": [],
+        }
+        srv.members["bs-bad"] = ["em-w1"]
+        srv.images[("bs-bad", "Primary")] = [b"not-an-image"]
+        self.assertEqual(conn.reconcile_collection(c_corrupt["id"])["state"], "synced")
+        self.assertEqual(srv.images[("bs-bad", "Primary")], [b"not-an-image"])
+
+        # 4. open_unresolved updates pushed artwork hashes on existing baseline -> 0 redundant re-uploads during retries
+        bd_v2 = b"\xff\xd8\xff\xe0BD_V2\xff\xd9"
+        with patch("gui.core.media.reencode_artwork_to_jpeg", side_effect=_fake_reencode(bd_v2)):
+            ca.process_and_save_artwork_bytes(col["id"], "backdrop", _png(1280, 720))
+        cs.sync_media_collections(nfo_2, [{"id": col["id"]}], media_type="movie", title="W2")
+        srv.req_calls.clear()
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "pending")
+        self.assertEqual(srv.req_calls.count(("POST", "/emby/Items/bs-6/Images/Backdrop")), 1)
+        self.assertEqual(cs.get_collection(col["id"])["last_synced"]["backdrop_sha256"], hashlib.sha256(bd_v2).hexdigest())
+
+        # Background retry while W2 is still unindexed + final run once W2 is indexed -> 0 additional backdrop POSTs
+        srv.req_calls.clear()
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "pending")
+        # Also verify artwork deletion during open_unresolved updates baseline to None and does not re-DELETE on final sync
+        ca.delete_collection_artwork_file(col["id"], "backdrop")
+        cs.update_collection_sync_metadata(col["id"], backdrop_artwork_id=None)
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "pending")
+        self.assertIsNone(cs.get_collection(col["id"])["last_synced"]["backdrop_sha256"])
+        srv.req_calls.clear()
+        srv.library_items.append({"Id": "em-w2", "Type": "Movie", "Path": os.path.join(self.nas_root, "Filme", "W2", "W2.mkv"), "Name": "W2"})
+        self.assertEqual(conn.reconcile_collection(col["id"])["state"], "synced")
+        self.assertEqual([c for c in srv.req_calls if "/Images/" in c[1]], [])
 
 
 if __name__ == "__main__":
