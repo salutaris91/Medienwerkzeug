@@ -187,14 +187,22 @@ test('E2-AK1: Tab 3 secondary settings, window toggle, field map, snapshot isola
   await env.doc.getElementById('btn-save-settings').clickAsync();
   assert.deepEqual([posted.at(-1).secondary_upload_mode, posted.at(-1).secondary_upload_window_start, posted.at(-1).secondary_upload_window_end, env.run('savedSettingsSnapshot.secondary_upload_mode')], ['window', '22:30', '06:30', 'window']);
 
-  // Tab 1 Cloud card shows plain-text mode & 1-click jump to Tab 3; NAS card does not
+  // Tab 1 Cloud card shows plain-text mode & 1-click jump to Tab 3 without reloading settings when already visible; NAS card does not
+  let navSettingsClicks = 0;
+  const navSettingsBtn = env.doc.getElementById('nav-settings-dashboard');
+  navSettingsBtn.addEventListener('click', () => { navSettingsClicks += 1; });
   env.run('activateSettingsTab("tab-paths"); renderStorageTargets();');
   const cards = env.doc.getElementById('settings-storage-targets-container').children;
   assert.equal(cards.find((c) => c.dataset.targetKind === 'nas').querySelector('.mw-storage-secondary-hint'), null);
   const cloud = cards.find((c) => c.dataset.targetKind === 'cloud');
   assert.match(cloud.querySelector('.mw-storage-secondary-hint').textContent, /Im Zeitfenster \(22:30–06:30 Uhr\)/);
   cloud.querySelector('[data-jump-secondary-settings="1"]').click();
-  assert.deepEqual([env.doc.getElementById('settings-tab-appearance').classList.contains('hidden'), env.doc.getElementById('settings-secondary-upload-mode').focused, env.alerts.length], [false, true, 0]);
+  assert.deepEqual([navSettingsClicks, env.doc.getElementById('settings-tab-appearance').classList.contains('hidden'), env.doc.getElementById('settings-secondary-upload-mode').focused, env.alerts.length], [0, false, true, 0]);
+  // When #view-settings is hidden (e.g. jump from Queue drawer), navSettings.click() IS triggered
+  env.doc.getElementById('view-settings').classList.add('hidden');
+  env.run('openSettingsSection("settings-secondary-upload-section")');
+  assert.equal(navSettingsClicks, 1);
+  env.doc.getElementById('view-settings').classList.remove('hidden');
 });
 
 test('E2-AK2: #queue-secondary-bar, single-card SECONDARY_JOB_STATUSES, pollQueue cleanup refresh & stripped-import vm safety', async () => {
@@ -233,8 +241,10 @@ test('E2-AK2: #queue-secondary-bar, single-card SECONDARY_JOB_STATUSES, pollQueu
   assert.equal(bar.classList.contains('hidden'), false);
   assert.match(bar.textContent, /Im Zeitfenster \(01:00–07:00 Uhr\)[\s\S]*1 wartend/);
 
+  env.run('currentSettings = { secondary_upload_mode: "window", secondary_upload_window_start: "01:00", secondary_upload_window_end: "07:00", secondary_upload_paused: false, storage_targets: [{ id: "pcloud", type: "cloud", name: "pCloud", rclone_remote: "pcloud:", enabled: true }], sync_categories: [], import_sources: [], local_download_folders: [] }; renderStorageTargets();');
   await bar.querySelector('#btn-queue-secondary-toggle-pause').clickAsync();
   assert.deepEqual(posts.at(-1), { url: '/api/queue/secondary-pause', body: { paused: true } });
+  assert.match(env.doc.querySelector('.mw-storage-secondary-hint-text').textContent, /· pausiert$/);
   await bar.querySelector('#btn-queue-secondary-upload-all').clickAsync();
   assert.deepEqual(posts.at(-1), { url: '/api/queue/upload-now', body: { all_waiting: true } });
   failSecondaryPause = true;
@@ -242,6 +252,13 @@ test('E2-AK2: #queue-secondary-bar, single-card SECONDARY_JOB_STATUSES, pollQueu
   assert.match(bar.innerHTML, /Speicherfehler/);
   assert.equal(env.alerts.length, 0);
   failSecondaryPause = false;
+
+  // "Alle jetzt starten" disabled when only paused_secondary or already force_immediate jobs exist
+  env.run('renderQueue([{ id: "p1", name: "Nur Pausiert", status: "paused_secondary", secondary: { can_upload_now: true } }], { mode: "window", window_start: "01:00", window_end: "07:00", paused: false, waiting_count: 0, uploading_count: 0, auth_required_count: 0 })');
+  assert.equal(bar.querySelector('#btn-queue-secondary-upload-all').disabled, true);
+  env.run('renderQueue([{ id: "f1", name: "Schon Sofort", status: "waiting_secondary", secondary: { force_immediate: true, can_upload_now: false } }], { mode: "window", window_start: "01:00", window_end: "07:00", paused: false, waiting_count: 1, uploading_count: 0, auth_required_count: 0 })');
+  assert.equal(bar.querySelector('#btn-queue-secondary-upload-all').disabled, true);
+  await env.run('pollQueue()');
 
   const cards = env.doc.getElementById('queue-list').children;
   assert.equal(cards.length, 6);
@@ -269,11 +286,13 @@ test('E2-AK2: #queue-secondary-bar, single-card SECONDARY_JOB_STATUSES, pollQueu
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(cleanupForce, 1);
 
-  // Stripped-import vm.runInContext safety
+  // Stripped-import vm.runInContext safety (incl. paused fallback hint)
   const stripped = await createAppEnv({ withSecondary: false });
-  stripped.run('currentSettings = { sync_categories: [], storage_targets: [], import_sources: [], local_download_folders: [] };');
+  stripped.run('currentSettings = { sync_categories: [], storage_targets: [{ id: "pcloud", type: "cloud", name: "pCloud", rclone_remote: "pcloud:", enabled: true }], import_sources: [], local_download_folders: [], secondary_upload_mode: "window", secondary_upload_window_start: "01:00", secondary_upload_window_end: "07:00", secondary_upload_paused: true };');
   assert.doesNotThrow(() => stripped.run(`renderQueue(${JSON.stringify(polls[0].jobs)}, ${JSON.stringify(polls[0].secondary_lane)})`));
   assert.doesNotThrow(() => stripped.run('applySettingsToForm({ sync_categories: [], storage_targets: [], import_sources: [], local_download_folders: [], secondary_upload_mode: "window" })'));
+  stripped.run('renderStorageTargets();');
+  assert.match(stripped.doc.querySelector('.mw-storage-secondary-hint-text').textContent, /Im Zeitfenster \(01:00–07:00 Uhr\) · pausiert/);
 });
 
 test('E2-AK3: Calm vs alert header/queue badge and calm non-interactive hints in Film & Series wizards', async () => {

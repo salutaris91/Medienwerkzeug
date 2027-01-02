@@ -317,7 +317,7 @@ class TestRoadmap38E1(unittest.TestCase):
         ) as jq:
             jq.put(tv_job)
             ok(self._wait_until(lambda: self._st("tv-cut") == W_SEC and self._unit_sts("tv-cut") == ["done", "done", "pending"]))
-            has("--max-depth", cmds[0]); has("Serien/Planet/tvshow.nfo", led_root)
+            has("--files-from-raw", cmds[0]); has("Serien/Planet/tvshow.nfo", led_root)
             eq(_pcloud_keys(led_root, "Staffel 1"), []); has("pcloud:Serien/Planet/Staffel 1/Planet - S01E01 - Eis", cmds[1])
             led_mid = self._out_led()
             eq((len(_pcloud_keys(led_mid, "S01E01")), _pcloud_keys(led_mid, "S01E02")), (1, []))
@@ -570,6 +570,63 @@ class TestRoadmap38E1(unittest.TestCase):
         res_empty = self._post("/api/queue/retry", {"task_id": "auth-empty"})
         eq(res_empty.status_code, 400)
         self.assertIn("nicht wiederholt", res_empty.get_json().get("message", ""))
+
+    def test_series_root_meta_includes_season_posters_without_episodes(self):
+        eq, ok, no, has = self.assertEqual, self.assertTrue, self.assertFalse, self.assertIn
+        show_dir = self._out("Serien", "PlexShow")
+        self._write_out("Serien", "PlexShow", "Staffel 1", "season01.jpg")
+        self._write_out("Serien", "PlexShow", "Staffel 1", "season.nfo")
+        self._write_out("Serien", "PlexShow", "Staffel 1", "season.nfo.bak")
+        self._write_out("Serien", "PlexShow", "Staffel 1", "loose.mkv")
+        ep1_dir = self._out("Serien", "PlexShow", "Staffel 1", "Episode 1")
+        self._write_out("Serien", "PlexShow", "Staffel 1", "Episode 1", "ep1.mkv")
+
+        eq(trans.list_series_root_transferable_files(show_dir), ["Staffel 1/season.nfo", "Staffel 1/season01.jpg"])
+
+        cfg = pers.load_settings()
+        sec_payload = proc._build_tv_secondary_transfer_payload(
+            params={"media_type": "tv", "copy_to_pcloud": True},
+            settings=cfg,
+            pipeline={"pcloud": {"status": "pending", "progress": 0}},
+            rel_sub="/Serien",
+            outbox_root=self.outbox,
+            dest_show_dir_outbox=show_dir,
+            clean_show_name="PlexShow",
+            tv_episode_outbox_units=[(0, ep1_dir, 1, "Episode 1")],
+            explicit_pcloud_base=None,
+            retained_inbox_originals=[],
+            job_size_gb=0.1,
+        )
+        eq([u["kind"] for u in sec_payload["units"]], ["series_root_meta", "series_episode_dir"])
+
+        captured = {}
+        def fake_rclone(cmd, **_kw):
+            idx = cmd.index("--files-from-raw")
+            fl_path = cmd[idx + 1]
+            captured["filelist_path"] = fl_path
+            with open(fl_path, "r", encoding="utf-8") as fh:
+                captured["lines"] = [line.strip() for line in fh if line.strip()]
+            return True
+
+        with p_obj(trans.shutil, "which", return_value="/usr/bin/rclone"), p_obj(trans, "run_with_retries_and_timeout", side_effect=fake_rclone):
+            ok(trans.copy_series_root_meta_to_cloud_target(show_dir, os.path.join(self.nas, "Serien"), "pcloud"))
+        eq(captured.get("lines"), ["Staffel 1/season.nfo", "Staffel 1/season01.jpg"])
+        no(os.path.exists(captured["filelist_path"]))
+
+        recorded = cleanup.record_outbox_target_sync(show_dir, "pcloud", settings=cfg, root_files_only=True)
+        eq(recorded, 2)
+        led = self._out_led()
+        has("Serien/PlexShow/Staffel 1/season01.jpg", led)
+        has("Serien/PlexShow/Staffel 1/season.nfo", led)
+        eq(_pcloud_keys(led, "ep1.mkv"), [])
+        eq(_pcloud_keys(led, "loose.mkv"), [])
+
+        # Local/FUSE path preserves season subdir and never copies episode video
+        self._set_pcloud(root_path=self.fuse)
+        with p_obj(trans.subprocess, "run"):
+            ok(trans.copy_series_root_meta_to_cloud_target(show_dir, os.path.join(self.nas, "Serien"), "pcloud"))
+        ok(os.path.isfile(os.path.join(self.fuse, "Serien", "PlexShow", "Staffel 1", "season01.jpg")))
+        no(os.path.exists(os.path.join(self.fuse, "Serien", "PlexShow", "Staffel 1", "Episode 1", "ep1.mkv")))
 
 
 if __name__ == "__main__":

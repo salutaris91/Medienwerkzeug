@@ -7757,8 +7757,10 @@ function revealAncestorDetails(el) {
 }
 
 function openSettingsSection(sectionOrTabId) {
+    const viewSettings = document.getElementById("view-settings");
+    const alreadyInSettings = Boolean(viewSettings && viewSettings.classList && !viewSettings.classList.contains("hidden"));
     const navSettings = document.getElementById("nav-settings-dashboard");
-    if (navSettings && typeof navSettings.click === "function") {
+    if (!alreadyInSettings && navSettings && typeof navSettings.click === "function") {
         navSettings.click();
     }
     const rawId = String(sectionOrTabId || "").replace(/^#/, "").trim();
@@ -7784,6 +7786,19 @@ function openSettingsSection(sectionOrTabId) {
     return resolvedTab;
 }
 
+function formatCloudSecondaryHintText(settingsObj) {
+    if (typeof formatSecondaryUploadModeSummary === "function") {
+        return `Zweitspeicher-Upload: ${formatSecondaryUploadModeSummary(settingsObj)}`;
+    }
+    const s = settingsObj && typeof settingsObj === "object" ? settingsObj : {};
+    const modeVal = String(s.secondary_upload_mode || "immediate");
+    const base = modeVal === "window"
+        ? `Im Zeitfenster (${s.secondary_upload_window_start || "01:00"}–${s.secondary_upload_window_end || "07:00"} Uhr)`
+        : (modeVal === "after_primary" ? "Nach Hauptwarteschlange" : "Sofort im Hintergrund");
+    const summary = s.secondary_upload_paused === true ? `${base} · pausiert` : base;
+    return `Zweitspeicher-Upload: ${summary}`;
+}
+
 function appendCloudSecondaryHint(bodyEl) {
     if (!bodyEl) return;
     const onJump = () => {
@@ -7794,15 +7809,11 @@ function appendCloudSecondaryHint(bodyEl) {
         bodyEl.appendChild(createStorageTargetSecondaryHint(document, currentSettings, onJump));
         return;
     }
-    const modeVal = String(currentSettings?.secondary_upload_mode || "immediate");
-    const summary = modeVal === "window"
-        ? `Im Zeitfenster (${currentSettings?.secondary_upload_window_start || "01:00"}–${currentSettings?.secondary_upload_window_end || "07:00"} Uhr)`
-        : (modeVal === "after_primary" ? "Nach Hauptwarteschlange" : "Sofort im Hintergrund");
     const box = document.createElement("div");
     box.className = "mw-storage-secondary-hint";
     const span = document.createElement("span");
     span.className = "mw-storage-secondary-hint-text";
-    span.textContent = `Zweitspeicher-Upload: ${summary}`;
+    span.textContent = formatCloudSecondaryHintText(currentSettings);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "mw-storage-secondary-jump";
@@ -11329,6 +11340,12 @@ async function runSecondaryLaneAction(kind, endpoint, payload, errorPrefix) {
                 currentSettings.secondary_upload_paused = payload.paused;
                 if (typeof savedSettingsSnapshot !== "undefined" && savedSettingsSnapshot) {
                     savedSettingsSnapshot.secondary_upload_paused = payload.paused;
+                }
+                const hintText = formatCloudSecondaryHintText(currentSettings);
+                if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+                    document.querySelectorAll(".mw-storage-secondary-hint-text").forEach((el) => {
+                        el.textContent = hintText;
+                    });
                 }
             }
             await pollQueue();

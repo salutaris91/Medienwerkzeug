@@ -330,7 +330,9 @@ export function renderQueueSecondaryBar(containerEl, secondaryLane, jobs, {
     const authRequiredCount = lane.auth_required_count !== undefined
         ? Number(lane.auth_required_count)
         : list.filter((j) => j && j.status === "auth_required").length;
-    const canUploadAny = waitingCount > 0 || list.some((j) => j && j.secondary && j.secondary.can_upload_now);
+    const canUploadAny = Array.isArray(jobs) && jobs.length > 0
+        ? list.some((j) => j && j.status === "waiting_secondary" && !(j.secondary && j.secondary.force_immediate) && (!j.secondary || j.secondary.can_upload_now !== false))
+        : waitingCount > 0;
 
     const nextWinLabel = String(lane.next_window_label || "").trim();
     const modeLabel = formatSecondaryUploadModeSummary({ ...cfg, paused: false });

@@ -215,12 +215,12 @@ def record_outbox_target_sync(
     except (ValueError, OSError):
         return 0
 
-    def _collect_direct_root_meta_files(dir_real: str) -> None:
+    def _collect_direct_meta_in_dir(dir_real: str) -> None:
         try:
-            root_entries = sorted(os.listdir(dir_real))
+            dir_entries = sorted(os.listdir(dir_real))
         except OSError:
-            root_entries = []
-        for fname in root_entries:
+            dir_entries = []
+        for fname in dir_entries:
             if (
                 is_ignorable_os_file(fname)
                 or is_temp_or_partial_file(fname)
@@ -240,6 +240,22 @@ def record_outbox_target_sync(
             except OSError:
                 continue
 
+    def _collect_direct_root_meta_files(dir_real: str, *, include_season_direct_meta: bool = False) -> None:
+        _collect_direct_meta_in_dir(dir_real)
+        if not include_season_direct_meta:
+            return
+        try:
+            root_entries = sorted(os.listdir(dir_real))
+        except OSError:
+            root_entries = []
+        for entry in root_entries:
+            if is_ignorable_os_dir(entry) or not is_season_folder_name(entry):
+                continue
+            season_dir = os.path.join(dir_real, entry)
+            if os.path.islink(season_dir) or not os.path.isdir(season_dir):
+                continue
+            _collect_direct_meta_in_dir(season_dir)
+
     found_records: list[tuple[str, int]] = []
     if os.path.isfile(sub_real):
         fname = os.path.basename(sub_real)
@@ -253,7 +269,7 @@ def record_outbox_target_sync(
     elif os.path.isdir(sub_real):
         if root_files_only:
             if sub_real != outbox_real:
-                _collect_direct_root_meta_files(sub_real)
+                _collect_direct_root_meta_files(sub_real, include_season_direct_meta=True)
         else:
             for root, dirs, files in os.walk(sub_real, followlinks=False):
                 dirs[:] = [d for d in sorted(dirs) if not is_ignorable_os_dir(d) and not os.path.islink(os.path.join(root, d))]

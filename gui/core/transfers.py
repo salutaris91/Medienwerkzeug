@@ -1,5 +1,5 @@
 from gui.core.utils import load_settings, save_settings, get_runtime_capabilities
-import os, socket, subprocess, time, shutil, threading
+import os, socket, subprocess, tempfile, time, shutil, threading
 from collections import deque
 from urllib.parse import quote
 from gui.core.helpers import *
@@ -1184,8 +1184,26 @@ def is_rclone_auth_error(output_text: str) -> bool:
     return has_http_401 or any(tok in low_all for tok in _RCLONE_AUTH_SUBSTRINGS)
 
 
+def _is_series_root_transferable_filename(fname: str) -> bool:
+    if not fname or "\n" in fname or "\r" in fname:
+        return False
+    low = fname.lower()
+    return not (
+        low in _SERIES_ROOT_OS_JUNK_NAMES
+        or fname.startswith("._")
+        or fname.startswith(".~")
+        or low.endswith(_SERIES_ROOT_TEMP_SUFFIXES)
+        or ".mwtmp" in low
+        or ".bak" in low
+        or _SERIES_ROOT_BACKUP_RE.match(fname)
+        or low.endswith(GROUP_VIDEO_EXTENSIONS)
+    )
+
+
 def list_series_root_transferable_files(dest_show_dir_outbox: str) -> list[str]:
-    """Return sorted absolute paths of regular direct metadata/artwork files in a series root dir."""
+    """Return sorted relative POSIX paths of regular non-video metadata/artwork files
+    directly in a series root dir (level 1) or directly inside immediate season subdirs
+    (level 2, without ever descending into episode subdirectories)."""
     if not dest_show_dir_outbox or not os.path.isdir(dest_show_dir_outbox) or os.path.islink(dest_show_dir_outbox):
         return []
     result: list[str] = []
@@ -1193,27 +1211,34 @@ def list_series_root_transferable_files(dest_show_dir_outbox: str) -> list[str]:
         entries = sorted(os.listdir(dest_show_dir_outbox))
     except OSError:
         return []
-    for fname in entries:
-        low = fname.lower()
-        if (
-            low in _SERIES_ROOT_OS_JUNK_NAMES
-            or fname.startswith("._")
-            or fname.startswith(".~")
-            or low.endswith(_SERIES_ROOT_TEMP_SUFFIXES)
-            or ".mwtmp" in low
-            or ".bak" in low
-            or _SERIES_ROOT_BACKUP_RE.match(fname)
-            or low.endswith(GROUP_VIDEO_EXTENSIONS)
-        ):
+    for entry in entries:
+        fp = os.path.join(dest_show_dir_outbox, entry)
+        if os.path.islink(fp):
             continue
-        fp = os.path.join(dest_show_dir_outbox, fname)
-        if os.path.islink(fp) or not os.path.isfile(fp):
-            continue
-        try:
-            if os.path.getsize(fp) > 0:
-                result.append(fp)
-        except OSError:
-            continue
+        if os.path.isfile(fp):
+            if not _is_series_root_transferable_filename(entry):
+                continue
+            try:
+                if os.path.getsize(fp) > 0:
+                    result.append(entry)
+            except OSError:
+                continue
+        elif os.path.isdir(fp) and is_season_folder_name(entry) and "\n" not in entry and "\r" not in entry:
+            try:
+                season_entries = sorted(os.listdir(fp))
+            except OSError:
+                continue
+            for sfname in season_entries:
+                if not _is_series_root_transferable_filename(sfname):
+                    continue
+                sfp = os.path.join(fp, sfname)
+                if os.path.islink(sfp) or not os.path.isfile(sfp):
+                    continue
+                try:
+                    if os.path.getsize(sfp) > 0:
+                        result.append(f"{entry}/{sfname}")
+                except OSError:
+                    continue
     return result
 
 
@@ -1528,8 +1553,10 @@ def copy_series_root_meta_to_cloud_target(
 ):
     """
     Copy ONLY direct series root metadata/artwork files (tvshow.nfo, poster.jpg, fanart.jpg, ...)
-    without descending into season subdirectories (--max-depth 1).
-    Returns True immediately without spawning a subprocess if no direct root files exist.
+    and direct non-video metadata/artwork files inside immediate season subdirectories
+    (e.g. Staffel 1/season01.jpg, Staffel 1/season.nfo) via an exact allowlist (--files-from-raw)
+    without ever descending into episode subdirectories or touching video files.
+    Returns True immediately without spawning a subprocess if no transferable files exist.
     """
     from gui.core.jobs import JobCancelledError, resolve_job_id, wait_if_paused_or_cancelled
 
@@ -1554,8 +1581,8 @@ def copy_series_root_meta_to_cloud_target(
         )
         return True
 
-    root_files = list_series_root_transferable_files(dest_show_dir_outbox)
-    if not root_files:
+    root_rel_files = list_series_root_transferable_files(dest_show_dir_outbox)
+    if not root_rel_files:
         return True
 
     resolved = _resolve_cloud_target_destination(
@@ -1587,9 +1614,14 @@ def copy_series_root_meta_to_cloud_target(
         log_message(f"☁️ {target_name} (Lokal, Serien-Hauptdateien): Kopiere nach {local_target}")
         try:
             os.makedirs(local_target, exist_ok=True)
-            for fp in root_files:
+            for rel_path in root_rel_files:
                 wait_if_paused_or_cancelled(job_id)
-                shutil.copy2(fp, os.path.join(local_target, os.path.basename(fp)))
+                src_fp = os.path.join(dest_show_dir_outbox, rel_path)
+                dst_fp = os.path.join(local_target, rel_path)
+                dst_dir = os.path.dirname(dst_fp)
+                if dst_dir:
+                    os.makedirs(dst_dir, exist_ok=True)
+                shutil.copy2(src_fp, dst_fp)
             log_message(f"✅ {target_name}: Serien-Hauptdateien übertragen nach {local_target}")
             return True
         except JobCancelledError:
@@ -1600,32 +1632,36 @@ def copy_series_root_meta_to_cloud_target(
     if rclone_remote:
         timeout_sec = _MIN_CLOUD_TIMEOUT_SEC
         log_message(f"☁️ {target_name} (rclone Serien-Hauptdateien): {remote_target}")
-        cmd = [
-            "rclone", "copy", dest_show_dir_outbox, remote_target,
-            "--max-depth", "1",
-            "--exclude", "*.bak*",
-            "--exclude", "*.mwtmp*",
-            "--exclude", "*.part",
-            "--exclude", "*.tmp",
-            "--exclude", ".DS_Store",
-            "--exclude", "._*",
-            "--exclude", "Thumbs.db",
-            "--exclude", "desktop.ini",
-            "--transfers", "2",
-            "--retries", "1",
-            "--stats", "1s",
-            "--stats-one-line",
-            "--stats-log-level", "NOTICE",
-        ]
-        return _run_rclone_cloud_copy_cmd(
-            cmd,
-            target_id=target_id,
-            target_name=target_name,
-            remote_target=remote_target,
-            timeout_sec=timeout_sec,
-            task_id=task_id,
-            job_id=job_id,
-        )
+        filelist_path = None
+        try:
+            fd, filelist_path = tempfile.mkstemp(prefix="mw_rclone_series_root_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                for rel_path in root_rel_files:
+                    fh.write(rel_path + "\n")
+            cmd = [
+                "rclone", "copy", dest_show_dir_outbox, remote_target,
+                "--files-from-raw", filelist_path,
+                "--transfers", "2",
+                "--retries", "1",
+                "--stats", "1s",
+                "--stats-one-line",
+                "--stats-log-level", "NOTICE",
+            ]
+            return _run_rclone_cloud_copy_cmd(
+                cmd,
+                target_id=target_id,
+                target_name=target_name,
+                remote_target=remote_target,
+                timeout_sec=timeout_sec,
+                task_id=task_id,
+                job_id=job_id,
+            )
+        finally:
+            if filelist_path:
+                try:
+                    os.unlink(filelist_path)
+                except OSError:
+                    pass
 
     _set_last_cloud_transfer_error("error", target_id, target_name, "Kein gültiges Cloud-Ziel konfiguriert")
     return False
