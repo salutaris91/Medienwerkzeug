@@ -775,9 +775,9 @@ test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-se
     }
   }
 
-  // Synchronous ?v= >= 176 across all 9 static production files & zero ?v=172..?v=175 leftovers in gui/static/
+  // Synchronous ?v= >= 178 across all static production files & zero ?v=172..?v=177 leftovers in gui/static/
   const v = getStaticAssetVersion();
-  assert.ok(Number(v) >= 176, `Expected ?v>=176, got ${v}`);
+  assert.ok(Number(v) >= 178, `Expected ?v>=178, got ${v}`);
   const html = rd('gui/static/index.html');
   assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
   assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
@@ -802,7 +802,7 @@ test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-se
   for (const f of walkStatic(path.join(ROOT, 'gui/static'))) {
     if (/\.(html|js|css)$/i.test(f)) {
       const content = fs.readFileSync(f, 'utf8');
-      for (const oldV of ['?v=172', '?v=173', '?v=174', '?v=175', '?v=178', '?v=177']) {
+      for (const oldV of ['?v=172', '?v=173', '?v=174', '?v=175', '?v=176', '?v=177']) {
         assert.equal(content.includes(oldV), false, `Leftover ${oldV} in ${f}`);
       }
     }
