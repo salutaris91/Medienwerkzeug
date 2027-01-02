@@ -121,6 +121,54 @@ function pushUniqueDetailPart(parts, candidate) {
     parts.push(text);
 }
 
+function isPreClaimHandoffMessage(text) {
+    return /^Upload auf sekundäres Speicherziel bereit\.?$/i.test(String(text || "").trim());
+}
+
+function isGenericWaitingSnapshot(text) {
+    const t = String(text || "").trim();
+    if (!t) return true;
+    if (isPreClaimHandoffMessage(t)) return true;
+    return /^(?:Wartet auf |Zeitfenster verpasst|Alle Uploads auf sekundäre Speicherziele pausiert)/i.test(t);
+}
+
+function shouldAppendNextWindowLabel(parts, nextWin) {
+    const win = String(nextWin || "").trim();
+    if (!win) return false;
+    const existingText = parts.join(" ").toLowerCase();
+    if (existingText.includes(win.toLowerCase())) return false;
+    const times = win.match(/\b\d{1,2}:\d{2}\b/g) || [];
+    if (times.length > 0 && times.some((t) => existingText.includes(t.toLowerCase()))) {
+        return false;
+    }
+    return true;
+}
+
+function collectWaitingSecondaryReasonParts(job) {
+    const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
+    const waitReason = stripPrimaryDonePrefix(sec.wait_reason);
+    const cleanedMsg = stripPrimaryDonePrefix(job?.message);
+    const nextWin = String(sec.next_window_label || "").trim();
+    const forceImmediate = Boolean(sec.force_immediate);
+    const parts = [];
+
+    if (waitReason) {
+        pushUniqueDetailPart(parts, waitReason);
+        if (!isGenericWaitingSnapshot(cleanedMsg)) {
+            pushUniqueDetailPart(parts, cleanedMsg);
+        }
+    } else if (cleanedMsg && !isPreClaimHandoffMessage(cleanedMsg)) {
+        pushUniqueDetailPart(parts, cleanedMsg);
+    } else {
+        parts.push(WAITING_SECONDARY_FALLBACK_REASON);
+    }
+
+    if (!forceImmediate && nextWin && shouldAppendNextWindowLabel(parts, nextWin)) {
+        pushUniqueDetailPart(parts, nextWin);
+    }
+    return parts;
+}
+
 export function buildQueueSubtitleText(job) {
     const st = String(job?.status || "").trim();
     const rawMessage = String(job?.message || "").trim();
@@ -130,19 +178,14 @@ export function buildQueueSubtitleText(job) {
         const parts = [];
         const cleanedMsg = stripPrimaryDonePrefix(rawMessage);
         const waitReason = stripPrimaryDonePrefix(sec.wait_reason);
-        const nextWin = String(sec.next_window_label || "").trim();
 
         if (st === "waiting_secondary") {
-            pushUniqueDetailPart(parts, waitReason);
-            pushUniqueDetailPart(parts, cleanedMsg);
-            pushUniqueDetailPart(parts, nextWin);
-            if (parts.length === 0) {
-                parts.push(WAITING_SECONDARY_FALLBACK_REASON);
+            for (const part of collectWaitingSecondaryReasonParts(job)) {
+                pushUniqueDetailPart(parts, part);
             }
         } else {
             pushUniqueDetailPart(parts, cleanedMsg);
             pushUniqueDetailPart(parts, waitReason);
-            pushUniqueDetailPart(parts, nextWin);
         }
 
         const unitsTotal = Number(sec.units_total || 0);
@@ -174,16 +217,7 @@ export function buildWaitingSecondaryGroupSummary(waitingJobs) {
     const reasonParts = [];
 
     for (const job of list) {
-        const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
-        const waitReason = stripPrimaryDonePrefix(sec.wait_reason);
-        const cleanedMsg = stripPrimaryDonePrefix(job?.message);
-        const nextWin = String(sec.next_window_label || "").trim();
-
-        const jobParts = [];
-        pushUniqueDetailPart(jobParts, waitReason);
-        pushUniqueDetailPart(jobParts, cleanedMsg);
-        pushUniqueDetailPart(jobParts, nextWin);
-
+        const jobParts = collectWaitingSecondaryReasonParts(job);
         const jobReason = jobParts.length > 0 ? jobParts.join(" · ") : WAITING_SECONDARY_FALLBACK_REASON;
         pushUniqueDetailPart(reasonParts, jobReason);
     }

@@ -2658,6 +2658,7 @@ body.theme-superfood-light #queue-panel {
     border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
     padding: 12px 14px;
+    flex-shrink: 0;
 }
 
 .queue-card-actions {
@@ -2819,6 +2820,7 @@ body.theme-superfood-light #queue-panel {
 
 .mw-queue-progress-fill {
     height: 100%;
+    background: var(--mw-bar-fill, var(--queue-bar-active));
     transition: width 0.3s ease;
 }
 
@@ -2932,7 +2934,8 @@ body.theme-superfood-light #queue-panel {
     background: var(--queue-group-bg);
     border: 1px solid var(--queue-group-border);
     border-radius: var(--radius-lg);
-    overflow: hidden;
+    flex-shrink: 0;
+    overflow: visible;
 }
 
 .mw-queue-waiting-group-toggle {
@@ -2944,10 +2947,15 @@ body.theme-superfood-light #queue-panel {
     background: var(--queue-group-bg);
     color: var(--text-main);
     border: 0;
+    border-radius: var(--radius-lg);
     text-align: left;
     cursor: pointer;
     font-family: var(--font-sans);
     transition: background-color 0.2s ease;
+}
+
+.mw-queue-waiting-group-toggle[aria-expanded="true"] {
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
 .mw-queue-waiting-group-toggle:hover {
@@ -3012,6 +3020,18 @@ body.theme-superfood-light #queue-panel {
     #btn-close-queue {
         min-width: 36px;
     }
+    .mw-pipeline-container {
+        padding: 6px 4px;
+        gap: 2px;
+    }
+    .mw-pipeline-step {
+        padding: 5px 1px;
+    }
+    .mw-pipeline-step-label {
+        font-size: 8px;
+        word-break: normal;
+        overflow-wrap: normal;
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3070,12 +3090,22 @@ body.theme-superfood-light #queue-panel {
         border: 1px solid CanvasText;
     }
     .mw-queue-status-badge--active,
-    .mw-queue-status-badge--error,
-    .mw-pipeline-step--running,
-    .mw-pipeline-step--error {
+    .mw-queue-status-badge--error {
         background: Highlight;
         color: HighlightText;
         border: 1px solid CanvasText;
+    }
+    .mw-pipeline-step--running,
+    .mw-pipeline-step--error {
+        background: Canvas;
+        color: CanvasText;
+        border: 2px solid Highlight;
+    }
+    .mw-pipeline-step-icon,
+    .mw-pipeline-step-label,
+    .mw-pipeline-step-progress,
+    .mw-pipeline-step-msg {
+        color: CanvasText;
     }
     .mw-queue-progress-track {
         background: Canvas;
@@ -3083,6 +3113,7 @@ body.theme-superfood-light #queue-panel {
     }
     .mw-queue-progress-fill {
         background: Highlight;
+        border: 3px solid Highlight;
     }
     #btn-clear-queue:focus-visible,
     #btn-close-queue:focus-visible,
@@ -7821,9 +7852,9 @@ body.theme-superfood-light .mw-wizard-meta-compact-card .mw-wizard-badge {
   .mw-queue-sec-chip-alert,
   .mw-queue-sec-error,
   .mw-queue-badge-alert {
-    background: Highlight;
-    color: HighlightText;
-    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid Highlight;
   }
   .mw-secondary-select:focus-visible,
   .mw-secondary-time-input:focus-visible,

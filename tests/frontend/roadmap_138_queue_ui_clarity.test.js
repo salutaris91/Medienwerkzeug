@@ -235,8 +235,8 @@ test('AK2: Strict progress-bar & pipeline allowlists + deduplicated single subti
     if (hasProgress) {
       assert.match(html, /width:65%;/);
       assert.equal(/animation:\s*pulse\s+2s\s+infinite;/.test(html), status === 'running' || status === 'uploading_secondary', `pulse mismatch for ${status}`);
-      if (status === 'pausing' || status === 'paused') assert.match(html, /background:var\(--warning\);/);
-      if (status === 'cancelling') assert.match(html, /background:var\(--danger\);/);
+      if (status === 'pausing' || status === 'paused') assert.match(html, /--mw-bar-fill:var\(--warning\);/);
+      if (status === 'cancelling') assert.match(html, /--mw-bar-fill:var\(--danger\);/);
       assert.equal(html.includes('var(--bg-dark)'), false, 'Undefined var(--bg-dark) must not be used');
     }
     if (hasPipeline) {
@@ -604,4 +604,131 @@ test('AK6: ?v=179 sync, zero ?v=178 & Zweitspeicher leftovers, import/export/lin
   const sec138 = rm.slice(rm.indexOf('## 138.'));
   assert.match(sec138, /- \[x\] \*\*Status:\*\* erledigt \(2027-01-02, \?v=179/);
   assert.match(sec138, /Stufe-2/);
+});
+
+test('Nachzug-Regressionen: Flex-Shrink, forced-colors ohne Canvas-Backplate, Backend-Handoff/Window-Subtitles, Fokus 1->2 & Step-Progress-Normalisierung', async () => {
+  const css = rd('gui/static/style.css');
+  const extractRule = (sel, from = 0) => {
+    const idx = css.indexOf(sel, from);
+    assert.ok(idx >= 0, `Selector ${sel} missing`);
+    return css.slice(idx, css.indexOf('}', idx) + 1);
+  };
+
+  // 1. flex-shrink: 0 on .queue-card and .mw-queue-waiting-group (without overflow: hidden)
+  const queueCardRule = extractRule('.queue-card {');
+  assert.match(queueCardRule, /flex-shrink:\s*0;/);
+  const waitingGroupRule = extractRule('.mw-queue-waiting-group {');
+  assert.match(waitingGroupRule, /flex-shrink:\s*0;/);
+  assert.equal(/overflow:\s*hidden/i.test(waitingGroupRule), false, '.mw-queue-waiting-group must not use overflow: hidden');
+
+  // Mobile <= 640px prevents mid-word 1-char break ("Konvertierun / g")
+  const s138 = css.slice(css.indexOf('ROADMAP #138: QUEUE UI CLARITY'), css.indexOf('/* Additional Mobile Optimizations */'));
+  assert.match(s138, /@media\s*\(max-width:\s*640px\)[\s\S]*\.mw-pipeline-step-label\s*\{[\s\S]*word-break:\s*normal;[\s\S]*overflow-wrap:\s*normal;/);
+
+  // 2. forced-colors: no HighlightText on Canvas-backplated text elements + --mw-bar-fill decoupling
+  assert.match(extractRule('.mw-queue-progress-fill {'), /background:\s*var\(--mw-bar-fill,\s*var\(--queue-bar-active\)\);/);
+  const fc138 = s138.slice(s138.indexOf('@media (forced-colors: active)'));
+  assert.match(fc138, /\.mw-pipeline-step--running,\s*\.mw-pipeline-step--error\s*\{[^}]*background:\s*Canvas;[^}]*color:\s*CanvasText;[^}]*border:\s*2px\s+solid\s+Highlight;/);
+  assert.match(fc138, /\.mw-pipeline-step-label[^}]*color:\s*CanvasText;/);
+  assert.match(fc138, /\.mw-queue-progress-fill\s*\{[^}]*background:\s*Highlight;[^}]*border:\s*3px\s+solid\s+Highlight;/);
+  assert.equal(/\.mw-pipeline-step--(?:running|error)[^}]*HighlightText/.test(fc138), false);
+
+  const fcEnd = css.slice(css.indexOf('@media (forced-colors: active)', css.indexOf('ROADMAP #38 E2:')));
+  assert.match(fcEnd, /\.mw-queue-sec-chip-alert,\s*\.mw-queue-sec-error,\s*\.mw-queue-badge-alert\s*\{[^}]*background:\s*Canvas;[^}]*color:\s*CanvasText;[^}]*border:\s*2px\s+solid\s+Highlight;/);
+  assert.equal(/\.mw-queue-sec-chip-alert[^}]*HighlightText/.test(fcEnd), false);
+
+  // 3. Real backend handoff & window payloads in both ESM and stripped-import VM fallback
+  for (const withSecondary of [true, false]) {
+    const env = await createAppEnv({ withSecondary });
+    env.run(`renderQueue([
+      {
+        id: 'bk-win',
+        name: 'Film Zeitfenster',
+        status: 'waiting_secondary',
+        message: 'Hauptspur fertig — Upload auf sekundäres Speicherziel bereit',
+        secondary: { wait_reason: 'Wartet auf Zeitfenster (02:00–09:00 Uhr)', next_window_label: 'Ab 02:00 Uhr (02:00–09:00)', force_immediate: false }
+      },
+      {
+        id: 'bk-pre',
+        name: 'Film Pre-Claim',
+        status: 'waiting_secondary',
+        message: 'Hauptspur fertig — Upload auf sekundäres Speicherziel bereit',
+        secondary: { wait_reason: '', next_window_label: '', force_immediate: false }
+      }
+    ])`);
+    const items = env.list.querySelector('#mw-queue-waiting-group-items').children;
+    const byId = Object.fromEntries(items.map((c) => [c.getAttribute('data-task-id'), c.innerHTML]));
+    assert.match(byId['bk-win'], /<div class="mw-queue-card-sub">Wartet auf Zeitfenster \(02:00–09:00 Uhr\)<\/div>/);
+    assert.match(byId['bk-pre'], /<div class="mw-queue-card-sub">Upload bereit — startet in Kürze<\/div>/);
+    assert.match(env.list.querySelector('#mw-queue-waiting-group-toggle').innerHTML, /<span class="mw-queue-waiting-group-reason">Upload bereit — startet in Kürze · Wartet auf Zeitfenster \(02:00–09:00 Uhr\)<\/span>/);
+
+    // Slot wait appends non-overlapping next_window_label, while active/paused/auth statuses NEVER append next_window_label
+    env.run(`renderQueue([
+      {
+        id: 'bk-slot',
+        name: 'Film Slot',
+        status: 'waiting_secondary',
+        message: 'Hauptspur fertig — Upload auf sekundäres Speicherziel bereit',
+        secondary: { wait_reason: 'Wartet auf freien Upload-Slot (sekundäres Speicherziel)', next_window_label: 'Aktiv bis 07:00 Uhr (01:00–07:00)', force_immediate: false }
+      },
+      {
+        id: 'bk-up',
+        name: 'Film Upload',
+        status: 'uploading_secondary',
+        progress: 24,
+        message: 'Übertrage Film.mkv',
+        secondary: { wait_reason: '', next_window_label: 'Aktiv bis 07:00 Uhr (01:00–07:00)' }
+      },
+      {
+        id: 'bk-paused',
+        name: 'Film Pausiert',
+        status: 'paused_secondary',
+        message: 'Upload pausiert',
+        secondary: { wait_reason: 'Upload auf sekundäres Speicherziel pausiert', next_window_label: 'Ab 02:00 Uhr (02:00–09:00)' }
+      },
+      {
+        id: 'bk-auth',
+        name: 'Film Auth',
+        status: 'auth_required',
+        message: 'Anmeldung erforderlich',
+        secondary: { wait_reason: 'Anmeldung erforderlich', next_window_label: 'Ab 02:00 Uhr (02:00–09:00)' }
+      }
+    ])`);
+    const cards = Object.fromEntries(env.list.children.map((c) => [c.getAttribute('data-task-id'), c.innerHTML]));
+    assert.match(cards['bk-slot'], /<div class="mw-queue-card-sub">Wartet auf freien Upload-Slot \(sekundäres Speicherziel\) · Aktiv bis 07:00 Uhr \(01:00–07:00\)<\/div>/);
+    assert.equal(cards['bk-up'].includes('Aktiv bis 07:00 Uhr'), false, 'uploading_secondary must not append next_window_label');
+    assert.equal(cards['bk-paused'].includes('Ab 02:00 Uhr'), false, 'paused_secondary must not append next_window_label');
+    assert.equal(cards['bk-auth'].includes('Ab 02:00 Uhr'), false, 'auth_required must not append next_window_label');
+  }
+
+  // 4. Focus transition 1 -> 2 waiting jobs: focused action button on single card falls back to #mw-queue-waiting-group-toggle instead of hidden button
+  const focusEnv = await createAppEnv();
+  const wait1 = { id: 'f-w1', name: 'Film 1', status: 'waiting_secondary', secondary: { wait_reason: 'Wartet auf Zeitfenster (02:00–09:00 Uhr)', can_upload_now: true } };
+  const wait2 = { id: 'f-w2', name: 'Film 2', status: 'waiting_secondary', secondary: { wait_reason: 'Wartet auf Zeitfenster (02:00–09:00 Uhr)', can_upload_now: true } };
+  focusEnv.run(`renderQueue([${JSON.stringify(wait1)}])`);
+  const singlePauseBtn = focusEnv.list.querySelector('.queue-pause-btn');
+  singlePauseBtn.focus();
+  assert.equal(focusEnv.doc.activeElement, singlePauseBtn);
+
+  focusEnv.run(`renderQueue([${JSON.stringify(wait1)}, ${JSON.stringify(wait2)}])`);
+  const groupToggle = focusEnv.list.querySelector('#mw-queue-waiting-group-toggle');
+  assert.ok(groupToggle);
+  assert.equal(focusEnv.doc.activeElement, groupToggle, 'Focus must move to #mw-queue-waiting-group-toggle when single card collapses into .hidden waiting group');
+
+  // 5. Pipeline step progress normalization (rounded/clamped integer, NaN -> 0%)
+  focusEnv.run(`renderQueue([{
+    id: 'run-pct',
+    name: 'Film Pct',
+    status: 'running',
+    progress: 33.6,
+    message: 'Konvertiert',
+    pipeline: {
+      metadata: { status: 'done', progress: 100 },
+      convert: { status: 'running', progress: 33.742 },
+      nas: { status: 'running', progress: 'invalid' }
+    }
+  }])`);
+  const runHtml = focusEnv.list.children[0].innerHTML;
+  assert.match(runHtml, /<span class="mw-pipeline-step-progress">34%<\/span>/);
+  assert.match(runHtml, /<span class="mw-pipeline-step-progress">0%<\/span>/);
 });

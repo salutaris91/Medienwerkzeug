@@ -11571,6 +11571,50 @@ function pushUniqueQueuePartFallback(parts, candidate) {
     parts.push(text);
 }
 
+function isPreClaimHandoffMessageFallback(text) {
+    return /^Upload auf sekundäres Speicherziel bereit\.?$/i.test(String(text || "").trim());
+}
+
+function isGenericWaitingSnapshotFallback(text) {
+    const t = String(text || "").trim();
+    if (!t) return true;
+    if (isPreClaimHandoffMessageFallback(t)) return true;
+    return /^(?:Wartet auf |Zeitfenster verpasst|Alle Uploads auf sekundäre Speicherziele pausiert)/i.test(t);
+}
+
+function shouldAppendNextWindowLabelFallback(parts, nextWin) {
+    const win = String(nextWin || "").trim();
+    if (!win) return false;
+    const existingText = parts.join(" ").toLowerCase();
+    if (existingText.includes(win.toLowerCase())) return false;
+    const times = win.match(/\b\d{1,2}:\d{2}\b/g) || [];
+    if (times.length > 0 && times.some((t) => existingText.includes(t.toLowerCase()))) return false;
+    return true;
+}
+
+function collectWaitingSecondaryReasonPartsFallback(job) {
+    const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
+    const waitReason = stripPrimaryDonePrefixFallback(sec.wait_reason);
+    const cleanedMsg = stripPrimaryDonePrefixFallback(job?.message);
+    const nextWin = String(sec.next_window_label || "").trim();
+    const forceImmediate = Boolean(sec.force_immediate);
+    const parts = [];
+    if (waitReason) {
+        pushUniqueQueuePartFallback(parts, waitReason);
+        if (!isGenericWaitingSnapshotFallback(cleanedMsg)) {
+            pushUniqueQueuePartFallback(parts, cleanedMsg);
+        }
+    } else if (cleanedMsg && !isPreClaimHandoffMessageFallback(cleanedMsg)) {
+        pushUniqueQueuePartFallback(parts, cleanedMsg);
+    } else {
+        parts.push(FALLBACK_WAITING_SECONDARY_REASON);
+    }
+    if (!forceImmediate && nextWin && shouldAppendNextWindowLabelFallback(parts, nextWin)) {
+        pushUniqueQueuePartFallback(parts, nextWin);
+    }
+    return parts;
+}
+
 function buildQueueSubtitleTextSafe(job) {
     if (typeof buildQueueSubtitleText === "function") return buildQueueSubtitleText(job);
     const st = String(job?.status || "").trim();
@@ -11580,16 +11624,13 @@ function buildQueueSubtitleTextSafe(job) {
         const parts = [];
         const cleanedMsg = stripPrimaryDonePrefixFallback(rawMsg);
         const waitReason = stripPrimaryDonePrefixFallback(sec.wait_reason);
-        const nextWin = String(sec.next_window_label || "").trim();
         if (st === "waiting_secondary") {
-            pushUniqueQueuePartFallback(parts, waitReason);
-            pushUniqueQueuePartFallback(parts, cleanedMsg);
-            pushUniqueQueuePartFallback(parts, nextWin);
-            if (parts.length === 0) parts.push(FALLBACK_WAITING_SECONDARY_REASON);
+            for (const part of collectWaitingSecondaryReasonPartsFallback(job)) {
+                pushUniqueQueuePartFallback(parts, part);
+            }
         } else {
             pushUniqueQueuePartFallback(parts, cleanedMsg);
             pushUniqueQueuePartFallback(parts, waitReason);
-            pushUniqueQueuePartFallback(parts, nextWin);
         }
         const unitsTotal = Number(sec.units_total || 0);
         const unitsDone = Number(sec.units_done || 0);
@@ -11616,11 +11657,7 @@ function buildWaitingSecondaryGroupSummarySafe(waitingJobs) {
     const list = Array.isArray(waitingJobs) ? waitingJobs.filter((j) => j && j.status === "waiting_secondary") : [];
     const reasonParts = [];
     for (const job of list) {
-        const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
-        const jobParts = [];
-        pushUniqueQueuePartFallback(jobParts, stripPrimaryDonePrefixFallback(sec.wait_reason));
-        pushUniqueQueuePartFallback(jobParts, stripPrimaryDonePrefixFallback(job?.message));
-        pushUniqueQueuePartFallback(jobParts, String(sec.next_window_label || "").trim());
+        const jobParts = collectWaitingSecondaryReasonPartsFallback(job);
         const jobReason = jobParts.length > 0 ? jobParts.join(" · ") : FALLBACK_WAITING_SECONDARY_REASON;
         pushUniqueQueuePartFallback(reasonParts, jobReason);
     }
@@ -11716,8 +11753,24 @@ function captureQueuePanelFocus(secondaryBarEl, listEl) {
 
 function restoreQueuePanelFocus(descriptor, secondaryBarEl, listEl) {
     if (!descriptor) return;
+    const isElementHidden = (el) => {
+        if (!el) return true;
+        if (typeof el.closest === "function") {
+            try {
+                if (el.closest(".hidden")) return true;
+            } catch (_) {}
+        }
+        let cur = el;
+        while (cur) {
+            if (cur.classList && typeof cur.classList.contains === "function" && cur.classList.contains("hidden")) {
+                return true;
+            }
+            cur = cur.parentNode;
+        }
+        return false;
+    };
     const tryFocus = (el) => {
-        if (el && !el.disabled && typeof el.focus === "function") {
+        if (el && !el.disabled && !isElementHidden(el) && typeof el.focus === "function") {
             try { el.focus(); return true; } catch (_) { return false; }
         }
         return false;
@@ -11795,7 +11848,7 @@ function buildQueueCardElement(job) {
         }
         progressHtml = `
             <div class="mw-queue-progress-track">
-                <div class="mw-queue-progress-fill" style="background:${barColor}; width:${displayProgress}%; ${isAnimated}"></div>
+                <div class="mw-queue-progress-fill" style="--mw-bar-fill:${barColor}; width:${displayProgress}%; transition:width 0.3s; ${isAnimated}"></div>
             </div>
         `;
     }
@@ -11862,12 +11915,13 @@ function buildQueueCardElement(job) {
                 ? `<span class="mw-pipeline-step-msg" title="${escapeHTML(effectiveStepMsg)}">${escapeHTML(effectiveStepMsg)}</span>`
                 : "";
             const safeStepLabel = escapeHTML(step.label);
+            const stepPct = Number.isFinite(Number(sData.progress)) ? Math.max(0, Math.min(100, Math.round(Number(sData.progress)))) : 0;
 
             pipelineHtml += `
                 <div class="mw-pipeline-step mw-pipeline-step--${stepClass}">
                     <span class="mw-pipeline-step-icon" aria-hidden="true">${stepIcon}</span>
                     <span class="mw-pipeline-step-label" title="${safeStepLabel}">${safeStepLabel}</span>
-                    ${sData.status === "running" ? `<span class="mw-pipeline-step-progress">${sData.progress}%</span>` : ""}
+                    ${sData.status === "running" ? `<span class="mw-pipeline-step-progress">${stepPct}%</span>` : ""}
                     ${stepMessageHtml}
                 </div>
             `;
