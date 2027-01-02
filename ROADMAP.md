@@ -70,6 +70,7 @@ die aktive After-Release-Roadmap übernommen.
 | 135 | Inbox-Gruppierung bei laufenden & eingereihten Serien-Gruppenaufträgen stabilisieren | erledigt (2026-12-30) | klein–mittel |
 | 136 | Episoden-Vorschaubild-Mitnahme & Aufräum-Erkennung für `Serien-Hauptdateien` / verwaiste Inbox-Begleitbilder härten | erledigt (2027-01-01) | mittel |
 | 137 | **Top-Prio:** „Werkzeuge“ & „Bibliothek pflegen“ komplett restrukturieren & glattziehen (inkl. Direktzugang „Sammlungen verwalten“) | geplant (Top-Prio) | mittel |
+| 138 | Warteschlangen-UI entrümpeln & schärfen — Kompakte Status-Abzeichen, einklappbare Wartegruppe & 5-Theme-Kontrast | erledigt (2027-01-02) | klein |
 
 ---
 
@@ -3292,3 +3293,20 @@ Mittel (`gui/workers/processor.py`, `gui/core/cleanup.py`, `API.md`, `ROADMAP.md
 
 ### Aufwand (grob)
 Mittel–groß (vorab Konzept-/Ansätze-Entscheidung mit Alex, ggf. Aufteilung in 2 saubere Etappen: E1 Informationsarchitektur, Zusammenführung & Direktzugänge inkl. „Sammlungen verwalten“; E2 Scan-/Aufräum-Fluss & Inline-Style-/5-Theme-Bereinigung).
+
+---
+
+## 138. Warteschlangen-UI entrümpeln & schärfen — Kompakte Status-Abzeichen, einklappbare Wartegruppe & 5-Theme-Kontrast
+
+- [x] **Status:** erledigt (2027-01-02, ?v=179 — **Reine Frontend-Änderung (`gui/static/js/secondary_queue_ui.js`, `gui/static/js/nfo_ui.js`, `gui/static/app.js`, `gui/static/style.css`, `gui/static/index.html`):** einzeilige Flex-Kopfzeile `.mw-queue-card-head` mit Block-Titelelement `.mw-queue-card-title` (`…`-Ellipsis + voller Titel im `title`) und festem 5-Ton-Status-Abzeichen `.mw-queue-status-badge--{done,active,waiting,neutral,error}` mit eigenständiger Lucide-Symbolform je Statusklasse (`role="img"`, `aria-label`, `title`, unbekannte Statuswerte mit `console.warn` + `--neutral`-Fallback); deduplizierte ruhige Einzel-Unterzeile `.mw-queue-card-sub` (ohne doppelte „Hauptspur fertig“-Sätze, inkl. Fallback „Upload bereit — startet in Kürze“); strikte Allowlists für Fortschrittsbalken (`running`, `uploading_secondary`, `pausing_secondary`, `pausing`, `paused`, `cancelling` mit `var(--queue-track-bg)`) und 4-Kasten-Pipeline (`.mw-pipeline-container` / `.mw-pipeline-step--*` ohne hartcodierte Dunkel-Inline-Styles bei aktiven, pausierten, abbrechenden oder fehlerhaften/warnenden Jobs); Mini-DOM-sichere einklappbare Wartegruppe `.mw-queue-waiting-group` (`#mw-queue-waiting-group-toggle` / `#mw-queue-waiting-group-items`) exklusiv für `waiting_secondary` ab `>= 2` Jobs mit Zähler + dedupliziert aggregierten Wartegründen/Zeitfenstern und vollem Schwellen-Zyklus `0 → 1 → 2 → 1 → 0`; gemeinsamer Signatur-Rebuild-Guard vor `#queue-secondary-bar` + `#queue-list` sowie Fokus-Capture/-Restore über 2-Sekunden-Polls hinweg; 5-Theme-WCAG-AA-/`1.4.11`-Kontrasttokens `--queue-*` direkt in `:root` & allen 5 `body.theme-*`-Blöcken inkl. Light-Theme-Fix für `#btn-clear-queue`, `#btn-close-queue`, `.queue-action-btn` & `--queue-danger-fg`, kühlem Aktiv-Akzent in `amber-warmth`, Mobile `<= 640px` (`width: 100vw; max-width: 100vw;`, `36px` Tap-Targets), `prefers-reduced-motion` & Single-Keyword-`forced-colors`; synchrones `?v=179` über alle statischen Produktionsdateien, unveränderte Import-/Export-/Zeilenbudgets & `tests/frontend/roadmap_138_queue_ui_clarity.test.js`)
+
+**Ausgangslage & Ziel:**
+Im Live-Betrieb der zweispurigen Warteschlange (`ROADMAP #38`) führten lange Titel ohne Ellipsis, dreifache Status-Redundanz, irreführende Fortschrittsbalken und dauerhafte 4-Kasten-Pipelines auf ruhenden/fertigen Karten, lange Stapel wartender Nachtfenster-Uploads sowie fehlende Light-Theme-Button-/Pipeline-Tokens in *Superfood Light* zu Unruhe und Kontrastdefekten. Mit dem gewählten Paket „Ruhig & Ehrlich“ sind Titelzeile, Status-Abzeichen, Einzel-Unterzeile, Fortschritt/Pipeline, einklappbare Wartegruppe (`>= 2`) und alle 5 Themes klar strukturiert und lesbar.
+
+**Bewusst zurückgestellte optionale Stufe-2-Kandidaten (kein Scope-Bloat in `?v=179`):**
+- Separate einklappbare „Fertig“-Gruppe (bei Bedarf erst nach längerer Praxiserfahrung mit `#btn-clear-queue`).
+- Dynamische Nachtfenster-Restzeit-/Countdown-ETA im Gruppenkopf.
+- Externe DOM-Morphing- oder Sortier-Bibliotheken (`morphdom`/`SortableJS` — nicht erforderlich bei deterministischem Signatur-Guard & Fokus-Restore).
+
+### Aufwand (grob)
+Klein (`gui/static/js/secondary_queue_ui.js`, `gui/static/js/nfo_ui.js`, `gui/static/app.js`, `gui/static/style.css`, `gui/static/index.html`, synchrones `?v=179`, `ROADMAP.md` & `tests/frontend/roadmap_138_queue_ui_clarity.test.js`).

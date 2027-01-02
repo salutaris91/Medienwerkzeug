@@ -9,6 +9,244 @@ export const SECONDARY_JOB_STATUSES = new Set([
     "auth_required",
 ]);
 
+export const QUEUE_PROGRESS_ALLOWLIST = new Set([
+    "running",
+    "uploading_secondary",
+    "pausing_secondary",
+    "pausing",
+    "paused",
+    "cancelling",
+]);
+
+export const QUEUE_PIPELINE_ALLOWLIST = new Set([
+    "running",
+    "pausing",
+    "paused",
+    "cancelling",
+    "uploading_secondary",
+    "pausing_secondary",
+    "error",
+    "failed",
+    "warning",
+    "conflict",
+    "partial",
+]);
+
+export const WAITING_SECONDARY_FALLBACK_REASON = "Upload bereit — startet in Kürze";
+
+const QUEUE_STATUS_META = Object.freeze({
+    done: { tone: "done", iconName: "check", spin: false, label: "Abgeschlossen", barColor: "var(--queue-status-done-fg)" },
+    running: { tone: "active", iconName: "refresh-cw", spin: true, label: "Läuft", barColor: "var(--queue-bar-active)" },
+    uploading_secondary: { tone: "active", iconName: "upload-cloud", spin: false, label: "Hauptspur fertig · Upload läuft", barColor: "var(--queue-bar-active)" },
+    waiting_secondary: { tone: "waiting", iconName: "cloud", spin: false, label: "Hauptspur fertig · Wartet auf sekundäres Speicherziel", barColor: "var(--queue-status-waiting-fg)" },
+    paused_secondary: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Hauptspur fertig · Pausiert", barColor: "var(--queue-status-waiting-fg)" },
+    pausing_secondary: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Hauptspur fertig · Pausiert nach aktuellem Schritt…", barColor: "var(--queue-status-waiting-fg)" },
+    pausing: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Pausiert nach Schritt", barColor: "var(--warning)" },
+    paused: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Pausiert", barColor: "var(--warning)" },
+    warning: { tone: "waiting", iconName: "alert-triangle", spin: false, label: "Warnung", barColor: "var(--warning)" },
+    conflict: { tone: "waiting", iconName: "alert-circle", spin: false, label: "Konflikt", barColor: "var(--warning)" },
+    partial: { tone: "waiting", iconName: "alert-triangle", spin: false, label: "Teilweise", barColor: "var(--warning)" },
+    queued: { tone: "neutral", iconName: "clock", spin: false, label: "Wartet", barColor: "var(--text-muted)" },
+    cancelled: { tone: "neutral", iconName: "ban", spin: false, label: "Abgebrochen", barColor: "var(--text-muted)" },
+    skipped: { tone: "neutral", iconName: "minus", spin: false, label: "Übersprungen", barColor: "var(--text-muted)" },
+    cancelling: { tone: "error", iconName: "refresh-cw", spin: true, label: "Bricht ab…", barColor: "var(--danger)" },
+    auth_required: { tone: "error", iconName: "key-round", spin: false, label: "Anmeldung erforderlich", barColor: "var(--danger)" },
+    error: { tone: "error", iconName: "alert-circle", spin: false, label: "Fehlgeschlagen", barColor: "var(--danger)" },
+    failed: { tone: "error", iconName: "alert-circle", spin: false, label: "Fehlgeschlagen", barColor: "var(--danger)" },
+});
+
+const QUEUE_BADGE_SVG_BODY = Object.freeze({
+    check: '<polyline points="20 6 9 17 4 12"/>',
+    "refresh-cw": '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+    "upload-cloud": '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/>',
+    cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+    "pause-circle": '<circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/>',
+    "alert-triangle": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/>',
+    "alert-circle": '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+    ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+    minus: '<line x1="5" x2="19" y1="12" y2="12"/>',
+    "key-round": '<path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 1 0-4-4Z"/><circle cx="16.5" cy="7.5" r=".5"/>',
+});
+
+export function shouldShowQueueProgress(status) {
+    return QUEUE_PROGRESS_ALLOWLIST.has(String(status || ""));
+}
+
+export function shouldShowQueuePipeline(status) {
+    return QUEUE_PIPELINE_ALLOWLIST.has(String(status || ""));
+}
+
+export function getQueueStatusBadgeMeta(status) {
+    const key = String(status || "").trim();
+    if (Object.prototype.hasOwnProperty.call(QUEUE_STATUS_META, key)) {
+        return { ...QUEUE_STATUS_META[key], isUnknown: false };
+    }
+    if (typeof console !== "undefined" && typeof console.warn === "function") {
+        console.warn("[Queue] Unbekannter Auftragsstatus:", key);
+    }
+    return {
+        tone: "neutral",
+        iconName: "clock",
+        spin: false,
+        label: key || "Unbekannter Status",
+        barColor: "var(--text-muted)",
+        isUnknown: true,
+    };
+}
+
+export function renderQueueStatusBadgeSvg(iconName, spin = false) {
+    const key = Object.prototype.hasOwnProperty.call(QUEUE_BADGE_SVG_BODY, iconName) ? iconName : "clock";
+    const body = QUEUE_BADGE_SVG_BODY[key];
+    const cls = `lucide lucide-${key}${spin ? " mw-queue-glyph-spin" : ""}`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
+function stripPrimaryDonePrefix(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return "";
+    return raw.replace(/^Hauptspur fertig(?:\s*[—–\-·:]\s*|\s*$)/i, "").trim();
+}
+
+function pushUniqueDetailPart(parts, candidate) {
+    const text = String(candidate || "").trim();
+    if (!text) return;
+    const lower = text.toLowerCase();
+    if (parts.some((existing) => {
+        const exLow = existing.toLowerCase();
+        return exLow === lower || exLow.includes(lower);
+    })) {
+        return;
+    }
+    parts.push(text);
+}
+
+export function buildQueueSubtitleText(job) {
+    const st = String(job?.status || "").trim();
+    const rawMessage = String(job?.message || "").trim();
+    const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
+
+    if (isSecondaryJobStatus(st)) {
+        const parts = [];
+        const cleanedMsg = stripPrimaryDonePrefix(rawMessage);
+        const waitReason = stripPrimaryDonePrefix(sec.wait_reason);
+        const nextWin = String(sec.next_window_label || "").trim();
+
+        if (st === "waiting_secondary") {
+            pushUniqueDetailPart(parts, waitReason);
+            pushUniqueDetailPart(parts, cleanedMsg);
+            pushUniqueDetailPart(parts, nextWin);
+            if (parts.length === 0) {
+                parts.push(WAITING_SECONDARY_FALLBACK_REASON);
+            }
+        } else {
+            pushUniqueDetailPart(parts, cleanedMsg);
+            pushUniqueDetailPart(parts, waitReason);
+            pushUniqueDetailPart(parts, nextWin);
+        }
+
+        const unitsTotal = Number(sec.units_total || 0);
+        const unitsDone = Number(sec.units_done || 0);
+        if (unitsTotal > 1) {
+            pushUniqueDetailPart(parts, `Sekundäres Speicherziel: ${unitsDone}/${unitsTotal} Einheiten`);
+        } else if (Number(sec.targets_total || 0) > 1) {
+            pushUniqueDetailPart(parts, `Sekundäre Speicherziele: ${Number(sec.targets_done || 0)}/${Number(sec.targets_total || 0)}`);
+        }
+
+        if (parts.length === 0) {
+            if (st === "auth_required") return "Anmeldung für sekundäres Speicherziel erforderlich";
+            if (st === "paused_secondary") return "Upload pausiert";
+            if (st === "pausing_secondary") return "Pausiert nach aktuellem Schritt…";
+            if (st === "uploading_secondary") return "Upload läuft";
+            return WAITING_SECONDARY_FALLBACK_REASON;
+        }
+        return parts.join(" · ");
+    }
+
+    if (rawMessage) return rawMessage;
+    return Object.prototype.hasOwnProperty.call(QUEUE_STATUS_META, st) ? QUEUE_STATUS_META[st].label : "";
+}
+
+export function buildWaitingSecondaryGroupSummary(waitingJobs) {
+    const list = Array.isArray(waitingJobs) ? waitingJobs.filter((j) => j && j.status === "waiting_secondary") : [];
+    const count = list.length;
+    const title = `${count} warten auf Upload (sekundäres Speicherziel)`;
+    const reasonParts = [];
+
+    for (const job of list) {
+        const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
+        const waitReason = stripPrimaryDonePrefix(sec.wait_reason);
+        const cleanedMsg = stripPrimaryDonePrefix(job?.message);
+        const nextWin = String(sec.next_window_label || "").trim();
+
+        const jobParts = [];
+        pushUniqueDetailPart(jobParts, waitReason);
+        pushUniqueDetailPart(jobParts, cleanedMsg);
+        pushUniqueDetailPart(jobParts, nextWin);
+
+        const jobReason = jobParts.length > 0 ? jobParts.join(" · ") : WAITING_SECONDARY_FALLBACK_REASON;
+        pushUniqueDetailPart(reasonParts, jobReason);
+    }
+
+    return {
+        count,
+        title,
+        reasonSummary: reasonParts.length > 0 ? reasonParts.join(" · ") : WAITING_SECONDARY_FALLBACK_REASON,
+    };
+}
+
+export function buildQueueRenderSignature({
+    jobs = [],
+    secondaryLane = null,
+    pendingActions = null,
+    secondaryBarBusy = "",
+    secondaryBarError = "",
+    waitingGroupExpanded = false,
+    storageTargets = null,
+} = {}) {
+    try {
+        const pendingEntries = [];
+        if (pendingActions && typeof pendingActions.entries === "function") {
+            for (const [k, v] of pendingActions.entries()) {
+                pendingEntries.push([String(k), String(v)]);
+            }
+            pendingEntries.sort((a, b) => a[0].localeCompare(b[0]));
+        } else if (pendingActions && typeof pendingActions === "object") {
+            for (const k of Object.keys(pendingActions).sort()) {
+                pendingEntries.push([String(k), String(pendingActions[k])]);
+            }
+        }
+        const jobSlice = (Array.isArray(jobs) ? jobs : []).map((j) => {
+            if (!j || typeof j !== "object") return null;
+            return {
+                id: j.id ?? "",
+                name: j.name ?? "",
+                type: j.type ?? "",
+                status: j.status ?? "",
+                progress: j.progress ?? 0,
+                message: j.message ?? "",
+                paused_from: j.paused_from ?? "",
+                secondary: j.secondary ?? null,
+                pipeline: j.pipeline ?? null,
+            };
+        });
+        const targetLabels = Array.isArray(storageTargets)
+            ? storageTargets.map((t) => [String(t?.id || ""), String(t?.name || "")])
+            : null;
+        return JSON.stringify({
+            jobs: jobSlice,
+            secondaryLane: secondaryLane || null,
+            pendingActions: pendingEntries,
+            secondaryBarBusy: String(secondaryBarBusy || ""),
+            secondaryBarError: String(secondaryBarError || ""),
+            waitingGroupExpanded: Boolean(waitingGroupExpanded),
+            targetLabels,
+        });
+    } catch (_) {
+        return "";
+    }
+}
+
 const VALID_MODES = new Set(["immediate", "window", "after_primary"]);
 const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -220,55 +458,17 @@ export function buildSecondaryQueueCardPresentation(job, { pendingAction = "", e
     const safeTaskId = escapeHtml(job?.id || "");
     const disabledAttr = pendingAction ? " disabled" : "";
 
-    let statusColor = "var(--text-muted)";
-    let statusLabel = "Hauptspur fertig";
-    let showProgress = true;
-    let animateProgress = false;
-    let icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-cloud" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--text-muted);"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`;
-
-    if (st === "uploading_secondary") {
-        statusColor = "var(--accent)";
-        statusLabel = "Hauptspur fertig · Upload läuft";
-        animateProgress = true;
-        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-upload-cloud" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--accent);"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/></svg>`;
-    } else if (st === "pausing_secondary") {
-        statusColor = "var(--warning)";
-        statusLabel = "Hauptspur fertig · Pausiert nach aktuellem Schritt…";
-        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pause-circle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/></svg>`;
-    } else if (st === "paused_secondary") {
-        statusColor = "var(--warning)";
-        statusLabel = "Hauptspur fertig · Pausiert";
-        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pause-circle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/></svg>`;
-    } else if (st === "auth_required") {
-        statusColor = "var(--danger)";
-        statusLabel = "Anmeldung erforderlich";
-        showProgress = false;
-        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-key-round" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--danger);"><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 1 0-4-4Z"/><circle cx="16.5" cy="7.5" r=".5"/></svg>`;
-    }
-
-    const detailParts = [];
-    const waitReason = String(sec.wait_reason || "").trim();
-    const nextWin = String(sec.next_window_label || "").trim();
-    if (st === "auth_required") {
-        detailParts.push("Hauptspur fertig");
-    }
-    if (waitReason && waitReason !== String(job?.message || "").trim()) {
-        detailParts.push(waitReason);
-    }
-    if (nextWin && !waitReason.includes(nextWin) && !String(job?.message || "").includes(nextWin)) {
-        detailParts.push(nextWin);
-    }
-    const unitsTotal = Number(sec.units_total || 0);
-    const unitsDone = Number(sec.units_done || 0);
-    if (unitsTotal > 1) {
-        detailParts.push(`Sekundäres Speicherziel: ${unitsDone}/${unitsTotal} Einheiten`);
-    } else if (Number(sec.targets_total || 0) > 1) {
-        detailParts.push(`Sekundäre Speicherziele: ${Number(sec.targets_done || 0)}/${Number(sec.targets_total || 0)}`);
-    }
-
-    const metaHtml = detailParts.length > 0
-        ? `<div class="mw-queue-secondary-meta">${escapeHtml(detailParts.join(" · "))}</div>`
-        : "";
+    const badgeMeta = getQueueStatusBadgeMeta(st);
+    const tone = badgeMeta.tone;
+    const badgeLabel = badgeMeta.label;
+    const badgeSvg = renderQueueStatusBadgeSvg(badgeMeta.iconName, badgeMeta.spin);
+    const statusColor = badgeMeta.barColor;
+    const statusLabel = badgeLabel;
+    const icon = badgeSvg;
+    const showProgress = shouldShowQueueProgress(st);
+    const animateProgress = st === "uploading_secondary";
+    const subtitleText = buildQueueSubtitleText(job);
+    const metaHtml = "";
 
     const btns = [];
     const canUploadNow = sec.can_upload_now !== undefined
@@ -299,7 +499,19 @@ export function buildSecondaryQueueCardPresentation(job, { pendingAction = "", e
     }
 
     const actionsHtml = btns.length > 0 ? `<div class="queue-card-actions">${btns.join("")}</div>` : "";
-    return { statusColor, statusLabel, icon, showProgress, animateProgress, metaHtml, actionsHtml };
+    return {
+        tone,
+        badgeLabel,
+        badgeSvg,
+        subtitleText,
+        statusColor,
+        statusLabel,
+        icon,
+        showProgress,
+        animateProgress,
+        metaHtml,
+        actionsHtml,
+    };
 }
 
 export function renderQueueSecondaryBar(containerEl, secondaryLane, jobs, {

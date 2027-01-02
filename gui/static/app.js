@@ -1,10 +1,10 @@
-import { applyTheme } from './js/theme.js?v=178';
-import { cleanSeriesName } from './js/utils.js?v=178';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=178';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=178';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=178';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=178';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=178';
+import { applyTheme } from './js/theme.js?v=179';
+import { cleanSeriesName } from './js/utils.js?v=179';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=179';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=179';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=179';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=179';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=179';
 import {
     updateMwDataPanel,
     prepareSeriesPayload,
@@ -18,6 +18,13 @@ import {
     initTagsBatchUI,
     isSecondaryJobStatus,
     isActiveSecondaryUploadStatus,
+    shouldShowQueueProgress,
+    shouldShowQueuePipeline,
+    getQueueStatusBadgeMeta,
+    renderQueueStatusBadgeSvg,
+    buildQueueSubtitleText,
+    buildWaitingSecondaryGroupSummary,
+    buildQueueRenderSignature,
     formatSecondaryUploadModeSummary,
     formatSecondaryUploadWizardHint,
     syncSecondarySettingsWindowVisibility,
@@ -28,9 +35,9 @@ import {
     applyQueueBadgeState,
     buildSecondaryQueueCardPresentation,
     renderQueueSecondaryBar,
-} from './js/nfo_ui.js?v=178';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=178';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=178';
+} from './js/nfo_ui.js?v=179';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=179';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=179';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -43,8 +50,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=178';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=178';
+} from './js/nfo_editor.js?v=179';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=179';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -11450,6 +11457,504 @@ let prevQueueHadActiveJobs = undefined;
 let queueCompletionRefreshInFlight = false;
 let prevActiveGroupJobsSig = "[]";
 let prevActiveGroupJobIds = new Set();
+let waitingSecondaryGroupExpanded = false;
+let lastQueueRenderSignature = "";
+let lastRenderedQueueListEl = null;
+
+const FALLBACK_QUEUE_PROGRESS_ALLOWLIST = new Set([
+    "running",
+    "uploading_secondary",
+    "pausing_secondary",
+    "pausing",
+    "paused",
+    "cancelling",
+]);
+
+const FALLBACK_QUEUE_PIPELINE_ALLOWLIST = new Set([
+    "running",
+    "pausing",
+    "paused",
+    "cancelling",
+    "uploading_secondary",
+    "pausing_secondary",
+    "error",
+    "failed",
+    "warning",
+    "conflict",
+    "partial",
+]);
+
+const FALLBACK_WAITING_SECONDARY_REASON = "Upload bereit — startet in Kürze";
+
+const FALLBACK_QUEUE_STATUS_META = {
+    done: { tone: "done", iconName: "check", spin: false, label: "Abgeschlossen", barColor: "var(--queue-status-done-fg)" },
+    running: { tone: "active", iconName: "refresh-cw", spin: true, label: "Läuft", barColor: "var(--queue-bar-active)" },
+    uploading_secondary: { tone: "active", iconName: "upload-cloud", spin: false, label: "Hauptspur fertig · Upload läuft", barColor: "var(--queue-bar-active)" },
+    waiting_secondary: { tone: "waiting", iconName: "cloud", spin: false, label: "Hauptspur fertig · Wartet auf sekundäres Speicherziel", barColor: "var(--queue-status-waiting-fg)" },
+    paused_secondary: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Hauptspur fertig · Pausiert", barColor: "var(--queue-status-waiting-fg)" },
+    pausing_secondary: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Hauptspur fertig · Pausiert nach aktuellem Schritt…", barColor: "var(--queue-status-waiting-fg)" },
+    pausing: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Pausiert nach Schritt", barColor: "var(--warning)" },
+    paused: { tone: "waiting", iconName: "pause-circle", spin: false, label: "Pausiert", barColor: "var(--warning)" },
+    warning: { tone: "waiting", iconName: "alert-triangle", spin: false, label: "Warnung", barColor: "var(--warning)" },
+    conflict: { tone: "waiting", iconName: "alert-circle", spin: false, label: "Konflikt", barColor: "var(--warning)" },
+    partial: { tone: "waiting", iconName: "alert-triangle", spin: false, label: "Teilweise", barColor: "var(--warning)" },
+    queued: { tone: "neutral", iconName: "clock", spin: false, label: "Wartet", barColor: "var(--text-muted)" },
+    cancelled: { tone: "neutral", iconName: "ban", spin: false, label: "Abgebrochen", barColor: "var(--text-muted)" },
+    skipped: { tone: "neutral", iconName: "minus", spin: false, label: "Übersprungen", barColor: "var(--text-muted)" },
+    cancelling: { tone: "error", iconName: "refresh-cw", spin: true, label: "Bricht ab…", barColor: "var(--danger)" },
+    auth_required: { tone: "error", iconName: "key-round", spin: false, label: "Anmeldung erforderlich", barColor: "var(--danger)" },
+    error: { tone: "error", iconName: "alert-circle", spin: false, label: "Fehlgeschlagen", barColor: "var(--danger)" },
+    failed: { tone: "error", iconName: "alert-circle", spin: false, label: "Fehlgeschlagen", barColor: "var(--danger)" },
+};
+
+const FALLBACK_QUEUE_SVG_BODY = {
+    check: '<polyline points="20 6 9 17 4 12"/>',
+    "refresh-cw": '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+    "upload-cloud": '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/>',
+    cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+    "pause-circle": '<circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/>',
+    "alert-triangle": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/>',
+    "alert-circle": '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+    ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+    minus: '<line x1="5" x2="19" y1="12" y2="12"/>',
+    "key-round": '<path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 1 0-4-4Z"/><circle cx="16.5" cy="7.5" r=".5"/>',
+};
+
+function shouldShowQueueProgressSafe(status) {
+    if (typeof shouldShowQueueProgress === "function") return shouldShowQueueProgress(status);
+    return FALLBACK_QUEUE_PROGRESS_ALLOWLIST.has(String(status || ""));
+}
+
+function shouldShowQueuePipelineSafe(status) {
+    if (typeof shouldShowQueuePipeline === "function") return shouldShowQueuePipeline(status);
+    return FALLBACK_QUEUE_PIPELINE_ALLOWLIST.has(String(status || ""));
+}
+
+function getQueueStatusBadgeMetaSafe(status) {
+    if (typeof getQueueStatusBadgeMeta === "function") return getQueueStatusBadgeMeta(status);
+    const key = String(status || "").trim();
+    if (Object.prototype.hasOwnProperty.call(FALLBACK_QUEUE_STATUS_META, key)) {
+        return { ...FALLBACK_QUEUE_STATUS_META[key], isUnknown: false };
+    }
+    if (typeof console !== "undefined" && typeof console.warn === "function") {
+        console.warn("[Queue] Unbekannter Auftragsstatus:", key);
+    }
+    return {
+        tone: "neutral",
+        iconName: "clock",
+        spin: false,
+        label: key || "Unbekannter Status",
+        barColor: "var(--text-muted)",
+        isUnknown: true,
+    };
+}
+
+function renderQueueStatusBadgeSvgSafe(iconName, spin = false) {
+    if (typeof renderQueueStatusBadgeSvg === "function") return renderQueueStatusBadgeSvg(iconName, spin);
+    const key = Object.prototype.hasOwnProperty.call(FALLBACK_QUEUE_SVG_BODY, iconName) ? iconName : "clock";
+    const cls = `lucide lucide-${key}${spin ? " mw-queue-glyph-spin" : ""}`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true" focusable="false">${FALLBACK_QUEUE_SVG_BODY[key]}</svg>`;
+}
+
+function stripPrimaryDonePrefixFallback(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return "";
+    return raw.replace(/^Hauptspur fertig(?:\s*[—–\-·:]\s*|\s*$)/i, "").trim();
+}
+
+function pushUniqueQueuePartFallback(parts, candidate) {
+    const text = String(candidate || "").trim();
+    if (!text) return;
+    const lower = text.toLowerCase();
+    if (parts.some((ex) => { const exLow = ex.toLowerCase(); return exLow === lower || exLow.includes(lower); })) return;
+    parts.push(text);
+}
+
+function buildQueueSubtitleTextSafe(job) {
+    if (typeof buildQueueSubtitleText === "function") return buildQueueSubtitleText(job);
+    const st = String(job?.status || "").trim();
+    const rawMsg = String(job?.message || "").trim();
+    const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
+    if (isQueueJobSecondary(st)) {
+        const parts = [];
+        const cleanedMsg = stripPrimaryDonePrefixFallback(rawMsg);
+        const waitReason = stripPrimaryDonePrefixFallback(sec.wait_reason);
+        const nextWin = String(sec.next_window_label || "").trim();
+        if (st === "waiting_secondary") {
+            pushUniqueQueuePartFallback(parts, waitReason);
+            pushUniqueQueuePartFallback(parts, cleanedMsg);
+            pushUniqueQueuePartFallback(parts, nextWin);
+            if (parts.length === 0) parts.push(FALLBACK_WAITING_SECONDARY_REASON);
+        } else {
+            pushUniqueQueuePartFallback(parts, cleanedMsg);
+            pushUniqueQueuePartFallback(parts, waitReason);
+            pushUniqueQueuePartFallback(parts, nextWin);
+        }
+        const unitsTotal = Number(sec.units_total || 0);
+        const unitsDone = Number(sec.units_done || 0);
+        if (unitsTotal > 1) {
+            pushUniqueQueuePartFallback(parts, `Sekundäres Speicherziel: ${unitsDone}/${unitsTotal} Einheiten`);
+        } else if (Number(sec.targets_total || 0) > 1) {
+            pushUniqueQueuePartFallback(parts, `Sekundäre Speicherziele: ${Number(sec.targets_done || 0)}/${Number(sec.targets_total || 0)}`);
+        }
+        if (parts.length === 0) {
+            if (st === "auth_required") return "Anmeldung für sekundäres Speicherziel erforderlich";
+            if (st === "paused_secondary") return "Upload pausiert";
+            if (st === "pausing_secondary") return "Pausiert nach aktuellem Schritt…";
+            if (st === "uploading_secondary") return "Upload läuft";
+            return FALLBACK_WAITING_SECONDARY_REASON;
+        }
+        return parts.join(" · ");
+    }
+    if (rawMsg) return rawMsg;
+    return Object.prototype.hasOwnProperty.call(FALLBACK_QUEUE_STATUS_META, st) ? FALLBACK_QUEUE_STATUS_META[st].label : "";
+}
+
+function buildWaitingSecondaryGroupSummarySafe(waitingJobs) {
+    if (typeof buildWaitingSecondaryGroupSummary === "function") return buildWaitingSecondaryGroupSummary(waitingJobs);
+    const list = Array.isArray(waitingJobs) ? waitingJobs.filter((j) => j && j.status === "waiting_secondary") : [];
+    const reasonParts = [];
+    for (const job of list) {
+        const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
+        const jobParts = [];
+        pushUniqueQueuePartFallback(jobParts, stripPrimaryDonePrefixFallback(sec.wait_reason));
+        pushUniqueQueuePartFallback(jobParts, stripPrimaryDonePrefixFallback(job?.message));
+        pushUniqueQueuePartFallback(jobParts, String(sec.next_window_label || "").trim());
+        const jobReason = jobParts.length > 0 ? jobParts.join(" · ") : FALLBACK_WAITING_SECONDARY_REASON;
+        pushUniqueQueuePartFallback(reasonParts, jobReason);
+    }
+    return {
+        count: list.length,
+        title: `${list.length} warten auf Upload (sekundäres Speicherziel)`,
+        reasonSummary: reasonParts.length > 0 ? reasonParts.join(" · ") : FALLBACK_WAITING_SECONDARY_REASON,
+    };
+}
+
+function buildQueueRenderSignatureSafe(params) {
+    if (typeof buildQueueRenderSignature === "function") return buildQueueRenderSignature(params);
+    try {
+        const pendingEntries = [];
+        if (params?.pendingActions && typeof params.pendingActions.entries === "function") {
+            for (const [k, v] of params.pendingActions.entries()) pendingEntries.push([String(k), String(v)]);
+            pendingEntries.sort((a, b) => a[0].localeCompare(b[0]));
+        }
+        const jobSlice = (Array.isArray(params?.jobs) ? params.jobs : []).map((j) => (
+            j && typeof j === "object"
+                ? {
+                    id: j.id ?? "",
+                    name: j.name ?? "",
+                    type: j.type ?? "",
+                    status: j.status ?? "",
+                    progress: j.progress ?? 0,
+                    message: j.message ?? "",
+                    paused_from: j.paused_from ?? "",
+                    secondary: j.secondary ?? null,
+                    pipeline: j.pipeline ?? null,
+                }
+                : null
+        ));
+        const targetLabels = Array.isArray(params?.storageTargets)
+            ? params.storageTargets.map((t) => [String(t?.id || ""), String(t?.name || "")])
+            : null;
+        return JSON.stringify({
+            jobs: jobSlice,
+            secondaryLane: params?.secondaryLane || null,
+            pendingActions: pendingEntries,
+            secondaryBarBusy: String(params?.secondaryBarBusy || ""),
+            secondaryBarError: String(params?.secondaryBarError || ""),
+            waitingGroupExpanded: Boolean(params?.waitingGroupExpanded),
+            targetLabels,
+        });
+    } catch (_) {
+        return "";
+    }
+}
+
+function isNodeInsideQueueContainer(container, node) {
+    if (!container || !node) return false;
+    if (container === node) return true;
+    if (typeof node.parentNode !== "undefined") {
+        let cur = node;
+        while (cur) {
+            if (cur === container) return true;
+            cur = cur.parentNode;
+        }
+        return false;
+    }
+    if (typeof container.contains === "function") {
+        try { return Boolean(container.contains(node)); } catch (_) { return false; }
+    }
+    return false;
+}
+
+function captureQueuePanelFocus(secondaryBarEl, listEl) {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) return null;
+    const inSecBar = isNodeInsideQueueContainer(secondaryBarEl, active);
+    const inList = isNodeInsideQueueContainer(listEl, active);
+    if (!inSecBar && !inList) return null;
+
+    const id = typeof active.id === "string" && active.id ? active.id : "";
+    const taskId = typeof active.getAttribute === "function" ? active.getAttribute("data-task-id") : null;
+    let actionClass = "";
+    if (active.classList && typeof active.classList.contains === "function") {
+        for (const cls of ["queue-upload-now-btn", "queue-pause-btn", "queue-resume-btn", "queue-cancel-btn", "queue-retry-btn"]) {
+            if (active.classList.contains(cls)) {
+                actionClass = cls;
+                break;
+            }
+        }
+    }
+    const wasInWaitingGroup = Boolean(
+        id === "mw-queue-waiting-group-toggle" ||
+        (typeof active.closest === "function" && active.closest(".mw-queue-waiting-group"))
+    );
+    return { id, taskId, actionClass, inSecBar, inList, wasInWaitingGroup };
+}
+
+function restoreQueuePanelFocus(descriptor, secondaryBarEl, listEl) {
+    if (!descriptor) return;
+    const tryFocus = (el) => {
+        if (el && !el.disabled && typeof el.focus === "function") {
+            try { el.focus(); return true; } catch (_) { return false; }
+        }
+        return false;
+    };
+
+    if (descriptor.id) {
+        const liveInSec = secondaryBarEl && typeof secondaryBarEl.querySelector === "function"
+            ? secondaryBarEl.querySelector(`#${descriptor.id}`)
+            : null;
+        if (tryFocus(liveInSec)) return;
+        const liveInList = listEl && typeof listEl.querySelector === "function"
+            ? listEl.querySelector(`#${descriptor.id}`)
+            : null;
+        if (tryFocus(liveInList)) return;
+    }
+
+    if (descriptor.taskId && listEl && typeof listEl.querySelectorAll === "function") {
+        if (descriptor.actionClass) {
+            for (const btn of listEl.querySelectorAll(`.${descriptor.actionClass}`)) {
+                const tid = typeof btn.getAttribute === "function" ? btn.getAttribute("data-task-id") : null;
+                if (tid === descriptor.taskId && tryFocus(btn)) return;
+            }
+        }
+        for (const btn of listEl.querySelectorAll("button")) {
+            const tid = typeof btn.getAttribute === "function" ? btn.getAttribute("data-task-id") : null;
+            if (tid === descriptor.taskId && tryFocus(btn)) return;
+        }
+    }
+
+    if (descriptor.wasInWaitingGroup || descriptor.inList) {
+        const liveToggle = listEl && typeof listEl.querySelector === "function"
+            ? listEl.querySelector("#mw-queue-waiting-group-toggle")
+            : null;
+        if (tryFocus(liveToggle)) return;
+    }
+
+    const closeBtn = typeof document !== "undefined" && typeof document.getElementById === "function"
+        ? document.getElementById("btn-close-queue")
+        : null;
+    tryFocus(closeBtn);
+}
+
+function buildQueueCardElement(job) {
+    const pendingAction = pendingQueueActions.get(job.id);
+    const isSecondaryStatus = isQueueJobSecondary(job.status);
+    let secondaryCardPres = null;
+
+    if (isSecondaryStatus && typeof buildSecondaryQueueCardPresentation === "function") {
+        secondaryCardPres = buildSecondaryQueueCardPresentation(job, { pendingAction: pendingAction || "", escapeHtml: escapeHTML });
+    }
+
+    const badgeMeta = getQueueStatusBadgeMetaSafe(job.status);
+    const badgeTone = secondaryCardPres?.tone || badgeMeta.tone;
+    const badgeLabel = secondaryCardPres?.badgeLabel || badgeMeta.label;
+    const badgeSvg = secondaryCardPres?.badgeSvg || renderQueueStatusBadgeSvgSafe(badgeMeta.iconName, badgeMeta.spin);
+    const subtitleText = secondaryCardPres && typeof secondaryCardPres.subtitleText === "string"
+        ? secondaryCardPres.subtitleText
+        : buildQueueSubtitleTextSafe(job);
+
+    let progressHtml = "";
+    const showProgress = isSecondaryStatus && secondaryCardPres && typeof secondaryCardPres.showProgress === "boolean"
+        ? secondaryCardPres.showProgress
+        : shouldShowQueueProgressSafe(job.status);
+    if (showProgress) {
+        const displayProgress = Number.isFinite(Number(job.progress)) ? Number(job.progress) : 0;
+        const animateBar = job.status === "running" || job.status === "uploading_secondary";
+        const isAnimated = animateBar ? "animation: pulse 2s infinite;" : "";
+        let barColor = "var(--queue-bar-active)";
+        if (job.status === "pausing" || job.status === "paused") {
+            barColor = "var(--warning)";
+        } else if (job.status === "cancelling") {
+            barColor = "var(--danger)";
+        } else if (job.status === "pausing_secondary") {
+            barColor = "var(--queue-status-waiting-fg)";
+        }
+        progressHtml = `
+            <div class="mw-queue-progress-track">
+                <div class="mw-queue-progress-fill" style="background:${barColor}; width:${displayProgress}%; ${isAnimated}"></div>
+            </div>
+        `;
+    }
+
+    let pipelineHtml = "";
+    if (job.pipeline && shouldShowQueuePipelineSafe(job.status)) {
+        const steps = [
+            { key: "metadata", label: "Metadaten" },
+            { key: "convert", label: "Konvertierung" }
+        ];
+
+        if (currentSettings && currentSettings.storage_targets) {
+            currentSettings.storage_targets.forEach(target => {
+                const t_id = target.id;
+                if (job.pipeline[t_id]) {
+                    let label = target.name || t_id;
+                    if (t_id === "nas") label = "Auf NAS speichern";
+                    else if (t_id === "pcloud") label = "Auf pCloud speichern";
+                    steps.push({ key: t_id, label: label });
+                }
+            });
+        }
+
+        Object.keys(job.pipeline).forEach(key => {
+            if (key !== "metadata" && key !== "convert" && key !== "local" && !steps.some(s => s.key === key)) {
+                let fallbackLabel = key;
+                if (key === "nas") fallbackLabel = "Auf NAS speichern";
+                else if (key === "pcloud") fallbackLabel = "Auf pCloud speichern";
+                steps.push({ key: key, label: fallbackLabel });
+            }
+        });
+
+        if (job.pipeline.local) {
+            steps.push({ key: "local", label: "In lokalen Ordner speichern" });
+        }
+
+        pipelineHtml = `<div class="pipeline-container mw-pipeline-container">`;
+
+        steps.forEach((step, idx) => {
+            const sData = job.pipeline[step.key];
+            if (!sData) return;
+
+            let stepClass = "pending";
+            let stepIcon = "○";
+            if (sData.status === "running") {
+                stepClass = "running";
+                stepIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw mw-queue-glyph-spin" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
+            } else if (sData.status === "done") {
+                stepClass = "done";
+                stepIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check" aria-hidden="true" focusable="false"><polyline points="20 6 9 17 4 12"/></svg>`;
+            } else if (sData.status === "error") {
+                stepClass = "error";
+                stepIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x" aria-hidden="true" focusable="false"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>`;
+            } else if (sData.status === "cancelled") {
+                stepClass = "cancelled";
+                stepIcon = "⊘";
+            } else if (sData.status === "skipped") {
+                stepClass = "skipped";
+                stepIcon = "—";
+            }
+
+            const effectiveStepMsg = sData.message || (sData.status === "cancelled" ? "Abgebrochen" : "");
+            const stepMessageHtml = effectiveStepMsg
+                ? `<span class="mw-pipeline-step-msg" title="${escapeHTML(effectiveStepMsg)}">${escapeHTML(effectiveStepMsg)}</span>`
+                : "";
+            const safeStepLabel = escapeHTML(step.label);
+
+            pipelineHtml += `
+                <div class="mw-pipeline-step mw-pipeline-step--${stepClass}">
+                    <span class="mw-pipeline-step-icon" aria-hidden="true">${stepIcon}</span>
+                    <span class="mw-pipeline-step-label" title="${safeStepLabel}">${safeStepLabel}</span>
+                    ${sData.status === "running" ? `<span class="mw-pipeline-step-progress">${sData.progress}%</span>` : ""}
+                    ${stepMessageHtml}
+                </div>
+            `;
+
+            if (idx < steps.length - 1) {
+                pipelineHtml += `<div class="mw-pipeline-arrow" aria-hidden="true">➔</div>`;
+            }
+        });
+
+        pipelineHtml += `</div>`;
+    }
+
+    const safeTaskId = escapeHTML(job.id || "");
+    const safeJobName = escapeHTML(job.name || "");
+    const safeBadgeLabel = escapeHTML(badgeLabel);
+    const safeSubtitle = escapeHTML(subtitleText);
+    const disabledAttr = pendingAction ? " disabled" : "";
+
+    let actionsHtml = "";
+    if (isSecondaryStatus && secondaryCardPres) {
+        actionsHtml = secondaryCardPres.actionsHtml || "";
+    } else if (isSecondaryStatus) {
+        const secUploadBtn = (job.status === "waiting_secondary" || job.status === "paused_secondary") && job.secondary?.can_upload_now !== false
+            ? `<button type="button" class="queue-upload-now-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "upload_now" ? "Starte…" : "Jetzt hochladen"}</button>`
+            : "";
+        const secMainBtn = job.status === "auth_required"
+            ? `<button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "retry" ? "Einreihen…" : "Upload wiederholen"}</button>`
+            : ((job.status === "paused_secondary" || job.status === "pausing_secondary")
+                ? `<button type="button" class="queue-resume-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "resume" ? "Setze fort…" : "Fortsetzen"}</button>`
+                : `<button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>`);
+        actionsHtml = `
+            <div class="queue-card-actions">
+                ${secUploadBtn}
+                ${secMainBtn}
+                <button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>
+            </div>
+        `;
+    } else if (job.status === "queued" || job.status === "running") {
+        actionsHtml = `
+            <div class="queue-card-actions">
+                <button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>
+                <button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>
+            </div>
+        `;
+    } else if (job.status === "pausing" || job.status === "paused") {
+        actionsHtml = `
+            <div class="queue-card-actions">
+                <button type="button" class="queue-resume-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "resume" ? "Setze fort…" : "Fortsetzen"}</button>
+                <button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>
+            </div>
+        `;
+    } else if (job.status === "cancelling") {
+        actionsHtml = `
+            <div class="queue-card-actions">
+                <button type="button" class="btn-secondary queue-action-btn" disabled>Wird abgebrochen…</button>
+            </div>
+        `;
+    } else if ((job.status === "error" || job.status === "cancelled") && !["normalize", "youtube", "youtube_merge", "youtube_subscription_check"].includes(job.type)) {
+        const retryLabel = job.secondary && job.secondary.can_retry_secondary_only ? "Upload wiederholen" : "Task wiederholen";
+        actionsHtml = `
+            <div class="queue-card-actions">
+                <button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> ${pendingAction === "retry" ? "Einreihen…" : retryLabel}
+                </button>
+            </div>
+        `;
+    }
+
+    const card = document.createElement("div");
+    card.className = "queue-card" + (isSecondaryStatus ? " mw-queue-card-secondary" : "");
+    if (typeof card.setAttribute === "function") {
+        card.setAttribute("data-task-id", String(job.id || ""));
+        card.setAttribute("data-job-status", String(job.status || ""));
+    }
+
+    card.innerHTML = `
+        <div class="mw-queue-card-head">
+            <strong class="mw-queue-card-title" title="${safeJobName}">${safeJobName}</strong>
+            <span class="mw-queue-status-badge mw-queue-status-badge--${badgeTone}" role="img" aria-label="${safeBadgeLabel}" title="${safeBadgeLabel}">${badgeSvg}</span>
+        </div>
+        <div class="mw-queue-card-sub">${safeSubtitle}</div>
+        ${progressHtml}
+        ${pipelineHtml}
+        ${actionsHtml}
+    `;
+    return card;
+}
 
 function renderQueue(jobs, secondaryLane) {
     const list = document.getElementById("queue-list");
@@ -11588,33 +12093,6 @@ function renderQueue(jobs, secondaryLane) {
         }
     }
 
-    if (secondaryBarEl && typeof renderQueueSecondaryBar === "function") {
-        renderQueueSecondaryBar(secondaryBarEl, currentQueueSecondaryLane, currentQueueJobs, {
-            busyAction: queueSecondaryBarBusy,
-            errorText: queueSecondaryBarError,
-            escapeHtml: escapeHTML,
-            onTogglePause: (nextPaused) => runSecondaryLaneAction(
-                "pause",
-                "/api/queue/secondary-pause",
-                { paused: Boolean(nextPaused) },
-                nextPaused ? "Fehler beim Pausieren der Uploads auf sekundäre Speicherziele" : "Fehler beim Fortsetzen der Uploads auf sekundäre Speicherziele"
-            ),
-            onUploadAll: () => runSecondaryLaneAction(
-                "upload_all",
-                "/api/queue/upload-now",
-                { all_waiting: true },
-                "Fehler beim sofortigen Start aller Uploads auf sekundäre Speicherziele"
-            ),
-            onOpenSettings: () => {
-                if (typeof window !== "undefined" && typeof window.closeQueue === "function") {
-                    window.closeQueue();
-                }
-                openSettingsSection("settings-secondary-upload-section");
-                focusSettingsField("settings-secondary-upload-mode");
-            }
-        });
-    }
-
     if (typeof computeQueueBadgeState === "function" && typeof applyQueueBadgeState === "function") {
         applyQueueBadgeState(badge, headerBadge, computeQueueBadgeState(currentQueueJobs, isQueueJobActive));
     } else {
@@ -11643,287 +12121,149 @@ function renderQueue(jobs, secondaryLane) {
         });
     }
 
+    const reversedJobs = [...currentQueueJobs].reverse();
+    const waitingSecondaryJobs = reversedJobs.filter(j => j && j.status === "waiting_secondary");
+    if (waitingSecondaryJobs.length === 0) {
+        waitingSecondaryGroupExpanded = false;
+    }
+
+    const renderSig = buildQueueRenderSignatureSafe({
+        jobs: currentQueueJobs,
+        secondaryLane: currentQueueSecondaryLane,
+        pendingActions: pendingQueueActions,
+        secondaryBarBusy: queueSecondaryBarBusy,
+        secondaryBarError: queueSecondaryBarError,
+        waitingGroupExpanded: waitingSecondaryGroupExpanded,
+        storageTargets: currentSettings?.storage_targets,
+    });
+
+    const listHasRenderedContent = Boolean(
+        list && (
+            (Array.isArray(list.children) ? list.children.length > 0 : Boolean(list.childNodes && list.childNodes.length > 0))
+            || Boolean(list.innerHTML)
+        )
+    );
+    if (list && lastRenderedQueueListEl === list && lastQueueRenderSignature === renderSig && listHasRenderedContent) {
+        return;
+    }
+
+    const focusDescriptor = captureQueuePanelFocus(secondaryBarEl, list);
+
+    if (secondaryBarEl && typeof renderQueueSecondaryBar === "function") {
+        renderQueueSecondaryBar(secondaryBarEl, currentQueueSecondaryLane, currentQueueJobs, {
+            busyAction: queueSecondaryBarBusy,
+            errorText: queueSecondaryBarError,
+            escapeHtml: escapeHTML,
+            onTogglePause: (nextPaused) => runSecondaryLaneAction(
+                "pause",
+                "/api/queue/secondary-pause",
+                { paused: Boolean(nextPaused) },
+                nextPaused ? "Fehler beim Pausieren der Uploads auf sekundäre Speicherziele" : "Fehler beim Fortsetzen der Uploads auf sekundäre Speicherziele"
+            ),
+            onUploadAll: () => runSecondaryLaneAction(
+                "upload_all",
+                "/api/queue/upload-now",
+                { all_waiting: true },
+                "Fehler beim sofortigen Start aller Uploads auf sekundäre Speicherziele"
+            ),
+            onOpenSettings: () => {
+                if (typeof window !== "undefined" && typeof window.closeQueue === "function") {
+                    window.closeQueue();
+                }
+                openSettingsSection("settings-secondary-upload-section");
+                focusSettingsField("settings-secondary-upload-mode");
+            }
+        });
+    }
+
+    if (!list) return;
+
     if (currentQueueJobs.length === 0) {
-        list.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding: 30px;">Keine Aufgaben in der Warteschlange.</div>`;
+        list.innerHTML = `<div class="mw-queue-empty">Keine Aufgaben in der Warteschlange.</div>`;
+        lastQueueRenderSignature = renderSig;
+        lastRenderedQueueListEl = list;
+        restoreQueuePanelFocus(focusDescriptor, secondaryBarEl, list);
         return;
     }
 
     list.innerHTML = "";
 
-    // Sort so newest is at the top
-    [...currentQueueJobs].reverse().forEach(job => {
-        const pendingAction = pendingQueueActions.get(job.id);
-        const isSecondaryStatus = isQueueJobSecondary(job.status);
-        let statusColor = "var(--text-muted)";
-        let icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clock" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--text-muted);"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`;
-        let statusLabel = "Wartet";
-        let secondaryCardPres = null;
+    const useWaitingGroup = waitingSecondaryJobs.length >= 2;
+    let waitingGroupInserted = false;
 
-        if (isSecondaryStatus) {
-            if (typeof buildSecondaryQueueCardPresentation === "function") {
-                secondaryCardPres = buildSecondaryQueueCardPresentation(job, { pendingAction: pendingAction || "", escapeHtml: escapeHTML });
-                statusColor = secondaryCardPres.statusColor;
-                statusLabel = secondaryCardPres.statusLabel;
-                icon = secondaryCardPres.icon;
-            } else {
-                statusLabel = job.status === "auth_required"
-                    ? "Anmeldung erforderlich"
-                    : (job.status === "pausing_secondary" ? "Hauptspur fertig · Pausiert nach aktuellem Schritt…" : "Hauptspur fertig");
-                statusColor = job.status === "auth_required"
-                    ? "var(--danger)"
-                    : (job.status === "uploading_secondary" ? "var(--accent)" : (job.status === "paused_secondary" || job.status === "pausing_secondary" ? "var(--warning)" : "var(--text-muted)"));
+    reversedJobs.forEach(job => {
+        if (!job) return;
+        if (useWaitingGroup && job.status === "waiting_secondary") {
+            if (waitingGroupInserted) return;
+            waitingGroupInserted = true;
+
+            const summary = buildWaitingSecondaryGroupSummarySafe(waitingSecondaryJobs);
+            const groupEl = document.createElement("div");
+            groupEl.className = "mw-queue-waiting-group";
+            if (typeof groupEl.setAttribute === "function") {
+                groupEl.setAttribute("data-waiting-count", String(summary.count));
             }
-        }
-        else if (job.status === "running") {
-            statusColor = "var(--accent)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--accent); animation: spin 2s linear infinite;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
-            statusLabel = "Läuft";
-        }
-        else if (job.status === "pausing") {
-            statusColor = "var(--warning)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pause-circle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/></svg>`;
-            statusLabel = "Pausiert nach Schritt";
-        }
-        else if (job.status === "paused") {
-            statusColor = "var(--warning)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pause-circle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/></svg>`;
-            statusLabel = "Pausiert";
-        }
-        else if (job.status === "cancelling") {
-            statusColor = "var(--danger)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--danger); animation: spin 2s linear infinite;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
-            statusLabel = "Bricht ab…";
-        }
-        else if (job.status === "cancelled") {
-            statusColor = "var(--text-muted)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-ban" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--text-muted);"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>`;
-            statusLabel = "Abgebrochen";
-        }
-        else if (job.status === "done") {
-            statusColor = "var(--success)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--success);"><polyline points="20 6 9 17 4 12"/></svg>`;
-            statusLabel = "Abgeschlossen";
-        }
-        else if (job.status === "warning") {
-            statusColor = "var(--warning)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-triangle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>`;
-            statusLabel = "Warnung";
-        }
-        else if (job.status === "conflict") {
-            statusColor = "var(--warning)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-circle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`;
-            statusLabel = "Konflikt";
-        }
-        else if (job.status === "skipped") {
-            statusColor = "var(--text-muted)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minus" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--text-muted);"><line x1="5" x2="19" y1="12" y2="12"/></svg>`;
-            statusLabel = "Übersprungen";
-        }
-        else if (job.status === "partial") {
-            statusColor = "var(--warning)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-alert-triangle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>`;
-            statusLabel = "Teilweise";
-        }
-        else if (job.status === "error" || job.status === "failed") {
-            statusColor = "var(--danger)";
-            icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--danger);"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>`;
-            statusLabel = "Fehlgeschlagen";
-        }
 
-        let progressHtml = "";
-        const showSecondaryProgress = isSecondaryStatus && (secondaryCardPres ? secondaryCardPres.showProgress : job.status !== "auth_required");
-        if (
-            showSecondaryProgress ||
-            job.status === "running" ||
-            job.status === "queued" ||
-            job.status === "done" ||
-            job.status === "pausing" ||
-            job.status === "paused" ||
-            job.status === "cancelling"
-        ) {
-            const displayProgress = job.progress || 0;
-            const animateBar = isSecondaryStatus
-                ? (secondaryCardPres ? secondaryCardPres.animateProgress : job.status === "uploading_secondary")
-                : (job.status === "running");
-            const isAnimated = animateBar ? "animation: pulse 2s infinite;" : "";
-            progressHtml = `
-                <div style="background:var(--bg-dark); height:8px; border-radius:4px; margin-top:10px; overflow:hidden;">
-                    <div style="background:${statusColor}; height:100%; width:${displayProgress}%; transition:width 0.3s; ${isAnimated}"></div>
-                </div>
+            const toggleBtn = document.createElement("button");
+            toggleBtn.type = "button";
+            toggleBtn.id = "mw-queue-waiting-group-toggle";
+            toggleBtn.className = "mw-queue-waiting-group-toggle";
+            if (typeof toggleBtn.setAttribute === "function") {
+                toggleBtn.setAttribute("aria-expanded", waitingSecondaryGroupExpanded ? "true" : "false");
+                toggleBtn.setAttribute("aria-controls", "mw-queue-waiting-group-items");
+            }
+
+            const waitBadgeMeta = getQueueStatusBadgeMetaSafe("waiting_secondary");
+            const waitBadgeSvg = renderQueueStatusBadgeSvgSafe(waitBadgeMeta.iconName, false);
+            const chevronSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down mw-queue-waiting-group-chevron" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg>`;
+            toggleBtn.innerHTML = `
+                <span class="mw-queue-status-badge mw-queue-status-badge--waiting" aria-hidden="true">${waitBadgeSvg}</span>
+                <span class="mw-queue-waiting-group-text">
+                    <span class="mw-queue-waiting-group-title">${escapeHTML(summary.title)}</span>
+                    <span class="mw-queue-waiting-group-reason">${escapeHTML(summary.reasonSummary)}</span>
+                </span>
+                ${chevronSvg}
             `;
-        }
 
-        let pipelineHtml = "";
-        if (job.pipeline) {
-            const steps = [
-                { key: "metadata", label: "Metadaten" },
-                { key: "convert", label: "Konvertierung" }
-            ];
+            const itemsWrap = document.createElement("div");
+            itemsWrap.id = "mw-queue-waiting-group-items";
+            itemsWrap.className = "mw-queue-waiting-group-items" + (waitingSecondaryGroupExpanded ? "" : " hidden");
 
-            // Dynamically add storage targets from settings or fallback to pipeline keys
-            if (currentSettings && currentSettings.storage_targets) {
-                currentSettings.storage_targets.forEach(target => {
-                    const t_id = target.id;
-                    if (job.pipeline[t_id]) {
-                        let label = target.name || t_id;
-                        if (t_id === "nas") label = "Auf NAS speichern";
-                        else if (t_id === "pcloud") label = "Auf pCloud speichern";
-                        steps.push({ key: t_id, label: label });
-                    }
+            waitingSecondaryJobs.forEach(wJob => {
+                itemsWrap.appendChild(buildQueueCardElement(wJob));
+            });
+
+            toggleBtn.addEventListener("click", () => {
+                waitingSecondaryGroupExpanded = !waitingSecondaryGroupExpanded;
+                if (typeof toggleBtn.setAttribute === "function") {
+                    toggleBtn.setAttribute("aria-expanded", waitingSecondaryGroupExpanded ? "true" : "false");
+                }
+                if (itemsWrap.classList) {
+                    if (waitingSecondaryGroupExpanded) itemsWrap.classList.remove("hidden");
+                    else itemsWrap.classList.add("hidden");
+                }
+                lastQueueRenderSignature = buildQueueRenderSignatureSafe({
+                    jobs: currentQueueJobs,
+                    secondaryLane: currentQueueSecondaryLane,
+                    pendingActions: pendingQueueActions,
+                    secondaryBarBusy: queueSecondaryBarBusy,
+                    secondaryBarError: queueSecondaryBarError,
+                    waitingGroupExpanded: waitingSecondaryGroupExpanded,
+                    storageTargets: currentSettings?.storage_targets,
                 });
-            }
-
-            // Fallback for targets in pipeline not present in storage_targets
-            Object.keys(job.pipeline).forEach(key => {
-                if (key !== "metadata" && key !== "convert" && key !== "local" && !steps.some(s => s.key === key)) {
-                    let fallbackLabel = key;
-                    if (key === "nas") fallbackLabel = "Auf NAS speichern";
-                    else if (key === "pcloud") fallbackLabel = "Auf pCloud speichern";
-                    steps.push({ key: key, label: fallbackLabel });
-                }
             });
 
-            if (job.pipeline.local) {
-                steps.push({ key: "local", label: "In lokalen Ordner speichern" });
-            }
-
-            pipelineHtml = `<div class="pipeline-container" style="display: flex; justify-content: space-between; align-items: center; margin-top: 15px; gap: 4px; background: rgba(0,0,0,0.25); padding: 8px; border-radius: var(--radius-md); box-sizing: border-box; width: 100%;">`;
-
-            steps.forEach((step, idx) => {
-                const sData = job.pipeline[step.key];
-                if (!sData) return;
-
-                let stepColor = "rgba(255, 255, 255, 0.05)";
-                let stepIcon = "⚪";
-                let textColor = "var(--text-muted)";
-                let borderStyle = "1px solid rgba(255,255,255,0.05)";
-                let stepDimOpacity = "1";
-
-                if (sData.status === "running") {
-                    stepColor = "rgba(59, 130, 246, 0.1)";
-                    stepIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; animation: spin 2s linear infinite;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
-                    textColor = "var(--primary)";
-                    borderStyle = "1px solid rgba(59, 130, 246, 0.3)";
-                } else if (sData.status === "done") {
-                    stepColor = "rgba(16, 185, 129, 0.1)";
-                    stepIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check" style="display:inline-block; vertical-align:middle;"><polyline points="20 6 9 17 4 12"/></svg>`;
-                    textColor = "var(--success)";
-                    borderStyle = "1px solid rgba(16, 185, 129, 0.3)";
-                } else if (sData.status === "error") {
-                    stepColor = "rgba(239, 68, 68, 0.1)";
-                    stepIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x" style="display:inline-block; vertical-align:middle;"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>`;
-                    textColor = "var(--danger)";
-                    borderStyle = "1px solid rgba(239, 68, 68, 0.3)";
-                } else if (sData.status === "cancelled") {
-                    stepColor = "rgba(255, 255, 255, 0.03)";
-                    stepIcon = "⊘";
-                    textColor = "var(--text-muted)";
-                    borderStyle = "1px solid var(--border-glass)";
-                    stepDimOpacity = "0.65";
-                } else if (sData.status === "skipped") {
-                    stepColor = "rgba(255, 255, 255, 0.02)";
-                    stepIcon = "—";
-                    textColor = "rgba(255,255,255,0.15)";
-                    borderStyle = "1px solid rgba(255,255,255,0.02)";
-                }
-                const effectiveStepMsg = sData.message || (sData.status === "cancelled" ? "Abgebrochen" : "");
-                const stepMessageHtml = effectiveStepMsg
-                    ? `<span style="font-size: 8px; color: ${textColor}; opacity: 0.85; line-height: 1.1; display: block; max-width: 100%; word-break: break-word;" title="${escapeHTML(effectiveStepMsg)}">${escapeHTML(effectiveStepMsg)}</span>`
-                    : "";
-                const safeStepLabel = escapeHTML(step.label);
-
-                pipelineHtml += `
-                    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px; border-radius: var(--radius-sm); background: ${stepColor}; border: ${borderStyle}; opacity: ${stepDimOpacity}; text-align: center; box-sizing: border-box;">
-                        <span style="font-size: 13px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;">${stepIcon}</span>
-                        <span style="font-size: 9px; font-weight: 500; color: ${textColor}; white-space: normal; line-height: 1.1; word-break: break-word; max-width: 100%; display: block;" title="${safeStepLabel}">${safeStepLabel}</span>
-                        ${sData.status === "running" ? `<span style="font-size: 9px; color: ${textColor}; font-weight: bold; display: block;">${sData.progress}%</span>` : ""}
-                        ${stepMessageHtml}
-                    </div>
-                `;
-
-                if (idx < steps.length - 1) {
-                    pipelineHtml += `
-                        <div style="font-size: 9px; color: rgba(255,255,255,0.15); font-weight: bold; flex: 0 0 auto;">➔</div>
-                    `;
-                }
-            });
-
-            pipelineHtml += `</div>`;
+            groupEl.appendChild(toggleBtn);
+            groupEl.appendChild(itemsWrap);
+            list.appendChild(groupEl);
+            return;
         }
 
-        const safeTaskId = escapeHTML(job.id || "");
-        const safeJobName = escapeHTML(job.name || "");
-        const safeJobMessage = escapeHTML(job.message || "");
-        const disabledAttr = pendingAction ? " disabled" : "";
-        const secondaryMetaHtml = isSecondaryStatus && secondaryCardPres ? (secondaryCardPres.metaHtml || "") : "";
-
-        let actionsHtml = "";
-        if (isSecondaryStatus && secondaryCardPres) {
-            actionsHtml = secondaryCardPres.actionsHtml || "";
-        } else if (isSecondaryStatus) {
-            const secUploadBtn = (job.status === "waiting_secondary" || job.status === "paused_secondary") && job.secondary?.can_upload_now !== false
-                ? `<button type="button" class="queue-upload-now-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "upload_now" ? "Starte…" : "Jetzt hochladen"}</button>`
-                : "";
-            const secMainBtn = job.status === "auth_required"
-                ? `<button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "retry" ? "Einreihen…" : "Upload wiederholen"}</button>`
-                : ((job.status === "paused_secondary" || job.status === "pausing_secondary")
-                    ? `<button type="button" class="queue-resume-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "resume" ? "Setze fort…" : "Fortsetzen"}</button>`
-                    : `<button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>`);
-            actionsHtml = `
-                <div class="queue-card-actions">
-                    ${secUploadBtn}
-                    ${secMainBtn}
-                    <button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>
-                </div>
-            `;
-        } else if (job.status === "queued" || job.status === "running") {
-            actionsHtml = `
-                <div class="queue-card-actions">
-                    <button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>
-                    <button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>
-                </div>
-            `;
-        } else if (job.status === "pausing" || job.status === "paused") {
-            actionsHtml = `
-                <div class="queue-card-actions">
-                    <button type="button" class="queue-resume-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "resume" ? "Setze fort…" : "Fortsetzen"}</button>
-                    <button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>
-                </div>
-            `;
-        } else if (job.status === "cancelling") {
-            actionsHtml = `
-                <div class="queue-card-actions">
-                    <button type="button" class="btn-secondary queue-action-btn" disabled>Wird abgebrochen…</button>
-                </div>
-            `;
-        } else if ((job.status === "error" || job.status === "cancelled") && !["normalize", "youtube", "youtube_merge", "youtube_subscription_check"].includes(job.type)) {
-            const retryLabel = job.secondary && job.secondary.can_retry_secondary_only ? "Upload wiederholen" : "Task wiederholen";
-            actionsHtml = `
-                <div class="queue-card-actions">
-                    <button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> ${pendingAction === "retry" ? "Einreihen…" : retryLabel}
-                    </button>
-                </div>
-            `;
-        }
-
-        const card = document.createElement("div");
-        card.className = "queue-card" + (isSecondaryStatus ? " mw-queue-card-secondary" : "");
-        card.style.cssText = "background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: var(--radius-lg); padding: 15px;";
-
-        card.innerHTML = `
-            <div style="display:flex; justify-content:space-between; margin-bottom:5px; align-items: center;">
-                <strong style="font-size:14px; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:10px; display:inline-flex; align-items:center; gap: 6px;">${icon} ${safeJobName}</strong>
-                <span style="font-size:12px; color:${statusColor}; text-transform:uppercase; font-weight:600;">${statusLabel}</span>
-            </div>
-            <div style="font-size:12px; color:var(--text-muted); margin-left: 20px;">${safeJobMessage}</div>
-            ${secondaryMetaHtml}
-            ${progressHtml}
-            ${pipelineHtml}
-            ${actionsHtml}
-        `;
-        list.appendChild(card);
+        list.appendChild(buildQueueCardElement(job));
     });
+
+    lastQueueRenderSignature = renderSig;
+    lastRenderedQueueListEl = list;
 
     // Registriere Klick-Handler für Queue-Aktionsbuttons
     list.querySelectorAll(".queue-upload-now-btn").forEach(btn => {
@@ -11960,6 +12300,8 @@ function renderQueue(jobs, secondaryLane) {
             return runQueueAction(taskId, "retry", "/api/queue/retry", "Fehler beim Wiederholen");
         });
     });
+
+    restoreQueuePanelFocus(focusDescriptor, secondaryBarEl, list);
 }
 
 function setupNasFolderAutocomplete(inputId, dropdownId, loadBtnId, destSelectId) {

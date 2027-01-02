@@ -73,7 +73,7 @@ export function prepareSeriesPayload(selectedShow, basePayload) {
     return payload;
 }
 
-export { createSeriesWizard, initSeriesWizard, openSeriesWizard } from './series_wizard.js?v=178';
+export { createSeriesWizard, initSeriesWizard, openSeriesWizard } from './series_wizard.js?v=179';
 export {
     initTagSettingsUI,
     renderTagSettingsUI,
@@ -81,14 +81,24 @@ export {
     normalizeTagProfilesForSave,
     normalizeQuickTagsForSave,
     mergeImportedEmbyTagProfiles,
-} from './tags_settings_ui.js?v=178';
-export { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=178';
-export { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport } from './tags_batch_ui.js?v=178';
+} from './tags_settings_ui.js?v=179';
+export { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=179';
+export { initTagsBatchUI, openTagsBatchModal, closeTagsBatchModal, isTagsBatchModalOpen, renderTagsBatchPreview, renderTagsBatchApplyReport } from './tags_batch_ui.js?v=179';
 export {
     SECONDARY_JOB_STATUSES,
+    QUEUE_PROGRESS_ALLOWLIST,
+    QUEUE_PIPELINE_ALLOWLIST,
+    WAITING_SECONDARY_FALLBACK_REASON,
     isSecondaryJobStatus,
     isActiveSecondaryUploadStatus,
     isCalmSecondaryStatus,
+    shouldShowQueueProgress,
+    shouldShowQueuePipeline,
+    getQueueStatusBadgeMeta,
+    renderQueueStatusBadgeSvg,
+    buildQueueSubtitleText,
+    buildWaitingSecondaryGroupSummary,
+    buildQueueRenderSignature,
     normalizeSecondaryUploadSettings,
     formatSecondaryUploadModeSummary,
     formatSecondaryUploadWizardHint,
@@ -100,4 +110,4 @@ export {
     applyQueueBadgeState,
     buildSecondaryQueueCardPresentation,
     renderQueueSecondaryBar,
-} from './secondary_queue_ui.js?v=178';
+} from './secondary_queue_ui.js?v=179';

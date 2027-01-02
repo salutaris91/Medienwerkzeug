@@ -48,6 +48,42 @@
     --bg-input-focus: #3f3f46;
     --bg-hover: var(--bg-input-focus);
     --bg-sticky: #18181b;
+
+    /* ROADMAP #138: Queue UI Tokens (Dark Default / Deep Space) */
+    --queue-btn-bg: #27272a;
+    --queue-btn-bg-hover: #3f3f46;
+    --queue-btn-border: #71717a;
+    --queue-danger-fg: #fca5a5;
+    --queue-danger-border: #f87171;
+    --queue-focus-ring: #60a5fa;
+    --queue-track-bg: #27272a;
+    --queue-bar-active: #60a5fa;
+    --queue-status-done-bg: #064e3b;
+    --queue-status-done-fg: #6ee7b7;
+    --queue-status-done-border: #34d399;
+    --queue-status-active-bg: #1e3a5f;
+    --queue-status-active-fg: #93c5fd;
+    --queue-status-active-border: #60a5fa;
+    --queue-status-waiting-bg: #451a03;
+    --queue-status-waiting-fg: #fcd34d;
+    --queue-status-waiting-border: #f59e0b;
+    --queue-status-neutral-bg: #27272a;
+    --queue-status-neutral-fg: #cbd5e1;
+    --queue-status-neutral-border: #71717a;
+    --queue-status-error-bg: #450a0a;
+    --queue-status-error-fg: #fca5a5;
+    --queue-status-error-border: #f87171;
+    --queue-group-bg: #202026;
+    --queue-group-bg-hover: #2c2c35;
+    --queue-group-border: #f59e0b;
+    --queue-pipeline-bg: #111115;
+    --queue-pipeline-arrow: #94a3b8;
+    --queue-pipeline-pending-bg: #202026;
+    --queue-pipeline-pending-fg: #cbd5e1;
+    --queue-pipeline-pending-border: #71717a;
+    --queue-pipeline-skipped-bg: #1a1a20;
+    --queue-pipeline-skipped-fg: #a1a1aa;
+    --queue-pipeline-skipped-border: #71717a;
 }
 
 /* ==========================================================================
@@ -105,6 +141,21 @@ body.theme-nordic-slate {
     --bg-input-focus: rgba(0, 0, 0, 0.35);
     --bg-hover: var(--bg-input-focus);
     --bg-sticky: #151f34;
+    --queue-btn-bg: #1e293b;
+    --queue-btn-bg-hover: #334155;
+    --queue-btn-border: #64748b;
+    --queue-focus-ring: #38bdf8;
+    --queue-track-bg: #0f172a;
+    --queue-status-neutral-bg: #1e293b;
+    --queue-status-neutral-border: #64748b;
+    --queue-group-bg: #1a253b;
+    --queue-group-bg-hover: #24324e;
+    --queue-pipeline-bg: #0f172a;
+    --queue-pipeline-pending-bg: #1e293b;
+    --queue-pipeline-pending-border: #64748b;
+    --queue-pipeline-skipped-bg: #172133;
+    --queue-pipeline-skipped-fg: #94a3b8;
+    --queue-pipeline-skipped-border: #64748b;
 }
 
 /* Amber Warmth */
@@ -129,6 +180,29 @@ body.theme-amber-warmth {
     --bg-input-focus: rgba(0, 0, 0, 0.35);
     --bg-hover: var(--bg-input-focus);
     --bg-sticky: #1e1510;
+    --queue-btn-bg: #2e1f19;
+    --queue-btn-bg-hover: #3f2b23;
+    --queue-btn-border: #9a7b5c;
+    --queue-focus-ring: #38bdf8;
+    --queue-track-bg: #160e0b;
+    --queue-bar-active: #38bdf8;
+    --queue-status-active-bg: #0c2d48;
+    --queue-status-active-fg: #7dd3fc;
+    --queue-status-active-border: #38bdf8;
+    --queue-status-waiting-fg: #fde68a;
+    --queue-status-neutral-bg: #2e1f19;
+    --queue-status-neutral-fg: #e2c9a6;
+    --queue-status-neutral-border: #9a7b5c;
+    --queue-group-bg: #281a14;
+    --queue-group-bg-hover: #35231b;
+    --queue-pipeline-bg: #160e0b;
+    --queue-pipeline-arrow: #c8a47a;
+    --queue-pipeline-pending-bg: #2a1c16;
+    --queue-pipeline-pending-fg: #e2c9a6;
+    --queue-pipeline-pending-border: #9a7b5c;
+    --queue-pipeline-skipped-bg: #231712;
+    --queue-pipeline-skipped-fg: #c8a47a;
+    --queue-pipeline-skipped-border: #9a7b5c;
 }
 
 /* Apple Obsidian (Schwarz) */
@@ -153,6 +227,19 @@ body.theme-apple-black {
     --bg-input-focus: rgba(255, 255, 255, 0.08);
     --bg-hover: var(--bg-input-focus);
     --bg-sticky: #131314;
+    --queue-btn-bg: #1f1f22;
+    --queue-btn-bg-hover: #2e2e33;
+    --queue-btn-border: #6e6e73;
+    --queue-track-bg: #26262a;
+    --queue-status-neutral-bg: #1f1f22;
+    --queue-status-neutral-border: #6e6e73;
+    --queue-group-bg: #19191c;
+    --queue-group-bg-hover: #242429;
+    --queue-pipeline-bg: #0a0a0b;
+    --queue-pipeline-pending-bg: #1c1c1f;
+    --queue-pipeline-pending-border: #6e6e73;
+    --queue-pipeline-skipped-bg: #161618;
+    --queue-pipeline-skipped-border: #6e6e73;
 }
 
 /* Superfood Light (Warm & Fruchtig) */
@@ -185,6 +272,40 @@ body.theme-superfood-light {
     --warning-strong-hover: #92400e;
     --warning-border: #92400e;
     --text-on-warning: #ffffff;
+    --queue-btn-bg: #ffffff;
+    --queue-btn-bg-hover: #e9d8c9;
+    --queue-btn-border: #526980;
+    --queue-danger-fg: #991b1b;
+    --queue-danger-border: #b91c1c;
+    --queue-focus-ring: #1b3456;
+    --queue-track-bg: #dfcbb9;
+    --queue-bar-active: #1b3456;
+    --queue-status-done-bg: #dcfce7;
+    --queue-status-done-fg: #065f46;
+    --queue-status-done-border: #047857;
+    --queue-status-active-bg: #dbeafe;
+    --queue-status-active-fg: #1b3456;
+    --queue-status-active-border: #1d4ed8;
+    --queue-status-waiting-bg: #fef3c7;
+    --queue-status-waiting-fg: #92400e;
+    --queue-status-waiting-border: #b45309;
+    --queue-status-neutral-bg: #e7e5e4;
+    --queue-status-neutral-fg: #334155;
+    --queue-status-neutral-border: #57534e;
+    --queue-status-error-bg: #fee2e2;
+    --queue-status-error-fg: #991b1b;
+    --queue-status-error-border: #b91c1c;
+    --queue-group-bg: #ffffff;
+    --queue-group-bg-hover: #efe0d2;
+    --queue-group-border: #b45309;
+    --queue-pipeline-bg: #ead8c8;
+    --queue-pipeline-arrow: #475569;
+    --queue-pipeline-pending-bg: #ffffff;
+    --queue-pipeline-pending-fg: #334155;
+    --queue-pipeline-pending-border: #64748b;
+    --queue-pipeline-skipped-bg: #f5ede6;
+    --queue-pipeline-skipped-fg: #475569;
+    --queue-pipeline-skipped-border: #64748b;
 }
 
 /* ==========================================================================
@@ -2512,6 +2633,7 @@ input[type="range"]::-moz-range-thumb:hover {
     top: 0;
     right: 0;
     width: 450px;
+    max-width: 100vw;
     height: 100%;
     background: var(--bg-card);
     backdrop-filter: blur(25px);
@@ -2533,13 +2655,13 @@ body.theme-superfood-light #queue-panel {
 
 .queue-card {
     background: var(--bg-surface);
-    border: 1px solid var(--border-glass);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
-    padding: 15px;
+    padding: 12px 14px;
 }
 
 .queue-card-actions {
-    margin-top: 12px;
+    margin-top: 10px;
     display: flex;
     justify-content: flex-end;
     align-items: center;
@@ -2548,14 +2670,23 @@ body.theme-superfood-light #queue-panel {
 }
 
 .queue-action-btn {
-    padding: 4px 10px;
+    padding: 5px 10px;
     font-size: 11px;
+    font-weight: 600;
     display: inline-flex;
     align-items: center;
     gap: 4px;
     border-radius: var(--radius-sm);
+    background: var(--queue-btn-bg);
+    color: var(--text-main);
+    border: 1px solid var(--queue-btn-border);
     cursor: pointer;
-    transition: opacity 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+    transition: opacity 0.2s ease, border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+}
+
+.queue-action-btn:hover:not(:disabled) {
+    background: var(--queue-btn-bg-hover);
+    border-color: var(--queue-focus-ring);
 }
 
 .queue-action-btn:disabled {
@@ -2564,12 +2695,401 @@ body.theme-superfood-light #queue-panel {
 }
 
 .queue-action-btn-danger {
-    color: var(--danger);
-    border-color: var(--border-light);
+    color: var(--queue-danger-fg);
+    border-color: var(--queue-danger-border);
 }
 
 .queue-action-btn-danger:hover:not(:disabled) {
-    border-color: var(--danger);
+    background: var(--queue-btn-bg-hover);
+    border-color: var(--queue-danger-border);
+}
+
+/* ==========================================================================
+   ROADMAP #138: QUEUE UI CLARITY, STATUS BADGES, WAITING GROUP & 5-THEME CONTRAST
+   ========================================================================== */
+#btn-clear-queue,
+#btn-close-queue {
+    background: var(--queue-btn-bg);
+    color: var(--text-main);
+    border: 1px solid var(--queue-btn-border);
+}
+
+#btn-clear-queue:hover:not(:disabled),
+#btn-close-queue:hover:not(:disabled) {
+    background: var(--queue-btn-bg-hover);
+    border-color: var(--queue-focus-ring);
+}
+
+#btn-clear-queue:focus-visible,
+#btn-close-queue:focus-visible,
+.queue-action-btn:focus-visible,
+.mw-queue-waiting-group-toggle:focus-visible {
+    outline: 2px solid var(--queue-focus-ring);
+    outline-offset: 2px;
+}
+
+.mw-queue-empty {
+    color: var(--text-muted);
+    text-align: center;
+    padding: 30px;
+}
+
+.mw-queue-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 4px;
+}
+
+.mw-queue-card-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--text-main);
+}
+
+.mw-queue-card-sub {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+    margin-left: 0;
+    word-break: break-word;
+}
+
+.mw-queue-status-badge {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    border: 1px solid var(--queue-status-neutral-border);
+    background: var(--queue-status-neutral-bg);
+    color: var(--queue-status-neutral-fg);
+}
+
+.mw-queue-status-badge--done {
+    background: var(--queue-status-done-bg);
+    color: var(--queue-status-done-fg);
+    border-color: var(--queue-status-done-border);
+}
+
+.mw-queue-status-badge--active {
+    background: var(--queue-status-active-bg);
+    color: var(--queue-status-active-fg);
+    border-color: var(--queue-status-active-border);
+}
+
+.mw-queue-status-badge--waiting {
+    background: var(--queue-status-waiting-bg);
+    color: var(--queue-status-waiting-fg);
+    border-color: var(--queue-status-waiting-border);
+}
+
+.mw-queue-status-badge--neutral {
+    background: var(--queue-status-neutral-bg);
+    color: var(--queue-status-neutral-fg);
+    border-color: var(--queue-status-neutral-border);
+}
+
+.mw-queue-status-badge--error {
+    background: var(--queue-status-error-bg);
+    color: var(--queue-status-error-fg);
+    border-color: var(--queue-status-error-border);
+}
+
+.mw-queue-glyph-spin {
+    animation: spin 2s linear infinite;
+}
+
+.mw-queue-progress-track {
+    background: var(--queue-track-bg);
+    height: 6px;
+    border-radius: 4px;
+    margin-top: 8px;
+    overflow: hidden;
+}
+
+.mw-queue-progress-fill {
+    height: 100%;
+    transition: width 0.3s ease;
+}
+
+.mw-pipeline-container {
+    display: flex;
+    justify-content: space-between;
+    align-items: stretch;
+    margin-top: 10px;
+    gap: 4px;
+    background: var(--queue-pipeline-bg);
+    padding: 8px;
+    border-radius: var(--radius-md);
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.mw-pipeline-step {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 3px;
+    border-radius: var(--radius-sm);
+    background: var(--queue-pipeline-pending-bg);
+    color: var(--queue-pipeline-pending-fg);
+    border: 1px solid var(--queue-pipeline-pending-border);
+    text-align: center;
+    box-sizing: border-box;
+}
+
+.mw-pipeline-step--running {
+    background: var(--queue-status-active-bg);
+    color: var(--queue-status-active-fg);
+    border-color: var(--queue-status-active-border);
+}
+
+.mw-pipeline-step--done {
+    background: var(--queue-status-done-bg);
+    color: var(--queue-status-done-fg);
+    border-color: var(--queue-status-done-border);
+}
+
+.mw-pipeline-step--error {
+    background: var(--queue-status-error-bg);
+    color: var(--queue-status-error-fg);
+    border-color: var(--queue-status-error-border);
+}
+
+.mw-pipeline-step--cancelled {
+    background: var(--queue-status-neutral-bg);
+    color: var(--queue-status-neutral-fg);
+    border-color: var(--queue-status-neutral-border);
+}
+
+.mw-pipeline-step--skipped {
+    background: var(--queue-pipeline-skipped-bg);
+    color: var(--queue-pipeline-skipped-fg);
+    border-color: var(--queue-pipeline-skipped-border);
+}
+
+.mw-pipeline-step--pending {
+    background: var(--queue-pipeline-pending-bg);
+    color: var(--queue-pipeline-pending-fg);
+    border-color: var(--queue-pipeline-pending-border);
+}
+
+.mw-pipeline-step-icon {
+    font-size: 12px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.mw-pipeline-step-label {
+    font-size: 9px;
+    font-weight: 600;
+    white-space: normal;
+    line-height: 1.15;
+    word-break: break-word;
+    max-width: 100%;
+    display: block;
+}
+
+.mw-pipeline-step-progress {
+    font-size: 9px;
+    font-weight: 700;
+    display: block;
+}
+
+.mw-pipeline-step-msg {
+    font-size: 8px;
+    line-height: 1.15;
+    display: block;
+    max-width: 100%;
+    word-break: break-word;
+}
+
+.mw-pipeline-arrow {
+    font-size: 9px;
+    color: var(--queue-pipeline-arrow);
+    font-weight: 700;
+    flex: 0 0 auto;
+    align-self: center;
+}
+
+.mw-queue-waiting-group {
+    background: var(--queue-group-bg);
+    border: 1px solid var(--queue-group-border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+}
+
+.mw-queue-waiting-group-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+    background: var(--queue-group-bg);
+    color: var(--text-main);
+    border: 0;
+    text-align: left;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    transition: background-color 0.2s ease;
+}
+
+.mw-queue-waiting-group-toggle:hover {
+    background: var(--queue-group-bg-hover);
+}
+
+.mw-queue-waiting-group-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.mw-queue-waiting-group-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-main);
+    line-height: 1.3;
+}
+
+.mw-queue-waiting-group-reason {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.35;
+    word-break: break-word;
+}
+
+.mw-queue-waiting-group-chevron {
+    flex-shrink: 0;
+    color: var(--text-main);
+    transition: transform 0.2s ease;
+}
+
+.mw-queue-waiting-group-toggle[aria-expanded="true"] .mw-queue-waiting-group-chevron {
+    transform: rotate(180deg);
+}
+
+.mw-queue-waiting-group-items {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px 10px 10px;
+    border-top: 1px solid var(--border-light);
+}
+
+.mw-queue-waiting-group-items.hidden {
+    display: none;
+}
+
+@media (max-width: 640px) {
+    #queue-panel {
+        width: 100vw;
+        max-width: 100vw;
+    }
+    .queue-action-btn,
+    #mw-queue-waiting-group-toggle,
+    #btn-clear-queue,
+    #btn-close-queue {
+        min-height: 36px;
+    }
+    #btn-close-queue {
+        min-width: 36px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mw-queue-glyph-spin,
+    .mw-queue-progress-fill,
+    .mw-queue-waiting-group-chevron {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+@media (forced-colors: active) {
+    #queue-panel,
+    .queue-card,
+    .mw-queue-waiting-group,
+    .mw-pipeline-container {
+        background: Canvas;
+        color: CanvasText;
+        border: 1px solid CanvasText;
+        forced-color-adjust: auto;
+    }
+    .mw-queue-card-title,
+    .mw-queue-card-sub,
+    .mw-queue-empty,
+    .mw-queue-waiting-group-title,
+    .mw-queue-waiting-group-reason,
+    .mw-pipeline-arrow {
+        color: CanvasText;
+    }
+    #btn-clear-queue,
+    #btn-close-queue,
+    .queue-action-btn,
+    .queue-action-btn-danger,
+    .mw-queue-waiting-group-toggle {
+        background: ButtonFace;
+        color: ButtonText;
+        border: 1px solid ButtonBorder;
+        forced-color-adjust: auto;
+    }
+    .queue-action-btn:disabled {
+        background: ButtonFace;
+        color: GrayText;
+        border: 1px solid ButtonBorder;
+    }
+    .mw-queue-status-badge,
+    .mw-queue-status-badge--done,
+    .mw-queue-status-badge--waiting,
+    .mw-queue-status-badge--neutral,
+    .mw-pipeline-step,
+    .mw-pipeline-step--done,
+    .mw-pipeline-step--cancelled,
+    .mw-pipeline-step--skipped,
+    .mw-pipeline-step--pending {
+        background: Canvas;
+        color: CanvasText;
+        border: 1px solid CanvasText;
+    }
+    .mw-queue-status-badge--active,
+    .mw-queue-status-badge--error,
+    .mw-pipeline-step--running,
+    .mw-pipeline-step--error {
+        background: Highlight;
+        color: HighlightText;
+        border: 1px solid CanvasText;
+    }
+    .mw-queue-progress-track {
+        background: Canvas;
+        border: 1px solid CanvasText;
+    }
+    .mw-queue-progress-fill {
+        background: Highlight;
+    }
+    #btn-clear-queue:focus-visible,
+    #btn-close-queue:focus-visible,
+    .queue-action-btn:focus-visible,
+    .mw-queue-waiting-group-toggle:focus-visible {
+        outline-color: Highlight;
+    }
 }
 
 
