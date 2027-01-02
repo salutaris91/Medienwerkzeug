@@ -3,6 +3,8 @@ import time
 import os
 import signal
 import threading
+from collections import deque
+from contextlib import contextmanager
 from gui.core.helpers import log_message
 from gui.core.jobs import (
     JobCancelledError,
@@ -14,13 +16,43 @@ from gui.core.jobs import (
     unregister_job_process,
 )
 
+_retry_policy_local = threading.local()
 
-def run_with_retries_and_timeout(cmd, max_attempts=3, timeout_sec=300, line_callback=None, task_id=None):
+
+@contextmanager
+def bind_retry_policy(should_retry_fn):
+    """Bind a per-thread retry predicate for callers preserving a 4-arg run_with_retries_and_timeout call."""
+    prev = getattr(_retry_policy_local, "should_retry_fn", None)
+    _retry_policy_local.should_retry_fn = should_retry_fn
+    try:
+        yield
+    finally:
+        if prev is None:
+            if hasattr(_retry_policy_local, "should_retry_fn"):
+                delattr(_retry_policy_local, "should_retry_fn")
+        else:
+            _retry_policy_local.should_retry_fn = prev
+
+
+def run_with_retries_and_timeout(
+    cmd,
+    max_attempts=3,
+    timeout_sec=300,
+    line_callback=None,
+    task_id=None,
+    should_retry_fn=None,
+):
     """
     Führt cmd aus, fängt Timeouts ab, terminiert Prozesse sauber und macht Retries mit Backoff.
     line_callback(str) -> wird pro stdout-Zeile aufgerufen.
+    should_retry_fn(output_text: str) -> False bricht nach Fehlschlag sofort ohne weitere Retries ab.
     """
     job_id = resolve_job_id(task_id)
+    eff_should_retry = (
+        should_retry_fn
+        if callable(should_retry_fn)
+        else getattr(_retry_policy_local, "should_retry_fn", None)
+    )
 
     for attempt in range(1, max_attempts + 1):
         check_cancelled(job_id)
@@ -37,6 +69,8 @@ def run_with_retries_and_timeout(cmd, max_attempts=3, timeout_sec=300, line_call
                 time.sleep(wait_sec)
 
         process = None
+        head_lines = []
+        tail_lines = deque(maxlen=150)
         try:
             process = subprocess.Popen(
                 cmd,
@@ -54,6 +88,10 @@ def run_with_retries_and_timeout(cmd, max_attempts=3, timeout_sec=300, line_call
                     for line in iter(proc.stdout.readline, ''):
                         if not line:
                             break
+                        if len(head_lines) < 50:
+                            head_lines.append(line)
+                        else:
+                            tail_lines.append(line)
                         if cb:
                             try:
                                 cb(line)
@@ -91,6 +129,14 @@ def run_with_retries_and_timeout(cmd, max_attempts=3, timeout_sec=300, line_call
                 return True
             else:
                 log_message(f"❌ Befehl fehlgeschlagen mit Returncode {process.returncode} in Versuch {attempt}.")
+                if callable(eff_should_retry):
+                    collected_output = "".join(head_lines) + "".join(tail_lines)
+                    try:
+                        allow_retry = bool(eff_should_retry(collected_output))
+                    except Exception:
+                        allow_retry = True
+                    if not allow_retry:
+                        return False
 
         except JobCancelledError:
             raise

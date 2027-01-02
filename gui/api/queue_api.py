@@ -995,13 +995,19 @@ def handle_api_process():
 
 @queue_api.route('/queue', methods=['GET', 'POST'])
 def handle_api_queue():
-    from gui.core.jobs import get_all_jobs, extract_group_job_renamed_root_files
+    from gui.core.jobs import (
+        build_secondary_queue_metadata,
+        extract_group_job_renamed_root_files,
+        get_all_jobs,
+    )
     all_jobs = get_all_jobs()
+    secondary_lane, per_job_secondary = build_secondary_queue_metadata(all_jobs)
     jobs_list = []
     for j in all_jobs:
+        jid = j.get("id", "")
         params = j.get("params") or {}
         job_item = {
-            "id": j.get("id", ""),
+            "id": jid,
             "type": j.get("type", "unknown"),
             "name": j.get("name", ""),
             "status": j.get("status", "unknown"),
@@ -1018,9 +1024,11 @@ def handle_api_queue():
                 job_item["renamed_files"] = renamed_files
         if j.get("paused_from") is not None:
             job_item["paused_from"] = j.get("paused_from")
+        if jid in per_job_secondary:
+            job_item["secondary"] = per_job_secondary[jid]
         jobs_list.append(job_item)
     jobs_list.sort(key=lambda x: x.get("timestamp", 0))
-    return jsonify({"jobs": jobs_list})
+    return jsonify({"jobs": jobs_list, "secondary_lane": secondary_lane})
 
 
 def _extract_task_id_from_request():
@@ -1105,3 +1113,45 @@ def handle_api_queue_retry():
         return jsonify({"status": "error", "message": info}), code
 
     return jsonify({"status": "success"})
+
+
+@queue_api.route('/queue/upload-now', methods=['POST'])
+@queue_api.route('/queue-upload-now', methods=['POST'])
+def handle_api_queue_upload_now():
+    raw = request.get_json(silent=True)
+    if raw is None or not isinstance(raw, dict):
+        return jsonify({"status": "error", "message": "Invalid JSON body (object expected)"}), 400
+
+    all_waiting = raw.get("all_waiting", False)
+    if not isinstance(all_waiting, bool):
+        return jsonify({"status": "error", "message": "Boolean 'all_waiting' expected"}), 400
+
+    from gui.core.jobs import trigger_secondary_upload_now
+
+    if all_waiting:
+        ok, code, info = trigger_secondary_upload_now(all_waiting=True)
+    else:
+        task_id = raw.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            return jsonify({"status": "error", "message": "Missing task_id"}), 400
+        ok, code, info = trigger_secondary_upload_now(task_id.strip(), all_waiting=False)
+
+    if not ok:
+        return jsonify({"status": "error", "message": info}), code
+    return jsonify({"status": "success", **(info if isinstance(info, dict) else {})})
+
+
+@queue_api.route('/queue/secondary-pause', methods=['POST'])
+@queue_api.route('/queue-secondary-pause', methods=['POST'])
+def handle_api_queue_secondary_pause():
+    raw = request.get_json(silent=True)
+    if raw is None or not isinstance(raw, dict):
+        return jsonify({"status": "error", "message": "Invalid JSON body (object expected)"}), 400
+    if "paused" not in raw or not isinstance(raw.get("paused"), bool):
+        return jsonify({"status": "error", "message": "Boolean 'paused' required"}), 400
+
+    from gui.core.jobs import set_global_secondary_pause
+    ok, code, info = set_global_secondary_pause(raw["paused"])
+    if not ok:
+        return jsonify({"status": "error", "message": info}), code
+    return jsonify({"status": "success", **(info if isinstance(info, dict) else {})})

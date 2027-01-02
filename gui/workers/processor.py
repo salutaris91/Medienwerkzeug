@@ -8,6 +8,53 @@ from gui.core.utils import load_settings, save_settings, clean_show_name, get_ru
 from gui.core import artwork_validators
 import gui.core.trash as trash
 
+_cloud_transfer_slot_lock = threading.Lock()
+_secondary_worker_lock = threading.Lock()
+_secondary_worker_thread = None
+_secondary_wake_event = threading.Event()
+_worker_thread_local = threading.local()
+
+
+def _is_secondary_cloud_target(target) -> bool:
+    from gui.core.persistence import classify_storage_target
+    return classify_storage_target(target) == "cloud"
+
+
+def _should_copy_to_target(params: dict, target: dict) -> bool:
+    if not isinstance(params, dict) or not isinstance(target, dict):
+        return False
+    t_id = target.get("id")
+    t_type = target.get("type")
+    is_cloud = _is_secondary_cloud_target(target)
+    if params.get(f"copy_to_{t_id}") is not None:
+        return bool(params.get(f"copy_to_{t_id}"))
+    if not is_cloud:
+        if (t_type == "nas" or t_id == "nas") and params.get("copy_to_nas") is not None:
+            return bool(params.get("copy_to_nas"))
+        if t_type == "local" and params.get("copy_to_local") is not None:
+            return bool(params.get("copy_to_local"))
+        return False
+    if params.get("copy_to_pcloud") is not None:
+        return bool(params.get("copy_to_pcloud"))
+    return False
+
+
+def wake_secondary_worker() -> None:
+    _secondary_wake_event.set()
+
+
+def ensure_secondary_worker_started():
+    global _secondary_worker_thread
+    with _secondary_worker_lock:
+        if _secondary_worker_thread is None or not _secondary_worker_thread.is_alive():
+            _secondary_worker_thread = threading.Thread(
+                target=secondary_transfer_worker,
+                name="secondary-transfer-worker",
+                daemon=True,
+            )
+            _secondary_worker_thread.start()
+        return _secondary_worker_thread
+
 def _get_series_meta_files(settings):
     """Returns 'tvshow.nfo' and all server-specific series artwork names."""
     server_type = settings.get("media_server", "emby") or "emby"
@@ -215,12 +262,74 @@ def _set_transfer_pipeline_step(task_id, target_id, status=None, progress=None, 
         pipeline_message=message
     )
 
-def _record_outbox_sync_safe(outbox_subtree_path, target_id, log_message, settings=None):
+def _record_outbox_sync_safe(outbox_subtree_path, target_id, log_message, settings=None, *, root_files_only=False):
     try:
         from gui.core.cleanup import record_outbox_target_sync
-        record_outbox_target_sync(outbox_subtree_path, target_id, settings=settings)
+        record_outbox_target_sync(
+            outbox_subtree_path,
+            target_id,
+            settings=settings,
+            root_files_only=root_files_only,
+        )
     except Exception as exc:
         log_message(f"⚠️ Sync-Ledger-Update fehlgeschlagen ({target_id}, {outbox_subtree_path}): {exc}")
+
+
+def _filter_confirmed_retained_originals(secondary_transfer: dict | None) -> list:
+    """Keep only (inbox_abs, outbox_abs) pairs whose covering units completed ('done', non-superseded) on all requested secondary targets."""
+    if not isinstance(secondary_transfer, dict):
+        return []
+    raw_pairs = secondary_transfer.get("retained_inbox_originals") or []
+    if not raw_pairs:
+        return []
+    units = [unit for unit in (secondary_transfer.get("units") or []) if isinstance(unit, dict)]
+    target_ids = list(
+        dict.fromkeys(
+            list(secondary_transfer.get("target_ids") or [])
+            + [unit.get("target_id") for unit in units if unit.get("target_id")]
+        )
+    )
+    if not target_ids:
+        return []
+
+    unit_entries = []
+    for unit in units:
+        if str(unit.get("kind") or "") == "series_root_meta":
+            continue
+        u_path = unit.get("outbox_path")
+        if not isinstance(u_path, str) or not u_path.strip():
+            continue
+        try:
+            unit_entries.append((os.path.realpath(u_path.strip()), unit))
+        except OSError:
+            continue
+
+    confirmed_pairs = []
+    for pair in raw_pairs:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        inbox_abs, outbox_abs = pair
+        if not isinstance(outbox_abs, str) or not outbox_abs.strip():
+            continue
+        try:
+            out_real = os.path.realpath(outbox_abs.strip())
+        except OSError:
+            continue
+        matching = []
+        for u_real, unit in unit_entries:
+            try:
+                if out_real == u_real or os.path.commonpath([out_real, u_real]) == u_real:
+                    matching.append(unit)
+            except ValueError:
+                continue
+        if not matching:
+            continue
+        if any(unit.get("superseded") or unit.get("status") != "done" for unit in matching):
+            continue
+        done_tids = {unit.get("target_id") for unit in matching if unit.get("status") == "done" and not unit.get("superseded")}
+        if all(tid in done_tids for tid in target_ids):
+            confirmed_pairs.append((inbox_abs, outbox_abs))
+    return confirmed_pairs
 
 
 def _record_retained_inbox_originals_if_complete(
@@ -233,6 +342,7 @@ def _record_retained_inbox_originals_if_complete(
     failed_targets_run,
     settings,
     log_message,
+    required_targets=None,
 ):
     if not retained_pairs or transfer_errors:
         return
@@ -245,7 +355,9 @@ def _record_retained_inbox_originals_if_complete(
 
     active_nas, active_cloud = _get_storage_targets_partition(settings or {})
     active_nas_ids = [str(t.get("id") or "nas").strip() or "nas" for t in active_nas]
-    active_targets = active_nas_ids + list(active_cloud)
+    active_targets = list(
+        dict.fromkeys(active_nas_ids + list(active_cloud) + [str(tid) for tid in (required_targets or []) if tid])
+    )
     if not active_targets:
         return
     if any(t_id in (failed_targets_run or set()) for t_id in active_targets):
@@ -867,6 +979,18 @@ def _handle_transfer_task(
                     log_message(f"⚠️ [Transfer Thread]: Sammlungs-Promotion für Serie fehlgeschlagen: {col_err}")
 
         log_message("[Transfer Thread]: Serien-Metadaten kopiert.")
+        meta_target_id = task.get("target_id", "nas")
+        if meta_target_id not in (failed_targets_run or set()):
+            if completed_targets_run is not None:
+                with progress_lock:
+                    completed_targets_run.add(meta_target_id)
+            _set_transfer_pipeline_step(
+                task_id,
+                meta_target_id,
+                status="done",
+                progress=100,
+                message="Auf NAS gespeichert",
+            )
 
     elif task_type in ["pcloud_transfer", "cloud_transfer", "movie_pcloud_transfer", "movie_cloud_transfer"]:
         target_id = task.get("target_id", "pcloud")
@@ -976,13 +1100,16 @@ def _calculate_average_progress(progress_values, total_count):
     return int(sum(progress_values) / total_count) if total_count > 0 else 0
 
 
-def _mark_remaining_steps_done(task_id):
+def _mark_remaining_steps_done(task_id, exclude_steps=None):
     if not task_id:
         return
+    excluded = set(exclude_steps or ())
     from gui.core.jobs import get_job, update_job
     job = get_job(task_id)
     if job and "pipeline" in job:
         for step_key, step_info in job["pipeline"].items():
+            if step_key in excluded:
+                continue
             if step_key not in ["metadata", "convert"] and step_info.get("status") == "running":
                 update_job(task_id, pipeline_step=step_key, pipeline_status="done", pipeline_progress=100)
 
@@ -1026,6 +1153,7 @@ def _finalize_job(
     log_message,
     touched_top_folders=None,
     pre_identified_samples=None,
+    defer_secondary_completion=False,
 ):
     import os
     import gui.core.trash as trash
@@ -1039,8 +1167,11 @@ def _finalize_job(
     )
 
     try:
-        trigger_job_notifications(params, job_size_gb, is_end_of_job=True)
-        open_folders_post_processing(params)
+        if defer_secondary_completion:
+            open_folders_post_processing(params, include_primary=True, include_secondary=False)
+        else:
+            trigger_job_notifications(params, job_size_gb, is_end_of_job=True)
+            open_folders_post_processing(params)
     except Exception as e:
         log_message(f"Fehler bei Benachrichtigungen/Finder-Öffnung: {e}")
 
@@ -1484,19 +1615,10 @@ def build_job_pipeline(params, has_metadata, convert):
     settings = load_settings()
     for target in settings.get("storage_targets", []):
         t_id = target.get("id")
-        t_type = target.get("type")
-
-        should_copy = False
-        if params.get(f"copy_to_{t_id}") is not None:
-            should_copy = params.get(f"copy_to_{t_id}")
-        elif t_type == "nas" and params.get("copy_to_nas") is not None:
-            should_copy = params.get("copy_to_nas")
-        elif t_type != "nas" and params.get("copy_to_pcloud") is not None:
-            should_copy = params.get("copy_to_pcloud")
-
+        should_copy = _should_copy_to_target(params, target)
         pipeline[t_id] = {"status": "pending" if (should_copy and target.get("enabled", True)) else "skipped", "progress": 0}
 
-    if params.get("copy_to_local"):
+    if params.get("copy_to_local") and "local" not in pipeline:
         pipeline["local"] = {"status": "pending", "progress": 0}
     return pipeline
 
@@ -1658,6 +1780,7 @@ def _process_worker_body(params):
         is_job_cancelled,
         prepare_outbox_manifest_entry,
         register_job_wait_event,
+        supersede_or_wait_outbox_secondary_claims,
         update_job,
         wait_if_paused_or_cancelled,
     )
@@ -2155,6 +2278,7 @@ def _process_worker_body(params):
         show_target_dir = dest_show_dir_outbox if use_outbox_for_show_meta else current_dir
         show_overrides = nfo_overrides.get("show") if isinstance(nfo_overrides, dict) else None
         if use_outbox_for_show_meta:
+            supersede_or_wait_outbox_secondary_claims(task_id, [dest_show_dir_outbox], exact_dir_only=True)
             os.makedirs(dest_show_dir_outbox, exist_ok=True)
 
         if not is_metadata_done:
@@ -2235,21 +2359,12 @@ def _process_worker_body(params):
         active_cloud_targets = []
         for target in storage_targets:
             t_id = target.get("id")
-            t_type = target.get("type")
-
-            should_copy = False
-            if params.get(f"copy_to_{t_id}") is not None:
-                should_copy = params.get(f"copy_to_{t_id}")
-            elif t_type == "nas" and params.get("copy_to_nas") is not None:
-                should_copy = params.get("copy_to_nas")
-            elif t_type != "nas" and params.get("copy_to_pcloud") is not None:
-                should_copy = params.get("copy_to_pcloud")
-
+            should_copy = _should_copy_to_target(params, target)
             if should_copy and target.get("enabled", True):
-                if t_type == "nas" or t_id == "nas":
-                    active_nas_targets.append(t_id)
-                else:
+                if _is_secondary_cloud_target(target):
                     active_cloud_targets.append(t_id)
+                else:
+                    active_nas_targets.append(t_id)
 
         has_conv = convert
         w_conv = 0.5 if has_conv else 0
@@ -2259,12 +2374,8 @@ def _process_worker_body(params):
             nas_weight = 0.3 / len(active_nas_targets)
             for t_id in active_nas_targets:
                 target_weights[t_id] = nas_weight
-        if active_cloud_targets:
-            cloud_weight = 0.2 / len(active_cloud_targets)
-            for t_id in active_cloud_targets:
-                target_weights[t_id] = cloud_weight
 
-        # Normalize weights
+        # Normalize weights (primary lane weights only; cloud targets run on secondary lane)
         total_w = w_conv + sum(target_weights.values())
         if total_w > 0:
             w_conv = w_conv / total_w
@@ -2281,8 +2392,9 @@ def _process_worker_body(params):
         target_speeds = {}
         for target in storage_targets:
             t_id = target.get("id")
-            target_progresses[t_id] = [0] * N if (target.get("type") == "nas" or t_id == "nas") else 0
-            target_speeds[t_id] = [""] * N if (target.get("type") == "nas" or t_id == "nas") else ""
+            is_primary_target = not _is_secondary_cloud_target(target)
+            target_progresses[t_id] = [0] * N if is_primary_target else 0
+            target_speeds[t_id] = [""] * N if is_primary_target else ""
 
         def update_global_job_progress():
             with progress_lock:
@@ -2397,6 +2509,7 @@ def _process_worker_body(params):
             # 4. Process mappings sequentially
             processed_seasons = set()
             fallback_videos_by_season = {}
+            tv_episode_outbox_units = []
             for file_idx, (filename, ep_num_val) in enumerate(mapping_items):
                 wait_if_paused_or_cancelled(task_id)
                 protected_episode_paths = set()
@@ -2952,6 +3065,7 @@ def _process_worker_body(params):
                         if task_id:
                             commit_job_manifest(task_id, manifest)
                 else:
+                    supersede_or_wait_outbox_secondary_claims(task_id, [dest_dir_outbox], exact_dir_only=False)
                     video_moved = False
                     if task_id:
                         prepare_outbox_manifest_entry(task_id, filename, confirmed_tv_entry)
@@ -3116,14 +3230,14 @@ def _process_worker_body(params):
                         retained_inbox_originals.append((cand_retained, outbox_tv_video_path))
 
                 wait_if_paused_or_cancelled(task_id)
+                tv_episode_outbox_units.append((file_idx, dest_dir_outbox, int(ep_season), clean_title))
 
-                # Queue NAS transfer task
+                # Queue primary (non-cloud) transfer tasks
                 settings = load_settings()
                 storage_targets = settings.get("storage_targets", [])
                 for target in storage_targets:
                     t_id = target.get("id")
-                    t_type = target.get("type")
-                    if t_type != "nas" and t_id != "nas":
+                    if _is_secondary_cloud_target(target):
                         continue
 
                     if pipeline.get(t_id, {}).get("status") == "done":
@@ -3131,11 +3245,7 @@ def _process_worker_body(params):
                             target_progresses[t_id][file_idx] = 100
                         continue
 
-                    should_copy = False
-                    if params.get(f"copy_to_{t_id}") is not None:
-                        should_copy = params.get(f"copy_to_{t_id}")
-                    elif params.get("copy_to_nas") is not None:
-                        should_copy = params.get("copy_to_nas")
+                    should_copy = _should_copy_to_target(params, target)
 
                     if should_copy and target.get("enabled", True):
                         if t_id == "nas":
@@ -3172,6 +3282,7 @@ def _process_worker_body(params):
                 rel_dest = os.path.relpath(nas_serien, nas_root)
                 outbox_serien = os.path.join(outbox_root, rel_dest)
                 dest_show_dir_outbox = os.path.join(outbox_serien, clean_show_name)
+                supersede_or_wait_outbox_secondary_claims(task_id, [dest_show_dir_outbox], exact_dir_only=True)
                 try:
                     os.makedirs(dest_show_dir_outbox, exist_ok=True)
                     meta_files = _list_series_meta_files_in_dir(current_dir, settings)
@@ -3387,27 +3498,23 @@ def _process_worker_body(params):
             except Exception as e:
                 log_message(f"⚠️ Fehler bei Staffel-Postern: {e}")
 
-            # Copy show-level files to NAS targets if requested
+            # Copy show-level files to primary (non-cloud) targets if requested
             for target in settings.get("storage_targets", []):
                 t_id = target.get("id")
-                t_type = target.get("type")
-                if t_type != "nas" and t_id != "nas":
+                if _is_secondary_cloud_target(target):
                     continue
 
                 if pipeline.get(t_id, {}).get("status") == "done":
                     continue
 
-                should_copy = False
-                if params.get(f"copy_to_{t_id}") is not None:
-                    should_copy = params.get(f"copy_to_{t_id}")
-                elif params.get("copy_to_nas") is not None:
-                    should_copy = params.get("copy_to_nas")
+                should_copy = _should_copy_to_target(params, target)
 
                 if should_copy and target.get("enabled", True):
                     target_base = resolve_target_destination(target, rel_sub, "tv")
                     dest_show_dir_target = os.path.join(target_base, clean_show_name)
                     transfer_queue.put({
                         "type": "show_metadata_nas_transfer",
+                        "target_id": t_id,
                         "dest_show_dir_outbox": dest_show_dir_outbox,
                         "dest_show_dir_nas": dest_show_dir_target,
                         "provider": provider,
@@ -3420,41 +3527,6 @@ def _process_worker_body(params):
                         "mapped_seasons": sorted(processed_seasons),
                         "show_name": show_name,
                     })
-
-            # Queue all Cloud/third-party targets copies
-            for target in settings.get("storage_targets", []):
-                t_id = target.get("id")
-                t_type = target.get("type")
-                if t_type == "nas" or t_id == "nas":
-                    continue
-
-                if pipeline.get(t_id, {}).get("status") == "done":
-                    with progress_lock:
-                        if t_id in target_progresses:
-                            target_progresses[t_id] = 100
-                    update_global_job_progress()
-                    continue
-
-                should_copy = False
-                if params.get(f"copy_to_{t_id}") is not None:
-                    should_copy = params.get(f"copy_to_{t_id}")
-                elif params.get("copy_to_pcloud") is not None:
-                    should_copy = params.get("copy_to_pcloud")
-
-                if should_copy and target.get("enabled", True):
-                    target_base = resolve_target_destination(target, rel_sub, "tv")
-                    transfer_queue.put({
-                        "type": "cloud_transfer",
-                        "target_id": t_id,
-                        "dest_show_dir_outbox": dest_show_dir_outbox,
-                        "nas_serien": target_base,
-                        "explicit_remote_base": explicit_pcloud_base if t_id == "pcloud" else None
-                    })
-                else:
-                    with progress_lock:
-                        if t_id in target_progresses:
-                            target_progresses[t_id] = 100
-                    update_global_job_progress()
         finally:
             # Send Sentinel and join
             transfer_queue.put(None)
@@ -3465,27 +3537,39 @@ def _process_worker_body(params):
                 raise err
         check_cancelled(task_id)
 
-        _mark_remaining_steps_done(task_id)
-
-        _record_retained_inbox_originals_if_complete(
-            retained_inbox_originals,
+        tv_sec_settings = load_settings()
+        tv_secondary_transfer = _build_tv_secondary_transfer_payload(
+            params=params,
+            settings=tv_sec_settings,
+            pipeline=pipeline,
+            rel_sub=rel_sub,
+            outbox_root=outbox_root,
+            dest_show_dir_outbox=dest_show_dir_outbox,
+            clean_show_name=clean_show_name,
+            tv_episode_outbox_units=tv_episode_outbox_units,
+            explicit_pcloud_base=explicit_pcloud_base,
+            retained_inbox_originals=retained_inbox_originals,
+            job_size_gb=job_size_gb,
+        )
+        _mark_remaining_steps_done(
             task_id,
-            "tv",
-            rel_sub,
-            transfer_errors,
-            completed_targets_run,
-            failed_targets_run,
-            load_settings(),
-            log_message,
+            exclude_steps=set(tv_secondary_transfer.get("target_ids") or ()),
         )
 
-        _finalize_job(
-            params,
-            job_size_gb,
-            transfer_errors,
-            current_dir,
-            inbox_root,
-            log_message,
+        _complete_or_handoff_secondary(
+            task_id=task_id,
+            params=params,
+            media_type="tv",
+            rel_sub=rel_sub,
+            job_size_gb=job_size_gb,
+            current_dir=current_dir,
+            inbox_root=inbox_root,
+            outbox_root=outbox_root,
+            transfer_errors=transfer_errors,
+            completed_targets_run=completed_targets_run,
+            failed_targets_run=failed_targets_run,
+            retained_inbox_originals=retained_inbox_originals,
+            secondary_transfer=tv_secondary_transfer,
             touched_top_folders=touched_top_folders,
             pre_identified_samples=pre_identified_samples,
         )
@@ -3580,21 +3664,12 @@ def _process_worker_body(params):
         active_cloud_targets = []
         for target in storage_targets:
             t_id = target.get("id")
-            t_type = target.get("type")
-
-            should_copy = False
-            if params.get(f"copy_to_{t_id}") is not None:
-                should_copy = params.get(f"copy_to_{t_id}")
-            elif t_type == "nas" and params.get("copy_to_nas") is not None:
-                should_copy = params.get("copy_to_nas")
-            elif t_type != "nas" and params.get("copy_to_pcloud") is not None:
-                should_copy = params.get("copy_to_pcloud")
-
+            should_copy = _should_copy_to_target(params, target)
             if should_copy and target.get("enabled", True):
-                if t_type == "nas" or t_id == "nas":
-                    active_nas_targets.append(t_id)
-                else:
+                if _is_secondary_cloud_target(target):
                     active_cloud_targets.append(t_id)
+                else:
+                    active_nas_targets.append(t_id)
 
         has_conv = convert
         w_conv = 0.5 if has_conv else 0
@@ -3604,12 +3679,8 @@ def _process_worker_body(params):
             nas_weight = 0.3 / len(active_nas_targets)
             for t_id in active_nas_targets:
                 target_weights[t_id] = nas_weight
-        if active_cloud_targets:
-            cloud_weight = 0.2 / len(active_cloud_targets)
-            for t_id in active_cloud_targets:
-                target_weights[t_id] = cloud_weight
 
-        # Normalize weights
+        # Normalize weights (primary lane weights only; cloud targets run on secondary lane)
         total_w = w_conv + sum(target_weights.values())
         if total_w > 0:
             w_conv = w_conv / total_w
@@ -3675,6 +3746,7 @@ def _process_worker_body(params):
         completed_targets_run = set()
         failed_targets_run = set()
         retained_inbox_originals = []
+        movie_outbox_units = []
         _movie_bound_ctrl = get_bound_job_control(task_id)
 
         def transfer_worker():
@@ -3729,59 +3801,43 @@ def _process_worker_body(params):
             title_arg=None,
             allow_clear_arg=False,
         ):
+            movie_outbox_units.append((file_idx_arg, dest_movie_dir_outbox_arg, clean_movie_name_arg))
             cur_settings = load_settings()
             for target in cur_settings.get("storage_targets", []):
                 t_id = target.get("id")
-                t_type = target.get("type")
+                if _is_secondary_cloud_target(target):
+                    continue
 
                 if pipeline.get(t_id, {}).get("status") == "done":
                     if t_id in target_progresses:
                         target_progresses[t_id][file_idx_arg] = 100
                     continue
 
-                should_copy = False
-                if params.get(f"copy_to_{t_id}") is not None:
-                    should_copy = params.get(f"copy_to_{t_id}")
-                elif t_type == "nas" and params.get("copy_to_nas") is not None:
-                    should_copy = params.get("copy_to_nas")
-                elif t_type != "nas" and params.get("copy_to_pcloud") is not None:
-                    should_copy = params.get("copy_to_pcloud")
+                should_copy = _should_copy_to_target(params, target)
 
                 if should_copy and target.get("enabled", True):
-                    if t_type == "nas" or t_id == "nas":
-                        if t_id == "nas":
-                            if not ensure_nas_mounted():
-                                raise RuntimeError("NAS konnte nicht gemountet werden. Kopiervorgang abgebrochen.")
+                    if t_id == "nas":
+                        if not ensure_nas_mounted():
+                            raise RuntimeError("NAS konnte nicht gemountet werden. Kopiervorgang abgebrochen.")
 
-                        target_base = resolve_target_destination(target, rel_sub, "movie")
-                        dest_movie_dir_target = os.path.join(target_base, clean_movie_name_arg)
+                    target_base = resolve_target_destination(target, rel_sub, "movie")
+                    dest_movie_dir_target = os.path.join(target_base, clean_movie_name_arg)
 
-                        transfer_queue.put({
-                            "type": "movie_nas_transfer",
-                            "target_id": t_id,
-                            "file_idx": file_idx_arg,
-                            "dest_movie_dir_outbox": dest_movie_dir_outbox_arg,
-                            "dest_movie_dir_nas": dest_movie_dir_target,
-                            "final_filename": final_filename_arg,
-                            "clean_movie_name": clean_movie_name_arg,
-                            "outbox_nfo_path": outbox_nfo_path_arg,
-                            "movie_overrides": movie_overrides_arg,
-                            "tags": params.get("tags"),
-                            "media_type": media_type_arg,
-                            "title": title_arg,
-                            "allow_clear": allow_clear_arg,
-                        })
-                    else:
-                        target_base = resolve_target_destination(target, rel_sub, "movie")
-                        transfer_queue.put({
-                            "type": "movie_cloud_transfer",
-                            "target_id": t_id,
-                            "file_idx": file_idx_arg,
-                            "dest_movie_dir_outbox": dest_movie_dir_outbox_arg,
-                            "dest_movies": target_base,
-                            "explicit_remote_base": explicit_pcloud_base if t_id == "pcloud" else None,
-                            "clean_movie_name": clean_movie_name_arg
-                        })
+                    transfer_queue.put({
+                        "type": "movie_nas_transfer",
+                        "target_id": t_id,
+                        "file_idx": file_idx_arg,
+                        "dest_movie_dir_outbox": dest_movie_dir_outbox_arg,
+                        "dest_movie_dir_nas": dest_movie_dir_target,
+                        "final_filename": final_filename_arg,
+                        "clean_movie_name": clean_movie_name_arg,
+                        "outbox_nfo_path": outbox_nfo_path_arg,
+                        "movie_overrides": movie_overrides_arg,
+                        "tags": params.get("tags"),
+                        "media_type": media_type_arg,
+                        "title": title_arg,
+                        "allow_clear": allow_clear_arg,
+                    })
                 else:
                     if t_id in target_progresses:
                         target_progresses[t_id][file_idx_arg] = 100
@@ -3834,6 +3890,7 @@ def _process_worker_body(params):
                 if file_already_in_outbox:
                     log_message(f"Datei liegt bereits in Output-Ordner: {final_filename}. Überspringe Vorverarbeitung.")
                     if not is_single_file and project_name and os.path.isdir(current_dir):
+                        supersede_or_wait_outbox_secondary_claims(task_id, [dest_movie_dir_outbox], exact_dir_only=False)
                         resume_nfo = os.path.join(current_dir, f"{clean_movie_name}.nfo")
                         if (
                             is_metadata_done
@@ -4167,6 +4224,7 @@ def _process_worker_body(params):
                     "clean_movie_name": clean_movie_name,
                 }
                 video_moved = False
+                supersede_or_wait_outbox_secondary_claims(task_id, [dest_movie_dir_outbox], exact_dir_only=False)
                 if task_id:
                     prepare_outbox_manifest_entry(task_id, video_file, confirmed_movie_entry)
 
@@ -4451,21 +4509,38 @@ def _process_worker_body(params):
                 raise err
         check_cancelled(task_id)
 
-        _mark_remaining_steps_done(task_id)
-
-        _record_retained_inbox_originals_if_complete(
-            retained_inbox_originals,
+        movie_sec_settings = load_settings()
+        movie_secondary_transfer = _build_movie_secondary_transfer_payload(
+            params=params,
+            settings=movie_sec_settings,
+            pipeline=pipeline,
+            rel_sub=rel_sub,
+            outbox_root=outbox_root,
+            movie_outbox_units=movie_outbox_units,
+            explicit_pcloud_base=explicit_pcloud_base,
+            retained_inbox_originals=retained_inbox_originals,
+            job_size_gb=job_size_gb,
+        )
+        _mark_remaining_steps_done(
             task_id,
-            "movie",
-            rel_sub,
-            transfer_errors,
-            completed_targets_run,
-            failed_targets_run,
-            load_settings(),
-            log_message,
+            exclude_steps=set(movie_secondary_transfer.get("target_ids") or ()),
         )
 
-        _finalize_job(params, job_size_gb, transfer_errors, current_dir, inbox_root, log_message)
+        _complete_or_handoff_secondary(
+            task_id=task_id,
+            params=params,
+            media_type="movie",
+            rel_sub=rel_sub,
+            job_size_gb=job_size_gb,
+            current_dir=current_dir,
+            inbox_root=inbox_root,
+            outbox_root=outbox_root,
+            transfer_errors=transfer_errors,
+            completed_targets_run=completed_targets_run,
+            failed_targets_run=failed_targets_run,
+            retained_inbox_originals=retained_inbox_originals,
+            secondary_transfer=movie_secondary_transfer,
+        )
 
     elif media_type == "tool_pull_files":
         log_message(f"=== STARTE DATEIEN HOCHZIEHEN IN: {current_dir} ===")
@@ -4979,13 +5054,13 @@ def _process_worker_body(params):
             any_attempted = True
             log_message(f"Bereite Sync für Ziel '{target.get('name')}' vor...")
 
-            if target.get("type") == "nas" or t_id == "nas":
-                if not ensure_nas_mounted():
+            if not _is_secondary_cloud_target(target):
+                if t_id == "nas" and not ensure_nas_mounted():
                     log_message(f"❌ NAS konnte nicht gemountet werden. Kopiervorgang für {target.get('name')} abgebrochen.")
                     all_success = False
                     continue
 
-                # Resolve NAS path
+                # Resolve NAS/local path
                 rel_sub = category.get("targets", {}).get(t_id)
                 if not rel_sub and t_id == "nas":
                     rel_sub = category.get("nas_sub", "")
@@ -5018,7 +5093,7 @@ def _process_worker_body(params):
                     log_message(f"❌ Ausnahme bei Sync für {target.get('name')}: {e}")
                     all_success = False
             else:
-                # Cloud target
+                # Cloud target (synchronous primary tool, serialized via _cloud_transfer_slot_lock)
                 t_sub = category.get("targets", {}).get(t_id)
                 if not t_sub and t_id == "pcloud":
                     t_sub = category.get("pcloud_remote", "")
@@ -5028,13 +5103,19 @@ def _process_worker_body(params):
                     all_success = False
                     continue
 
-                success = copy_to_cloud_target(
-                    current_dir,
-                    "",
-                    t_id,
-                    task_id,
-                    explicit_remote_base=t_sub
-                )
+                from gui.core.jobs import defer_pause_checkpoints
+                _acquire_cloud_transfer_slot(task_id, allow_secondary_park=False)
+                try:
+                    with defer_pause_checkpoints():
+                        success = copy_to_cloud_target(
+                            current_dir,
+                            "",
+                            t_id,
+                            task_id,
+                            explicit_remote_base=t_sub
+                        )
+                finally:
+                    _cloud_transfer_slot_lock.release()
                 if success:
                     succeeded_manual_targets.append(t_id)
                 else:
@@ -5067,9 +5148,15 @@ def _process_worker_body(params):
         delete_original = params.get("delete_original", False)
         task_id = params.get("task_id")
 
+        from gui.core.jobs import defer_pause_checkpoints
         wait_if_paused_or_cancelled(task_id)
         log_message(f"=== STARTE REINEN PCLOUD SYNC FÜR: {dest} ===")
-        success = copy_to_pcloud(current_dir, dest, task_id)
+        _acquire_cloud_transfer_slot(task_id, allow_secondary_park=False)
+        try:
+            with defer_pause_checkpoints():
+                success = copy_to_pcloud(current_dir, dest, task_id)
+        finally:
+            _cloud_transfer_slot_lock.release()
         check_cancelled(task_id)
 
         if success and not delete_original:
@@ -5088,15 +5175,976 @@ def _process_worker_body(params):
     log_message("=== VORGANG BEENDET ===")
 
 
+def _rel_outbox_root(outbox_root: str, abs_path: str) -> str | None:
+    if not outbox_root or not abs_path:
+        return None
+    try:
+        base_real = os.path.realpath(outbox_root)
+        cand_real = os.path.realpath(abs_path)
+        if cand_real == base_real or os.path.commonpath([cand_real, base_real]) != base_real:
+            return None
+        return os.path.relpath(cand_real, base_real).replace("\\", "/").strip("/") or None
+    except (ValueError, OSError):
+        return None
+
+
+def _build_tv_secondary_transfer_payload(
+    *,
+    params,
+    settings,
+    pipeline,
+    rel_sub,
+    outbox_root,
+    dest_show_dir_outbox,
+    clean_show_name,
+    tv_episode_outbox_units,
+    explicit_pcloud_base,
+    retained_inbox_originals,
+    job_size_gb,
+) -> dict:
+    target_ids = []
+    target_names = {}
+    units = []
+    has_root_meta = bool(list_series_root_transferable_files(dest_show_dir_outbox))
+
+    seen_eps = set()
+    unique_eps = []
+    for ep_idx, ep_outbox_dir, ep_s_int, ep_clean_title in tv_episode_outbox_units or []:
+        key = (ep_idx, os.path.abspath(ep_outbox_dir))
+        if key not in seen_eps:
+            seen_eps.add(key)
+            unique_eps.append((ep_idx, ep_outbox_dir, int(ep_s_int), ep_clean_title))
+
+    for target in (settings or {}).get("storage_targets", []):
+        if not _is_secondary_cloud_target(target):
+            continue
+        t_id = target.get("id")
+        if (pipeline or {}).get(t_id, {}).get("status") == "done":
+            continue
+        if not (_should_copy_to_target(params, target) and target.get("enabled", True)):
+            continue
+        t_name = target.get("name", t_id)
+        target_base = resolve_target_destination(target, rel_sub, "tv")
+        exp_base = explicit_pcloud_base if t_id == "pcloud" else None
+        target_ids.append(t_id)
+        target_names[t_id] = t_name
+        if has_root_meta:
+            units.append({
+                "id": f"{t_id}:root",
+                "kind": "series_root_meta",
+                "target_id": t_id,
+                "target_name": t_name,
+                "outbox_path": dest_show_dir_outbox,
+                "target_base": target_base,
+                "explicit_remote_base": exp_base,
+                "label": f"{clean_show_name} (Serien-Hauptdateien)",
+                "status": "pending",
+            })
+        for ep_idx, ep_outbox_dir, ep_s_int, ep_clean_title in unique_eps:
+            units.append({
+                "id": f"{t_id}:ep:{ep_idx}",
+                "kind": "series_episode_dir",
+                "target_id": t_id,
+                "target_name": t_name,
+                "outbox_path": ep_outbox_dir,
+                "target_base": target_base,
+                "explicit_remote_base": exp_base,
+                "remote_rel_dir": f"{clean_show_name}/Staffel {int(ep_s_int)}/{ep_clean_title}",
+                "label": ep_clean_title,
+                "status": "pending",
+            })
+
+    outbox_roots = []
+    show_rel = _rel_outbox_root(outbox_root, dest_show_dir_outbox)
+    if show_rel:
+        outbox_roots.append(show_rel)
+    for _idx, ep_dir, _s, _title in unique_eps:
+        ep_rel = _rel_outbox_root(outbox_root, ep_dir)
+        if ep_rel and ep_rel not in outbox_roots:
+            outbox_roots.append(ep_rel)
+
+    return {
+        "media_type": "tv",
+        "rel_sub": rel_sub,
+        "job_size_gb": float(job_size_gb or 0.0),
+        "target_ids": target_ids,
+        "target_names": target_names,
+        "outbox_roots": outbox_roots,
+        "retained_inbox_originals": [list(pair) for pair in (retained_inbox_originals or [])],
+        "units": units,
+    }
+
+
+def _build_movie_secondary_transfer_payload(
+    *,
+    params,
+    settings,
+    pipeline,
+    rel_sub,
+    outbox_root,
+    movie_outbox_units,
+    explicit_pcloud_base,
+    retained_inbox_originals,
+    job_size_gb,
+) -> dict:
+    target_ids = []
+    target_names = {}
+    units = []
+
+    seen_movies = set()
+    unique_movies = []
+    for m_idx, m_outbox_dir, m_clean_name in movie_outbox_units or []:
+        key = (m_idx, os.path.abspath(m_outbox_dir))
+        if key not in seen_movies:
+            seen_movies.add(key)
+            unique_movies.append((m_idx, m_outbox_dir, m_clean_name))
+
+    for target in (settings or {}).get("storage_targets", []):
+        if not _is_secondary_cloud_target(target):
+            continue
+        t_id = target.get("id")
+        if (pipeline or {}).get(t_id, {}).get("status") == "done":
+            continue
+        if not (_should_copy_to_target(params, target) and target.get("enabled", True)):
+            continue
+        t_name = target.get("name", t_id)
+        target_base = resolve_target_destination(target, rel_sub, "movie")
+        exp_base = explicit_pcloud_base if t_id == "pcloud" else None
+        target_ids.append(t_id)
+        target_names[t_id] = t_name
+        for m_idx, m_outbox_dir, m_clean_name in unique_movies:
+            units.append({
+                "id": f"{t_id}:movie:{m_idx}",
+                "kind": "movie_dir",
+                "target_id": t_id,
+                "target_name": t_name,
+                "outbox_path": m_outbox_dir,
+                "target_base": target_base,
+                "explicit_remote_base": exp_base,
+                "label": m_clean_name,
+                "status": "pending",
+            })
+
+    outbox_roots = []
+    for _idx, m_dir, _name in unique_movies:
+        m_rel = _rel_outbox_root(outbox_root, m_dir)
+        if m_rel and m_rel not in outbox_roots:
+            outbox_roots.append(m_rel)
+
+    return {
+        "media_type": "movie",
+        "rel_sub": rel_sub,
+        "job_size_gb": float(job_size_gb or 0.0),
+        "target_ids": target_ids,
+        "target_names": target_names,
+        "outbox_roots": outbox_roots,
+        "retained_inbox_originals": [list(pair) for pair in (retained_inbox_originals or [])],
+        "units": units,
+    }
+
+
+def _acquire_cloud_transfer_slot(task_id: str | None, *, allow_secondary_park: bool = False) -> str | None:
+    """
+    Cooperatively acquire _cloud_transfer_slot_lock without ever parking on pause while holding the lock.
+    Returns None when acquired; returns 'individual' or 'global' (without holding the lock) when
+    allow_secondary_park=True and a pause was requested before or upon acquisition.
+    """
+    from gui.core.jobs import (
+        check_cancelled,
+        is_job_pause_pending,
+        is_secondary_job_pause_requested,
+        wait_if_paused_or_cancelled,
+    )
+
+    while True:
+        check_cancelled(task_id)
+        if allow_secondary_park:
+            pause_kind = is_secondary_job_pause_requested(task_id)
+            if pause_kind:
+                return pause_kind
+        else:
+            wait_if_paused_or_cancelled(task_id)
+
+        if not _cloud_transfer_slot_lock.acquire(timeout=0.05):
+            continue
+
+        try:
+            check_cancelled(task_id)
+        except BaseException:
+            _cloud_transfer_slot_lock.release()
+            raise
+
+        if allow_secondary_park:
+            pause_kind = is_secondary_job_pause_requested(task_id)
+            if pause_kind:
+                _cloud_transfer_slot_lock.release()
+                return pause_kind
+            return None
+
+        if is_job_pause_pending(task_id):
+            _cloud_transfer_slot_lock.release()
+            continue
+
+        return None
+
+
+def _execute_single_secondary_unit(
+    unit: dict,
+    task_id: str | None,
+    progress_cb,
+    *,
+    allow_secondary_park: bool = False,
+):
+    from gui.core.jobs import check_cancelled, defer_pause_checkpoints
+
+    t_id = str(unit.get("target_id") or "pcloud")
+    kind = str(unit.get("kind") or "movie_dir")
+    outbox_path = unit.get("outbox_path")
+    target_base = unit.get("target_base") or ""
+    exp_base = unit.get("explicit_remote_base")
+
+    pre_cfg = load_settings() or {}
+    pre_tgt = next((tgt for tgt in pre_cfg.get("storage_targets", []) if tgt.get("id") == t_id), None)
+    if pre_tgt is None:
+        t_name = str(unit.get("target_name") or t_id)
+        return False, {
+            "kind": "error",
+            "target_id": t_id,
+            "target_name": t_name,
+            "message": f"Zweitspeicher-Ziel '{t_name}' nicht gefunden",
+        }
+    if pre_tgt.get("enabled", True) is False:
+        t_name = str(pre_tgt.get("name") or unit.get("target_name") or t_id)
+        log_message(f"⚠️ Zweitspeicher-Ziel '{t_name}' ist deaktiviert — Upload nicht bestätigt.")
+        return False, {
+            "kind": "disabled",
+            "target_id": t_id,
+            "target_name": t_name,
+            "message": f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+        }
+
+    pause_kind = _acquire_cloud_transfer_slot(task_id, allow_secondary_park=allow_secondary_park)
+    if pause_kind is not None:
+        return False, {"kind": "parked", "pause_kind": pause_kind}
+
+    try:
+        with defer_pause_checkpoints():
+            check_cancelled(task_id)
+            cur_cfg_in = load_settings() or {}
+            tgt_in = next((tgt for tgt in cur_cfg_in.get("storage_targets", []) if tgt.get("id") == t_id), None)
+            if tgt_in is None or tgt_in.get("enabled", True) is False:
+                t_name = str((tgt_in or {}).get("name") or unit.get("target_name") or t_id)
+                log_message(f"⚠️ Zweitspeicher-Ziel '{t_name}' ist deaktiviert — Upload nicht bestätigt.")
+                return False, {
+                    "kind": "disabled",
+                    "target_id": t_id,
+                    "target_name": t_name,
+                    "message": f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+                }
+            clear_last_cloud_transfer_error()
+            if kind == "series_root_meta":
+                ok = copy_series_root_meta_to_cloud_target(
+                    outbox_path, target_base, target_id=t_id, task_id=progress_cb, explicit_remote_base=exp_base
+                )
+            elif kind == "series_episode_dir":
+                ok = copy_to_cloud_target(
+                    outbox_path,
+                    target_base,
+                    target_id=t_id,
+                    task_id=progress_cb,
+                    explicit_remote_base=exp_base,
+                    remote_rel_dir=unit.get("remote_rel_dir"),
+                )
+            else:  # movie_dir
+                ok = copy_to_cloud_target(
+                    outbox_path, target_base, target_id=t_id, task_id=progress_cb, explicit_remote_base=exp_base
+                )
+            last_err = get_last_cloud_transfer_error()
+            if isinstance(last_err, dict) and last_err.get("kind") == "disabled":
+                return False, last_err
+            if ok:
+                cur_cfg = load_settings() or {}
+                tgt = next((item for item in cur_cfg.get("storage_targets", []) if item.get("id") == t_id), None)
+                if tgt is None or tgt.get("enabled", True) is False:
+                    t_name = str((tgt or {}).get("name") or unit.get("target_name") or t_id)
+                    return False, {
+                        "kind": "disabled",
+                        "target_id": t_id,
+                        "target_name": t_name,
+                        "message": f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+                    }
+                _record_outbox_sync_safe(
+                    outbox_path,
+                    t_id,
+                    log_message,
+                    settings=cur_cfg,
+                    root_files_only=(kind == "series_root_meta"),
+                )
+            err_info = last_err if not ok else None
+    finally:
+        _cloud_transfer_slot_lock.release()
+    return ok, err_info
+
+
+def execute_secondary_units_inline(
+    task_id: str | None,
+    params: dict,
+    secondary_transfer: dict,
+    *,
+    completed_targets_run=None,
+    failed_targets_run=None,
+    transfer_errors=None,
+) -> bool:
+    """Synchronous inline fallback when process_worker(params) is invoked directly outside job_queue_worker."""
+    from gui.core.jobs import check_cancelled, update_job, wait_if_paused_or_cancelled
+
+    units = [
+        u for u in (secondary_transfer.get("units") or [])
+        if isinstance(u, dict) and not u.get("superseded")
+    ]
+    if not units:
+        return True
+
+    target_ids = list(secondary_transfer.get("target_ids") or [])
+    target_names = secondary_transfer.get("target_names") or {}
+    total_units = len(units)
+    done_units = sum(1 for u in units if u.get("status") in ("done", "skipped"))
+    failed_targets_local = set()
+
+    for unit in units:
+        if unit.get("status") in ("done", "skipped"):
+            continue
+        wait_if_paused_or_cancelled(task_id)
+        t_id = str(unit.get("target_id") or "pcloud")
+        if t_id in failed_targets_local:
+            continue
+        t_name = str(unit.get("target_name") or target_names.get(t_id) or t_id)
+        t_units = [u for u in units if u.get("target_id") == t_id]
+        t_total = max(1, len(t_units))
+        t_done = sum(1 for u in t_units if u.get("status") in ("done", "skipped"))
+
+        start_msg = f"Upload nach {t_name} gestartet..."
+        _set_transfer_pipeline_step(
+            task_id,
+            t_id,
+            status="running",
+            progress=int((t_done / t_total) * 100),
+            message=start_msg,
+            job_message=start_msg,
+        )
+
+        def _inline_progress_cb(pct, msg, _tid=t_id, _tdone=t_done, _ttotal=t_total, _udone=done_units):
+            if task_id:
+                step_pct = min(100, max(0, int(((_tdone + (pct / 100.0)) / _ttotal) * 100)))
+                job_pct = min(100, max(0, int(((_udone + (pct / 100.0)) / max(1, total_units)) * 100)))
+                update_job(
+                    task_id,
+                    progress=job_pct,
+                    message=msg,
+                    pipeline_step=_tid,
+                    pipeline_status="running",
+                    pipeline_progress=step_pct,
+                    pipeline_message=msg,
+                )
+
+        ok, err_info = _execute_single_secondary_unit(
+            unit,
+            task_id,
+            _inline_progress_cb,
+            allow_secondary_park=False,
+        )
+        check_cancelled(task_id)
+        if ok:
+            unit["status"] = "done"
+            done_units += 1
+            if all(u.get("status") in ("done", "skipped") for u in t_units):
+                if completed_targets_run is not None:
+                    completed_targets_run.add(t_id)
+                _set_transfer_pipeline_step(
+                    task_id,
+                    t_id,
+                    status="done",
+                    progress=100,
+                    message=f"Upload nach {t_name} abgeschlossen",
+                )
+        else:
+            failed_targets_local.add(t_id)
+            if failed_targets_run is not None:
+                failed_targets_run.add(t_id)
+            step_msg = (
+                "Ziel deaktiviert"
+                if isinstance(err_info, dict) and err_info.get("kind") == "disabled"
+                else "Fehlgeschlagen"
+            )
+            _set_transfer_pipeline_step(task_id, t_id, status="error", message=step_msg)
+
+    all_ok = not failed_targets_local and not (failed_targets_run or set()) and not (transfer_errors or [])
+    if all_ok:
+        cur_settings = load_settings()
+        eff_completed = set(completed_targets_run or set()) | set(target_ids)
+        confirmed_retained = _filter_confirmed_retained_originals(secondary_transfer)
+        _record_retained_inbox_originals_if_complete(
+            confirmed_retained,
+            task_id,
+            secondary_transfer.get("media_type") or params.get("media_type") or "movie",
+            secondary_transfer.get("rel_sub") or "",
+            transfer_errors or [],
+            eff_completed,
+            failed_targets_run or set(),
+            cur_settings,
+            log_message,
+            required_targets=target_ids,
+        )
+        try:
+            open_folders_post_processing(params, include_primary=False, include_secondary=True)
+            trigger_job_notifications(
+                params,
+                float(secondary_transfer.get("job_size_gb") or 0.0),
+                is_end_of_job=True,
+            )
+        except Exception as exc:
+            log_message(f"Fehler bei verzögerter Benachrichtigung/Finder-Öffnung: {exc}")
+    return all_ok
+
+
+def _complete_or_handoff_secondary(
+    *,
+    task_id,
+    params,
+    media_type,
+    rel_sub,
+    job_size_gb,
+    current_dir,
+    inbox_root,
+    outbox_root,
+    transfer_errors,
+    completed_targets_run,
+    failed_targets_run,
+    retained_inbox_originals,
+    secondary_transfer,
+    touched_top_folders=None,
+    pre_identified_samples=None,
+):
+    from gui.core.jobs import get_bound_job_control, get_job, handoff_job_to_secondary
+
+    open_units = [
+        u for u in ((secondary_transfer or {}).get("units") or [])
+        if isinstance(u, dict) and not u.get("superseded") and u.get("status") not in ("done", "skipped")
+    ]
+    if not open_units:
+        _record_retained_inbox_originals_if_complete(
+            retained_inbox_originals,
+            task_id,
+            media_type,
+            rel_sub,
+            transfer_errors,
+            completed_targets_run,
+            failed_targets_run,
+            load_settings(),
+            log_message,
+        )
+        _finalize_job(
+            params,
+            job_size_gb,
+            transfer_errors,
+            current_dir,
+            inbox_root,
+            log_message,
+            touched_top_folders=touched_top_folders,
+            pre_identified_samples=pre_identified_samples,
+            defer_secondary_completion=False,
+        )
+        return
+
+    in_queue_worker = bool(
+        getattr(_worker_thread_local, "in_job_queue_worker", False)
+        and task_id
+        and get_job(task_id) is not None
+    )
+
+    if in_queue_worker:
+        if transfer_errors:
+            raise transfer_errors[0]
+        if failed_targets_run:
+            raise RuntimeError(
+                f"Primärziel-Transfer fehlgeschlagen: {', '.join(sorted(str(x) for x in failed_targets_run))}"
+            )
+        _finalize_job(
+            params,
+            job_size_gb,
+            transfer_errors,
+            current_dir,
+            inbox_root,
+            log_message,
+            touched_top_folders=touched_top_folders,
+            pre_identified_samples=pre_identified_samples,
+            defer_secondary_completion=True,
+        )
+        handed_off = handoff_job_to_secondary(
+            task_id,
+            secondary_transfer,
+            expected_ctrl=get_bound_job_control(task_id),
+        )
+        if handed_off:
+            _worker_thread_local.handed_off_to_secondary = True
+            log_message("📦 Hauptspur abgeschlossen — Auftrag an Zweitspeicher-Spur übergeben.")
+        return
+
+    _finalize_job(
+        params,
+        job_size_gb,
+        transfer_errors,
+        current_dir,
+        inbox_root,
+        log_message,
+        touched_top_folders=touched_top_folders,
+        pre_identified_samples=pre_identified_samples,
+        defer_secondary_completion=True,
+    )
+    execute_secondary_units_inline(
+        task_id,
+        params,
+        secondary_transfer,
+        completed_targets_run=completed_targets_run,
+        failed_targets_run=failed_targets_run,
+        transfer_errors=transfer_errors,
+    )
+
+
+def _park_running_secondary_steps_locked(job: dict) -> None:
+    sec = job.get("secondary_transfer") if isinstance(job.get("secondary_transfer"), dict) else {}
+    pipeline = job.get("pipeline") if isinstance(job.get("pipeline"), dict) else {}
+    units = [u for u in (sec.get("units") or []) if isinstance(u, dict) and not u.get("superseded")]
+    for unit in units:
+        if unit.get("status") == "running":
+            unit["status"] = "pending"
+    for tid in sec.get("target_ids") or []:
+        step = pipeline.get(tid)
+        if isinstance(step, dict) and step.get("status") == "running":
+            t_units = [u for u in units if u.get("target_id") == tid]
+            t_done = sum(1 for u in t_units if u.get("status") in ("done", "skipped"))
+            step["status"] = "pending"
+            step["progress"] = int((t_done / len(t_units)) * 100) if t_units else 0
+            step["message"] = "Wartet auf Fortsetzung"
+
+
+def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
+    from gui.core.jobs import (
+        JobCancelledError,
+        _job_controls_lock,
+        active_jobs,
+        active_jobs_lock,
+        bind_job_context,
+        check_cancelled,
+        cleanup_job_control,
+        evaluate_secondary_gate,
+        finalize_cancelled_job,
+        finalize_cancelling_job_if_needed,
+        get_effective_outbox_size_gb,
+        get_job,
+        has_active_primary_jobs,
+        is_job_cancelled,
+        save_jobs_to_disk,
+        update_job,
+    )
+    from gui.core.persistence import update_settings
+    import gui.core.persistence as _persistence
+    from gui.core.helpers import close_job_log
+
+    curr_thread = threading.current_thread()
+    old_name = curr_thread.name
+    curr_thread.name = f"job-{task_id}-transfer"
+    keep_control = False
+
+    with bind_job_context(task_id, ctrl=claimed_ctrl) as run_ctx:
+        try:
+            units_executed_this_claim = 0
+            while True:
+                check_cancelled(task_id)
+                cfg = load_settings() or {}
+                now_dt = _persistence.get_local_now()
+                if cfg.get("secondary_upload_mode") == "after_primary":
+                    primary_busy_now = has_active_primary_jobs()
+                    eff_outbox_gb = get_effective_outbox_size_gb(cfg)
+                else:
+                    primary_busy_now = False
+                    eff_outbox_gb = 0.0
+
+                parked_action = None
+                next_unit = None
+                units_total = 0
+                units_done = 0
+                t_total = 1
+                t_done = 0
+
+                with active_jobs_lock:
+                    job = active_jobs.get(task_id)
+                    if not isinstance(job, dict) or job.get("status") not in ("uploading_secondary", "pausing_secondary"):
+                        keep_control = True
+                        return
+                    sec = job.get("secondary_transfer")
+                    if not isinstance(sec, dict):
+                        job["status"] = "done"
+                        job["progress"] = 100
+                        job["message"] = "Erfolgreich beendet"
+                        parked_action = "save_only"
+                    else:
+                        active_units = [
+                            u for u in (sec.get("units") or [])
+                            if isinstance(u, dict) and not u.get("superseded")
+                        ]
+                        units_total = len(active_units)
+                        units_done = sum(1 for u in active_units if u.get("status") in ("done", "skipped"))
+                        failed_targets = (
+                            sec.get("failed_targets")
+                            if isinstance(sec.get("failed_targets"), dict)
+                            else {}
+                        )
+                        open_units = [
+                            unit for unit in active_units
+                            if unit.get("status") not in ("done", "skipped")
+                            and str(unit.get("target_id") or "pcloud") not in failed_targets
+                        ]
+
+                        if not open_units:
+                            if failed_targets:
+                                for unit in active_units:
+                                    if unit.get("status") == "running":
+                                        unit["status"] = "pending"
+                                sec.pop("global_pause_pending", None)
+                                first_fail_msg = next(iter(failed_targets.values()))
+                                job["status"] = "error"
+                                job["force_immediate"] = False
+                                job["paused_from"] = None
+                                job["message"] = first_fail_msg
+                                parked_action = "save_only"
+                            else:
+                                sec.pop("global_pause_pending", None)
+                                sec.pop("failed_targets", None)
+                                parked_action = "all_done"
+                        else:
+                            with _job_controls_lock:
+                                is_indiv_pausing = (
+                                    job.get("status") == "pausing_secondary"
+                                    or (claimed_ctrl is not None and not claimed_ctrl.resume_event.is_set())
+                                )
+                                if is_indiv_pausing:
+                                    _park_running_secondary_steps_locked(job)
+                                    job["status"] = "paused_secondary"
+                                    job["paused_from"] = "uploading_secondary"
+                                    job["message"] = "Zweitspeicher-Upload pausiert"
+                                    if claimed_ctrl is not None:
+                                        claimed_ctrl.parked_in_checkpoint = False
+                                        claimed_ctrl.resume_event.set()
+                                    keep_control = True
+                                    parked_action = "parked"
+
+                            if parked_action is None:
+                                # Soft-Cutoff / Global-Pause / After-Primary check before starting the next unit
+                                if (
+                                    units_executed_this_claim > 0
+                                    or sec.get("global_pause_pending")
+                                    or cfg.get("secondary_upload_paused", False)
+                                ):
+                                    job_snap_for_gate = {
+                                        "force_immediate": bool(job.get("force_immediate", False)),
+                                        "secondary_transfer": {"missed_window_note": sec.get("missed_window_note")},
+                                    }
+                                    can_continue, wait_reason, _ = evaluate_secondary_gate(
+                                        job_snap_for_gate,
+                                        settings=cfg,
+                                        now_dt=now_dt,
+                                        primary_busy=primary_busy_now,
+                                        outbox_size_gb=eff_outbox_gb,
+                                    )
+                                    if sec.get("global_pause_pending") and not job.get("force_immediate"):
+                                        can_continue = False
+                                        wait_reason = "Alle Zweitspeicher-Uploads pausiert"
+                                    if not can_continue:
+                                        sec.pop("global_pause_pending", None)
+                                        _park_running_secondary_steps_locked(job)
+                                        job["status"] = "waiting_secondary"
+                                        job["paused_from"] = None
+                                        if (
+                                            cfg.get("secondary_upload_mode") == "window"
+                                            and not cfg.get("secondary_upload_paused", False)
+                                            and units_done > 0
+                                        ):
+                                            w_start = cfg.get("secondary_upload_window_start", "01:00")
+                                            job["message"] = (
+                                                f"Zeitfenster beendet — {units_done}/{units_total} übertragen, "
+                                                f"Fortsetzung ab {w_start} Uhr"
+                                            )
+                                        else:
+                                            job["message"] = (
+                                                f"Hauptspur fertig — {wait_reason}"
+                                                if wait_reason
+                                                else "Hauptspur fertig — Wartet auf Zweitspeicher-Upload"
+                                            )
+                                        keep_control = True
+                                        parked_action = "parked"
+
+                            if parked_action is None:
+                                next_unit = next((unit for unit in open_units if unit.get("status") == "running"), open_units[0])
+                                for unit in open_units:
+                                    if unit is not next_unit and unit.get("status") == "running":
+                                        unit["status"] = "pending"
+                                next_unit["status"] = "running"
+                                t_id_cur = next_unit.get("target_id")
+                                t_units = [u for u in active_units if u.get("target_id") == t_id_cur]
+                                t_total = max(1, len(t_units))
+                                t_done = sum(1 for u in t_units if u.get("status") in ("done", "skipped"))
+
+                if parked_action in ("parked", "save_only"):
+                    save_jobs_to_disk()
+                    return
+                if parked_action == "all_done":
+                    break
+
+                u_path = next_unit.get("outbox_path")
+                t_id = str(next_unit.get("target_id") or "pcloud")
+                t_name = str(next_unit.get("target_name") or t_id)
+                u_label = str(next_unit.get("label") or os.path.basename(str(u_path or "")) or t_name)
+
+                if not isinstance(u_path, str) or not u_path.strip() or not os.path.exists(u_path):
+                    err_msg = "Zweitspeicher-Quelle im Output-Ordner nicht mehr vorhanden"
+                    log_message(f"❌ {err_msg}: {u_path}")
+                    units_executed_this_claim += 1
+                    with active_jobs_lock:
+                        if next_unit.get("status") == "running":
+                            next_unit["status"] = "pending"
+                        job = active_jobs.get(task_id)
+                        if isinstance(job, dict):
+                            sec_cur = job.get("secondary_transfer")
+                            if isinstance(sec_cur, dict):
+                                sec_cur.setdefault("failed_targets", {}).setdefault(t_id, err_msg)
+                            if isinstance(job.get("pipeline"), dict) and isinstance(job["pipeline"].get(t_id), dict):
+                                job["pipeline"][t_id]["status"] = "error"
+                                job["pipeline"][t_id]["message"] = "Outbox-Quelle fehlt"
+                    save_jobs_to_disk()
+                    continue
+
+                start_msg = f"Upload ({t_name}): {u_label}"
+                update_job(
+                    task_id,
+                    progress=int((units_done / max(1, units_total)) * 100),
+                    message=start_msg,
+                    pipeline_step=t_id,
+                    pipeline_status="running",
+                    pipeline_progress=int((t_done / max(1, t_total)) * 100),
+                    pipeline_message=start_msg,
+                )
+
+                def _sec_progress_cb(pct, msg, _tid=t_id, _tdone=t_done, _ttotal=t_total, _udone=units_done, _utotal=units_total):
+                    step_pct = min(100, max(0, int(((_tdone + (pct / 100.0)) / max(1, _ttotal)) * 100)))
+                    job_pct = min(100, max(0, int(((_udone + (pct / 100.0)) / max(1, _utotal)) * 100)))
+                    update_job(
+                        task_id,
+                        progress=job_pct,
+                        message=msg,
+                        pipeline_step=_tid,
+                        pipeline_status="running",
+                        pipeline_progress=step_pct,
+                        pipeline_message=msg,
+                    )
+
+                ok, err_info = _execute_single_secondary_unit(
+                    next_unit,
+                    task_id,
+                    _sec_progress_cb,
+                    allow_secondary_park=True,
+                )
+                check_cancelled(task_id)
+
+                if not ok and isinstance(err_info, dict) and err_info.get("kind") == "parked":
+                    with active_jobs_lock:
+                        if next_unit.get("status") == "running":
+                            next_unit["status"] = "pending"
+                    continue
+
+                if ok:
+                    units_executed_this_claim += 1
+                    with active_jobs_lock:
+                        job = active_jobs.get(task_id)
+                        if isinstance(job, dict):
+                            next_unit["status"] = "done"
+                            sec = job.get("secondary_transfer") if isinstance(job.get("secondary_transfer"), dict) else {}
+                            act = [u for u in (sec.get("units") or []) if isinstance(u, dict) and not u.get("superseded")]
+                            new_done = sum(1 for u in act if u.get("status") in ("done", "skipped"))
+                            job["progress"] = int((new_done / max(1, len(act))) * 100)
+                            t_units_now = [u for u in act if u.get("target_id") == t_id]
+                            if t_units_now and all(u.get("status") in ("done", "skipped") for u in t_units_now):
+                                if isinstance(job.get("pipeline"), dict):
+                                    job["pipeline"][t_id] = {
+                                        "status": "done",
+                                        "progress": 100,
+                                        "message": f"Upload nach {t_name} abgeschlossen",
+                                    }
+                    save_jobs_to_disk()
+                else:
+                    err_kind = err_info.get("kind") if isinstance(err_info, dict) else "error"
+                    if err_kind == "auth":
+                        update_settings(lambda d: d.__setitem__("secondary_upload_paused", True))
+                        auth_msg = f"Anmeldung erforderlich ({t_name})"
+                        with active_jobs_lock:
+                            if next_unit.get("status") == "running":
+                                next_unit["status"] = "pending"
+                            job = active_jobs.get(task_id)
+                            if isinstance(job, dict):
+                                _park_running_secondary_steps_locked(job)
+                                job["status"] = "auth_required"
+                                job["force_immediate"] = False
+                                job["paused_from"] = None
+                                job["message"] = auth_msg
+                                if isinstance(job.get("pipeline"), dict) and isinstance(job["pipeline"].get(t_id), dict):
+                                    job["pipeline"][t_id]["status"] = "error"
+                                    job["pipeline"][t_id]["message"] = auth_msg
+                            for other_id, other_job in active_jobs.items():
+                                if other_id != task_id and isinstance(other_job, dict) and other_job.get("status") == "waiting_secondary":
+                                    other_job["force_immediate"] = False
+                                    other_job["message"] = "Hauptspur fertig — Alle Zweitspeicher-Uploads pausiert"
+                        save_jobs_to_disk()
+                        try:
+                            trigger_secondary_auth_warning_notification(t_name)
+                        except Exception as n_err:
+                            log_message(f"⚠️ Warn-Benachrichtigung bei Auth-Fehler fehlgeschlagen: {n_err}")
+                        keep_control = True
+                        return
+
+                    if err_kind == "disabled":
+                        fail_msg = str(err_info.get("message") or f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert")
+                        step_msg = "Ziel deaktiviert"
+                    else:
+                        fail_msg = f"Zweitspeicher-Upload fehlgeschlagen ({t_name})"
+                        step_msg = "Fehlgeschlagen"
+                    units_executed_this_claim += 1
+                    with active_jobs_lock:
+                        if next_unit.get("status") == "running":
+                            next_unit["status"] = "pending"
+                        job = active_jobs.get(task_id)
+                        if isinstance(job, dict):
+                            sec_cur = job.get("secondary_transfer")
+                            if isinstance(sec_cur, dict):
+                                sec_cur.setdefault("failed_targets", {}).setdefault(t_id, fail_msg)
+                            if isinstance(job.get("pipeline"), dict) and isinstance(job["pipeline"].get(t_id), dict):
+                                job["pipeline"][t_id]["status"] = "error"
+                                job["pipeline"][t_id]["message"] = step_msg
+                    save_jobs_to_disk()
+                    continue
+
+            # All secondary units finished -> delayed completion hooks & final status='done'
+            check_cancelled(task_id)
+            snap = get_job(task_id)
+            if isinstance(snap, dict):
+                sec = snap.get("secondary_transfer") if isinstance(snap.get("secondary_transfer"), dict) else {}
+                job_params = snap.get("params") if isinstance(snap.get("params"), dict) else {}
+                target_ids_done = list(sec.get("target_ids") or [])
+                confirmed_retained = _filter_confirmed_retained_originals(sec)
+                _record_retained_inbox_originals_if_complete(
+                    confirmed_retained,
+                    task_id,
+                    sec.get("media_type") or job_params.get("media_type") or "movie",
+                    sec.get("rel_sub") or "",
+                    [],
+                    set(target_ids_done),
+                    set(),
+                    load_settings(),
+                    log_message,
+                    required_targets=target_ids_done,
+                )
+                try:
+                    open_folders_post_processing(job_params, include_primary=False, include_secondary=True)
+                    trigger_job_notifications(
+                        job_params,
+                        float(sec.get("job_size_gb") or 0.0),
+                        is_end_of_job=True,
+                    )
+                except Exception as exc:
+                    log_message(f"Fehler bei verzögerter Benachrichtigung/Finder-Öffnung: {exc}")
+
+            log_message("=== ZWEITSPEICHER-UPLOAD BEENDET ===")
+            with active_jobs_lock:
+                job = active_jobs.get(task_id)
+                if isinstance(job, dict):
+                    job["force_immediate"] = False
+                    job["paused_from"] = None
+            update_job(task_id, status="done", progress=100, message="Erfolgreich beendet")
+
+        except JobCancelledError:
+            with active_jobs_lock:
+                job = active_jobs.get(task_id)
+                if isinstance(job, dict):
+                    _park_running_secondary_steps_locked(job)
+            log_message(f"⏹️ Zweitspeicher-Upload für Job {task_id} wurde vom Benutzer abgebrochen.")
+            finalize_cancelled_job(task_id, expected_ctrl=run_ctx.ctrl)
+        except Exception as exc:
+            with active_jobs_lock:
+                job = active_jobs.get(task_id)
+                if isinstance(job, dict):
+                    _park_running_secondary_steps_locked(job)
+            if is_job_cancelled(task_id):
+                log_message(f"⏹️ Zweitspeicher-Upload für Job {task_id} wurde vom Benutzer abgebrochen.")
+                finalize_cancelled_job(task_id, expected_ctrl=run_ctx.ctrl)
+            else:
+                log_message(traceback.format_exc())
+                job_state = get_job(task_id)
+                pipeline = None
+                if job_state and isinstance(job_state.get("pipeline"), dict):
+                    pipeline = job_state["pipeline"]
+                    for step_info in pipeline.values():
+                        if isinstance(step_info, dict) and step_info.get("status") in ("running", "pending"):
+                            step_info["status"] = "error"
+                            step_info["message"] = "Fehlgeschlagen"
+                update_job(task_id, status="error", message=f"Fehler: {exc}", pipeline=pipeline)
+        finally:
+            finalize_cancelling_job_if_needed(task_id, expected_ctrl=run_ctx.ctrl)
+            if not keep_control:
+                cleanup_job_control(task_id, expected_ctrl=run_ctx.ctrl)
+            close_job_log(task_id)
+            try:
+                from gui.core.cleanup import invalidate_cleanup_suggest_cache
+                invalidate_cleanup_suggest_cache()
+            except Exception as cache_exc:
+                print(f"[Secondary Transfer Worker] Cleanup-Cache konnte nicht invalidiert werden: {cache_exc}", flush=True)
+            curr_thread.name = old_name
+
+
+def secondary_transfer_worker():
+    """Single-flight background worker executing all secondary cloud transfers strictly one at a time."""
+    from gui.core.jobs import claim_next_secondary_job, has_waiting_secondary_jobs_in_ram
+    import gui.core.persistence as _persistence
+
+    while True:
+        try:
+            _secondary_wake_event.clear()
+            if not has_waiting_secondary_jobs_in_ram():
+                _secondary_wake_event.wait()
+                continue
+
+            cfg = load_settings() or {}
+            now_dt = _persistence.get_local_now()
+            task_id, claimed_ctrl = claim_next_secondary_job(settings=cfg, now_dt=now_dt)
+            if not task_id:
+                _secondary_wake_event.wait(timeout=1.0)
+                continue
+
+            _execute_claimed_secondary_job(task_id, claimed_ctrl)
+        except Exception as exc:
+            print(f"[Secondary Transfer Worker] Fehler: {exc}", flush=True)
+            time.sleep(0.5)
+
+
 def job_queue_worker():
     from gui.core.jobs import (
         JobCancelledError,
+        SECONDARY_JOB_STATUSES,
         bind_job_context,
         claim_or_skip_dequeued_job,
         cleanup_job_control,
         finalize_cancelled_job,
         finalize_cancelling_job_if_needed,
         get_job,
+        has_waiting_secondary_jobs_in_ram,
         is_job_cancelled,
         update_job,
     )
@@ -5112,6 +6160,7 @@ def job_queue_worker():
         old_name = curr_thread.name
         curr_thread.name = f"job-{task_id}"
         keep_control = False
+        handed_off_secondary = False
 
         with bind_job_context(task_id) as run_ctx:
             try:
@@ -5126,14 +6175,23 @@ def job_queue_worker():
                     else copy.deepcopy(job["params"])
                 )
                 params["task_id"] = task_id
+                _worker_thread_local.in_job_queue_worker = True
+                _worker_thread_local.handed_off_to_secondary = False
                 process_worker(params)
+                handed_off_secondary = bool(getattr(_worker_thread_local, "handed_off_to_secondary", False))
 
-                if is_job_cancelled(task_id):
-                    raise JobCancelledError("Vom Benutzer abgebrochen")
+                if handed_off_secondary:
+                    keep_control = True
+                else:
+                    if is_job_cancelled(task_id):
+                        raise JobCancelledError("Vom Benutzer abgebrochen")
 
-                job_state = get_job(task_id)
-                if job_state and job_state.get("status") not in ("error", "cancelled", "cancelling"):
-                    update_job(task_id, status="done", progress=100, message="Erfolgreich beendet")
+                    job_state = get_job(task_id)
+                    if (
+                        job_state
+                        and job_state.get("status") not in ("error", "cancelled", "cancelling") + SECONDARY_JOB_STATUSES
+                    ):
+                        update_job(task_id, status="done", progress=100, message="Erfolgreich beendet")
             except JobCancelledError:
                 log_message(f"⏹️ Job {task_id} wurde vom Benutzer abgebrochen.")
                 finalize_cancelled_job(task_id, expected_ctrl=run_ctx.ctrl)
@@ -5155,7 +6213,10 @@ def job_queue_worker():
                     print(f"Job {task_id} failed: {e}")
                     print(traceback.format_exc())
             finally:
-                finalize_cancelling_job_if_needed(task_id, expected_ctrl=run_ctx.ctrl)
+                _worker_thread_local.in_job_queue_worker = False
+                _worker_thread_local.handed_off_to_secondary = False
+                if not handed_off_secondary:
+                    finalize_cancelling_job_if_needed(task_id, expected_ctrl=run_ctx.ctrl)
                 if not keep_control:
                     cleanup_job_control(task_id, expected_ctrl=run_ctx.ctrl)
                 curr_thread.name = old_name
@@ -5171,6 +6232,9 @@ def job_queue_worker():
                 except Exception as e:
                     log_message(f"⚠️ Ähnliche-Titel-Cache konnte nach Job-Abschluss ({task_id}) nicht invalidiert werden: {e}")
                 job_queue.task_done()
+                if handed_off_secondary or has_waiting_secondary_jobs_in_ram():
+                    ensure_secondary_worker_started()
+                    wake_secondary_worker()
 
 _rclone_about_cache = {}
 _RCLONE_ABOUT_TTL = 300

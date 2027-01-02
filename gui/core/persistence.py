@@ -1,8 +1,10 @@
 import os
 import copy
+from datetime import datetime, timezone
 import json
 import re
 import threading
+import time
 import shutil
 import sys
 
@@ -170,6 +172,10 @@ DEFAULT_SETTINGS = {
     "folder_monitor_notify_telegram": False,
     "folder_monitor_notify_whatsapp": False,
     "folder_monitor_interval_minutes": 30,
+    "secondary_upload_mode": "immediate",
+    "secondary_upload_window_start": "01:00",
+    "secondary_upload_window_end": "07:00",
+    "secondary_upload_paused": False,
     "telegram_token": "",
     "telegram_chat_id": "",
     "notify_whatsapp": False,
@@ -909,7 +915,169 @@ def normalize_settings_model(settings: dict) -> bool:
         settings["quick_tags"] = norm_quick
         migrated = True
 
+    # 5. Secondary upload lane settings normalization (non-destructive on disk load)
+    if _normalize_secondary_upload_settings_inplace(settings):
+        migrated = True
+
     return migrated
+
+
+VALID_SECONDARY_UPLOAD_MODES = ("immediate", "window", "after_primary")
+_SECONDARY_WINDOW_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_last_synced_tz = object()
+
+
+class SecondarySettingsValidationError(ValueError):
+    """Raised when secondary_upload_* settings fail strict POST /api/settings validation."""
+
+    def __init__(self, field: str, message: str):
+        super().__init__(message)
+        self.field = field
+        self.message = message
+
+
+def _sync_tz_if_needed() -> None:
+    global _last_synced_tz
+    cur_tz = os.environ.get("TZ")
+    if cur_tz != _last_synced_tz:
+        _last_synced_tz = cur_tz
+        if hasattr(time, "tzset"):
+            try:
+                time.tzset()
+            except Exception as exc:
+                print(f"[Persistence] time.tzset() fehlgeschlagen: {exc}", file=sys.stderr)
+
+
+def get_local_now() -> datetime:
+    """Return timezone-aware local datetime honoring runtime TZ updates."""
+    _sync_tz_if_needed()
+    return datetime.now().astimezone()
+
+
+def is_valid_secondary_window_hhmm(value) -> bool:
+    return isinstance(value, str) and bool(_SECONDARY_WINDOW_HHMM_RE.fullmatch(value.strip()))
+
+
+def parse_secondary_window_minutes(hhmm: str) -> int:
+    clean = str(hhmm or "").strip()
+    if not _SECONDARY_WINDOW_HHMM_RE.fullmatch(clean):
+        raise ValueError(f"Ungültiges Uhrzeitformat '{hhmm}' (erwartet HH:MM von 00:00 bis 23:59).")
+    h_str, m_str = clean.split(":", 1)
+    return int(h_str) * 60 + int(m_str)
+
+
+def is_within_secondary_window(now_dt=None, start_hhmm: str = "01:00", end_hhmm: str = "07:00") -> bool:
+    """Evaluate minute-precisely whether now_dt falls into [start_hhmm, end_hhmm) incl. midnight wrap."""
+    start_min = parse_secondary_window_minutes(start_hhmm)
+    end_min = parse_secondary_window_minutes(end_hhmm)
+    if start_min == end_min:
+        return False
+
+    if now_dt is None:
+        dt = get_local_now()
+    elif not isinstance(now_dt, datetime):
+        raise TypeError("now_dt muss ein datetime-Objekt oder None sein.")
+    elif now_dt.tzinfo is None:
+        dt = now_dt
+    elif now_dt.tzinfo is timezone.utc:
+        _sync_tz_if_needed()
+        dt = now_dt.astimezone()
+    else:
+        dt = now_dt
+
+    cur_min = dt.hour * 60 + dt.minute
+    if start_min < end_min:
+        return start_min <= cur_min < end_min
+    return cur_min >= start_min or cur_min < end_min
+
+
+def _normalize_secondary_upload_settings_inplace(settings: dict) -> bool:
+    changed = False
+    raw_mode = settings.get("secondary_upload_mode")
+    norm_mode = raw_mode.strip() if isinstance(raw_mode, str) and raw_mode.strip() in VALID_SECONDARY_UPLOAD_MODES else "immediate"
+    if settings.get("secondary_upload_mode") != norm_mode or "secondary_upload_mode" not in settings:
+        settings["secondary_upload_mode"] = norm_mode
+        changed = True
+
+    raw_start = settings.get("secondary_upload_window_start")
+    norm_start = raw_start.strip() if is_valid_secondary_window_hhmm(raw_start) else "01:00"
+    raw_end = settings.get("secondary_upload_window_end")
+    norm_end = raw_end.strip() if is_valid_secondary_window_hhmm(raw_end) else "07:00"
+    if norm_start == norm_end:
+        norm_start, norm_end = "01:00", "07:00"
+    if settings.get("secondary_upload_window_start") != norm_start or "secondary_upload_window_start" not in settings:
+        settings["secondary_upload_window_start"] = norm_start
+        changed = True
+    if settings.get("secondary_upload_window_end") != norm_end or "secondary_upload_window_end" not in settings:
+        settings["secondary_upload_window_end"] = norm_end
+        changed = True
+
+    raw_paused = settings.get("secondary_upload_paused")
+    norm_paused = raw_paused if isinstance(raw_paused, bool) else False
+    if settings.get("secondary_upload_paused") is not norm_paused or "secondary_upload_paused" not in settings:
+        settings["secondary_upload_paused"] = norm_paused
+        changed = True
+
+    return changed
+
+
+def validate_secondary_upload_settings_patch(params: dict, current_settings: dict | None = None) -> dict:
+    """Strictly validate secondary_upload_* fields in a partial POST /api/settings payload."""
+    cur = current_settings if isinstance(current_settings, dict) else {}
+    patch_out: dict = {}
+
+    if "secondary_upload_mode" in params:
+        raw_mode = params.get("secondary_upload_mode")
+        if not isinstance(raw_mode, str) or raw_mode.strip() not in VALID_SECONDARY_UPLOAD_MODES:
+            raise SecondarySettingsValidationError(
+                "secondary_upload_mode",
+                "Ungültiger Wert für 'secondary_upload_mode': Erlaubt sind 'immediate', 'window' oder 'after_primary'.",
+            )
+        patch_out["secondary_upload_mode"] = raw_mode.strip()
+
+    for time_key in ("secondary_upload_window_start", "secondary_upload_window_end"):
+        if time_key in params:
+            raw_time = params.get(time_key)
+            if not is_valid_secondary_window_hhmm(raw_time):
+                raise SecondarySettingsValidationError(
+                    time_key,
+                    f"Ungültiger Wert für '{time_key}': Strenges Format HH:MM (00:00–23:59) erwartet.",
+                )
+            patch_out[time_key] = raw_time.strip()
+
+    if "secondary_upload_paused" in params:
+        raw_paused = params.get("secondary_upload_paused")
+        if not isinstance(raw_paused, bool):
+            raise SecondarySettingsValidationError(
+                "secondary_upload_paused",
+                "Ungültiger Wert für 'secondary_upload_paused': Boolean (true/false) erwartet.",
+            )
+        patch_out["secondary_upload_paused"] = raw_paused
+
+    touches_window = any(
+        k in patch_out
+        for k in ("secondary_upload_mode", "secondary_upload_window_start", "secondary_upload_window_end")
+    )
+    if touches_window:
+        eff_mode = patch_out.get("secondary_upload_mode", cur.get("secondary_upload_mode", "immediate"))
+        eff_start = patch_out.get("secondary_upload_window_start", cur.get("secondary_upload_window_start", "01:00"))
+        eff_end = patch_out.get("secondary_upload_window_end", cur.get("secondary_upload_window_end", "07:00"))
+        if eff_mode == "window" and eff_start == eff_end:
+            err_field = (
+                "secondary_upload_window_end"
+                if "secondary_upload_window_end" in patch_out
+                else (
+                    "secondary_upload_window_start"
+                    if "secondary_upload_window_start" in patch_out
+                    else "secondary_upload_window_end"
+                )
+            )
+            raise SecondarySettingsValidationError(
+                err_field,
+                "Start- und Endzeit des Zweitspeicher-Zeitfensters dürfen im Modus 'window' nicht identisch sein.",
+            )
+
+    return patch_out
 
 
 # ==========================================================================

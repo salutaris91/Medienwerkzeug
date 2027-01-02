@@ -194,6 +194,7 @@ def handle_api_healthz():
 @system_api.route('/settings', methods=['GET', 'POST'])
 def handle_api_settings():
     from gui.core.persistence import (
+        SecondarySettingsValidationError,
         update_settings,
         save_env_keys,
         load_env_keys,
@@ -201,6 +202,7 @@ def handle_api_settings():
         is_masked,
         normalize_tag_profiles,
         normalize_quick_tags,
+        validate_secondary_upload_settings_patch,
     )
     import gui.mw_metadata as mw_metadata
 
@@ -299,6 +301,13 @@ def handle_api_settings():
                 params["quick_tags"] = normalize_quick_tags(params["quick_tags"], strict=True)
             except ValueError as exc:
                 return jsonify({"error": str(exc), "field": "quick_tags"}), 400
+
+        # Strict validation of secondary_upload_* fields (partial POSTs preserve existing values)
+        try:
+            sec_patch = validate_secondary_upload_settings_patch(params, current_settings)
+            params.update(sec_patch)
+        except SecondarySettingsValidationError as exc:
+            return jsonify({"error": exc.message, "field": exc.field}), 400
 
         # Reject forbidden system/config/app/persistence roots before persisting .env or settings.json
         forbidden_hit = _find_forbidden_settings_path(params)
@@ -407,6 +416,17 @@ def handle_api_settings():
                 invalidate_cleanup_suggest_cache()
             except Exception as exc:
                 log_message(f"⚠️ Cleanup-Vorschlags-Cache konnte nach Einstellungsänderung nicht invalidiert werden: {exc}")
+            if params.get("secondary_upload_paused") is False:
+                try:
+                    from gui.core.notifications import clear_secondary_auth_warning_state
+                    clear_secondary_auth_warning_state()
+                except Exception as exc:
+                    log_message(f"⚠️ Auth-Warnstatus konnte nach Einstellungsänderung nicht zurückgesetzt werden: {exc}")
+            try:
+                from gui.workers.processor import wake_secondary_worker
+                wake_secondary_worker()
+            except Exception as exc:
+                log_message(f"⚠️ Zweitspeicher-Worker konnte nach Einstellungsänderung nicht geweckt werden: {exc}")
             resp_payload = {"status": "success", "fields": field_feedback}
             if "tag_profiles" in params:
                 resp_payload["tag_profiles"] = params["tag_profiles"]
@@ -559,9 +579,9 @@ def handle_api_system_restart():
         params = {}
     query = request.args
     active_count = 0
-    from gui.core.jobs import get_all_jobs, TERMINAL_JOB_STATUSES
+    from gui.core.jobs import ACTIVE_JOB_STATUSES, get_all_jobs
     for job in get_all_jobs():
-        if job.get("status") not in TERMINAL_JOB_STATUSES:
+        if job.get("status") in ACTIVE_JOB_STATUSES or job.get("status") in ("uploading_secondary", "pausing_secondary"):
             active_count += 1
 
     if active_count > 0:

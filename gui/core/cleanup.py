@@ -16,6 +16,7 @@ from gui.core.helpers import (
 )
 from gui.core.jobs import get_claimed_cleanup_scopes, get_failed_cleanup_scopes
 from gui.core.persistence import (
+    classify_storage_target,
     get_sync_ledger_file_path,
     read_json_file,
     sync_ledger_lock,
@@ -192,8 +193,14 @@ def _is_target_enabled(settings: dict, target_id: str) -> bool:
     return bool(target is not None and target.get("enabled", True) is not False)
 
 
-def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings: dict | None = None) -> int:
-    """Records verified target sync per relative video path under outbox_dir."""
+def record_outbox_target_sync(
+    outbox_subtree_path: str,
+    target_id: str,
+    settings: dict | None = None,
+    *,
+    root_files_only: bool = False,
+) -> int:
+    """Records verified target sync per relative video/root-meta path under outbox_dir."""
     eff_settings = settings if settings is not None else (load_settings() or {})
     if not _is_target_enabled(eff_settings, target_id):
         return 0
@@ -208,6 +215,31 @@ def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings
     except (ValueError, OSError):
         return 0
 
+    def _collect_direct_root_meta_files(dir_real: str) -> None:
+        try:
+            root_entries = sorted(os.listdir(dir_real))
+        except OSError:
+            root_entries = []
+        for fname in root_entries:
+            if (
+                is_ignorable_os_file(fname)
+                or is_temp_or_partial_file(fname)
+                or is_video_file(fname)
+                or _NFO_BACKUP_RE.match(fname)
+                or ".bak" in fname.lower()
+            ):
+                continue
+            fp = os.path.join(dir_real, fname)
+            if os.path.islink(fp) or not os.path.isfile(fp):
+                continue
+            try:
+                st = os.stat(fp)
+                if st.st_size > 0:
+                    rel_posix = os.path.relpath(os.path.realpath(fp), outbox_real).replace("\\", "/")
+                    found_records.append((rel_posix, int(st.st_size)))
+            except OSError:
+                continue
+
     found_records: list[tuple[str, int]] = []
     if os.path.isfile(sub_real):
         fname = os.path.basename(sub_real)
@@ -219,47 +251,17 @@ def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings
             except OSError:
                 pass
     elif os.path.isdir(sub_real):
-        for root, dirs, files in os.walk(sub_real, followlinks=False):
-            dirs[:] = [d for d in sorted(dirs) if not is_ignorable_os_dir(d) and not os.path.islink(os.path.join(root, d))]
-            for fname in sorted(files):
-                if is_ignorable_os_file(fname) or is_temp_or_partial_file(fname) or not is_video_file(fname):
-                    continue
-                fp = os.path.join(root, fname)
-                if os.path.islink(fp):
-                    continue
-                try:
-                    st = os.stat(fp)
-                    if st.st_size > 0:
-                        rel_posix = os.path.relpath(os.path.realpath(fp), outbox_real).replace("\\", "/")
-                        found_records.append((rel_posix, int(st.st_size)))
-                except OSError:
-                    continue
-
-        if sub_real != outbox_real and not is_season_folder_name(os.path.basename(sub_real)):
-            rel_sub_posix = os.path.relpath(sub_real, outbox_real).replace("\\", "/")
-            cats = _build_category_entries(eff_settings)
-            cat_entry = _match_category_for_rel(rel_sub_posix, cats)
-            rel_segs = [s for s in rel_sub_posix.split("/") if s]
-            is_series_root = _is_series_dir(sub_real, None) or bool(
-                cat_entry is not None
-                and cat_entry.get("media_type") == "series"
-                and len(rel_segs) == len(cat_entry["segments"]) + 1
-            )
-            if is_series_root:
-                try:
-                    root_entries = sorted(os.listdir(sub_real))
-                except OSError:
-                    root_entries = []
-                for fname in root_entries:
-                    if (
-                        is_ignorable_os_file(fname)
-                        or is_temp_or_partial_file(fname)
-                        or is_video_file(fname)
-                        or _NFO_BACKUP_RE.match(fname)
-                    ):
+        if root_files_only:
+            if sub_real != outbox_real:
+                _collect_direct_root_meta_files(sub_real)
+        else:
+            for root, dirs, files in os.walk(sub_real, followlinks=False):
+                dirs[:] = [d for d in sorted(dirs) if not is_ignorable_os_dir(d) and not os.path.islink(os.path.join(root, d))]
+                for fname in sorted(files):
+                    if is_ignorable_os_file(fname) or is_temp_or_partial_file(fname) or not is_video_file(fname):
                         continue
-                    fp = os.path.join(sub_real, fname)
-                    if os.path.islink(fp) or not os.path.isfile(fp):
+                    fp = os.path.join(root, fname)
+                    if os.path.islink(fp):
                         continue
                     try:
                         st = os.stat(fp)
@@ -268,6 +270,19 @@ def record_outbox_target_sync(outbox_subtree_path: str, target_id: str, settings
                             found_records.append((rel_posix, int(st.st_size)))
                     except OSError:
                         continue
+
+            if sub_real != outbox_real and not is_season_folder_name(os.path.basename(sub_real)):
+                rel_sub_posix = os.path.relpath(sub_real, outbox_real).replace("\\", "/")
+                cats = _build_category_entries(eff_settings)
+                cat_entry = _match_category_for_rel(rel_sub_posix, cats)
+                rel_segs = [s for s in rel_sub_posix.split("/") if s]
+                is_series_root = _is_series_dir(sub_real, None) or bool(
+                    cat_entry is not None
+                    and cat_entry.get("media_type") == "series"
+                    and len(rel_segs) == len(cat_entry["segments"]) + 1
+                )
+                if is_series_root:
+                    _collect_direct_root_meta_files(sub_real)
 
     if not found_records:
         return 0
@@ -488,12 +503,12 @@ def _get_storage_targets_partition(settings: dict) -> tuple[list[dict], list[str
                 continue
             t_id = str(target.get("id") or "").strip()
             t_type = str(target.get("type") or "").strip().lower()
-            if t_type == "nas" or t_id == "nas":
-                root_path = target.get("root_path") or (settings.get("nas_root", "") if t_id == "nas" else "")
-                if root_path:
-                    active_nas.append({**target, "root_path": root_path})
-            else:
+            if classify_storage_target(target) == "cloud":
                 active_cloud.append(t_id or t_type or "cloud")
+            else:
+                root_path = target.get("root_path") or (settings.get("nas_root", "") if t_id == "nas" else "")
+                if root_path or t_id != "nas":
+                    active_nas.append({**target, "root_path": root_path})
     elif settings.get("nas_root"):
         active_nas.append({"id": "nas", "type": "nas", "root_path": settings["nas_root"], "enabled": True})
     return active_nas, active_cloud
@@ -679,6 +694,8 @@ def _get_claimed_cleanup_scopes_for_cleanup(inbox_dir: str, outbox_dir: str, set
     inbox_real = os.path.realpath(inbox_dir) if inbox_dir else ""
 
     for snap in snapshots:
+        if len(snap) >= 7 and snap[1] == "cancelling" and bool(snap[6]):
+            continue
         if len(snap) >= 6:
             _jid, _st, _jt, params, manifest, retry_state = snap[:6]
         else:
@@ -833,13 +850,15 @@ def _get_known_series_meta_lower(settings: dict) -> set[str]:
 
 
 def _resolve_nas_path(target: dict, cat_entry: dict | None, rel_posix: str, media_type: str) -> str:
+    root_path = target.get("root_path", "")
+    if not root_path:
+        return ""
     norm = rel_posix.replace("\\", "/").strip("/")
     if cat_entry is not None:
         sub = cat_entry["cat_sub"]
         rest = "" if norm.lower() == sub.lower() else (norm[len(sub) + 1:] if norm.lower().startswith(sub.lower() + "/") else norm)
         dest_cat = resolve_target_destination(target, cat_entry["nas_sub_raw"], "tv" if media_type == "series" else "movie")
         return os.path.join(dest_cat, *rest.split("/")) if rest else dest_cat
-    root_path = target.get("root_path", "")
     return os.path.join(root_path, *norm.split("/")) if norm else root_path
 
 
@@ -1590,6 +1609,9 @@ def build_cleanup_preview(settings=None, scan_inbox=True, scan_output=True, nas_
         "inbox_projects": in_projs,
         "summary": _compute_preview_summary(out_projs, in_projs),
     }
+
+
+preview_paths_clean = build_cleanup_preview
 
 
 def _filter_suggest_snapshot_live(snapshot: dict, settings: dict) -> dict:

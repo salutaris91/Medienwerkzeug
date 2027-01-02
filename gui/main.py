@@ -241,6 +241,11 @@ def main():
         clean_orphaned_temp_files()
     except Exception as e:
         print(f"Error running startup jobs tasks: {e}", file=sys.stderr)
+        try:
+            from gui.core.jobs import load_jobs_from_disk
+            load_jobs_from_disk()
+        except Exception as load_err:
+            print(f"Error loading jobs state fallback: {load_err}", file=sys.stderr)
     
     # Ensure standard directories exist if configured
     inbox = settings.get("inbox_dir")
@@ -254,6 +259,12 @@ def main():
     worker_thread = threading.Thread(target=job_queue_worker, daemon=True)
     worker_thread.start()
     print("Background worker thread started.")
+
+    # Start single-flight secondary cloud transfer worker
+    from gui.workers.processor import ensure_secondary_worker_started, wake_secondary_worker
+    ensure_secondary_worker_started()
+    wake_secondary_worker()
+    print("Secondary transfer worker thread started.")
     
     # Start metrics worker
     from gui.workers.processor import system_metrics_worker

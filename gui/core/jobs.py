@@ -17,6 +17,14 @@ from gui.core.persistence import (
 
 ACTIVE_JOB_STATUSES = ("queued", "running", "pausing", "paused", "cancelling")
 TERMINAL_JOB_STATUSES = ("done", "error", "cancelled")
+SECONDARY_JOB_STATUSES = (
+    "waiting_secondary",
+    "uploading_secondary",
+    "pausing_secondary",
+    "paused_secondary",
+    "auth_required",
+)
+OUTBOX_CLAIMED_JOB_STATUSES = ACTIVE_JOB_STATUSES + SECONDARY_JOB_STATUSES
 PAUSE_PENDING_MESSAGE = "Pausiert nach aktuellem Schritt…"
 
 _UNSET = object()
@@ -33,6 +41,7 @@ class _JobControl:
         self.resume_event.set()
         self.procs = {}
         self.wait_events = []
+        self.parked_in_checkpoint = False
 
 
 class _JobRunContext:
@@ -277,54 +286,135 @@ def check_cancelled(explicit_task_id=None):
         raise JobCancelledError("Vom Benutzer abgebrochen")
 
 
+@contextmanager
+def defer_pause_checkpoints():
+    """Defer blocking pause waits (while still enforcing cancel!) when holding a shared global slot lock."""
+    prev = getattr(_job_thread_local, "defer_pause_checkpoints", False)
+    _job_thread_local.defer_pause_checkpoints = True
+    try:
+        yield
+    finally:
+        _job_thread_local.defer_pause_checkpoints = prev
+
+
+def is_job_pause_pending(explicit_task_id=None) -> bool:
+    """Return True if the job's control or status requests pausing/paused right now (without blocking)."""
+    job_id = resolve_job_id(explicit_task_id)
+    if not job_id:
+        return False
+    bound = get_bound_job_control(job_id)
+    with active_jobs_lock:
+        job = active_jobs.get(job_id)
+        cur_st = job.get("status") if isinstance(job, dict) else None
+        if cur_st in ("pausing", "paused", "pausing_secondary", "paused_secondary"):
+            return True
+        with _job_controls_lock:
+            ctrl = bound if bound is not None else _job_controls.get(job_id)
+            return bool(ctrl is not None and not ctrl.resume_event.is_set())
+
+
+def is_secondary_job_pause_requested(explicit_task_id=None) -> str | None:
+    """Return 'individual', 'global', or None if a secondary upload job should park before taking the transfer slot."""
+    job_id = resolve_job_id(explicit_task_id)
+    if not job_id:
+        return None
+    bound = get_bound_job_control(job_id)
+    with active_jobs_lock:
+        job = active_jobs.get(job_id)
+        if not isinstance(job, dict):
+            return None
+        cur_st = job.get("status")
+        sec = job.get("secondary_transfer") if isinstance(job.get("secondary_transfer"), dict) else {}
+        with _job_controls_lock:
+            ctrl = bound if bound is not None else _job_controls.get(job_id)
+            if cur_st in ("pausing_secondary", "paused_secondary") or (
+                ctrl is not None and not ctrl.resume_event.is_set()
+            ):
+                return "individual"
+        if sec.get("global_pause_pending") and not job.get("force_immediate"):
+            return "global"
+    return None
+
+
 def wait_if_paused_or_cancelled(explicit_task_id=None, _claim_if_queued=False):
-    """Cooperative pause/cancel checkpoint with atomic lock synchronization."""
+    """Cooperative pause/cancel checkpoint with atomic lock synchronization (primary & secondary phase-aware)."""
     job_id = resolve_job_id(explicit_task_id)
     if not job_id:
         return
     bound = get_bound_job_control(job_id)
+    defer_pause = bool(getattr(_job_thread_local, "defer_pause_checkpoints", False))
     while True:
         should_save = False
         resume_ev = None
+        parked_ctrl = None
         with active_jobs_lock:
             job = active_jobs.get(job_id)
+            cur_st = job.get("status") if job is not None else None
+            is_secondary = bool(
+                cur_st in SECONDARY_JOB_STATUSES
+                or (job is not None and job.get("paused_from") in SECONDARY_JOB_STATUSES)
+            )
             with _job_controls_lock:
                 cur_ctrl = _job_controls.get(job_id)
                 ctrl = bound if bound is not None else cur_ctrl
                 is_current_run = bound is None or cur_ctrl is bound
                 if (ctrl is not None and ctrl.cancel_event.is_set()) or (
-                    is_current_run and job is not None and job.get("status") in ("cancelling", "cancelled")
+                    is_current_run and cur_st in ("cancelling", "cancelled")
                 ):
                     raise JobCancelledError("Vom Benutzer abgebrochen")
                 if ctrl is None or ctrl.resume_event.is_set():
-                    if (
-                        is_current_run
-                        and job is not None
-                        and job.get("paused_from") != "queued"
-                        and (
-                            job.get("status") in ("pausing", "paused")
-                            or (_claim_if_queued and job.get("status") == "queued")
-                        )
-                    ):
-                        job["status"] = "running"
-                        job["paused_from"] = None
-                        job["message"] = (
-                            "Verarbeitung gestartet..." if _claim_if_queued else "Verarbeitung wird fortgesetzt..."
-                        )
-                        should_save = True
+                    if is_current_run and job is not None:
+                        if is_secondary:
+                            if cur_st in ("pausing_secondary", "paused_secondary"):
+                                job["status"] = "uploading_secondary"
+                                job["paused_from"] = None
+                                job["message"] = "Zweitspeicher-Upload wird fortgesetzt..."
+                                should_save = True
+                        elif (
+                            job.get("paused_from") != "queued"
+                            and (
+                                cur_st in ("pausing", "paused")
+                                or (_claim_if_queued and cur_st == "queued")
+                            )
+                        ):
+                            job["status"] = "running"
+                            job["paused_from"] = None
+                            job["message"] = (
+                                "Verarbeitung gestartet..." if _claim_if_queued else "Verarbeitung wird fortgesetzt..."
+                            )
+                            should_save = True
+                elif defer_pause:
+                    resume_ev = None
                 else:
                     resume_ev = ctrl.resume_event
-                    if is_current_run and job is not None and job.get("status") != "paused":
-                        job["status"] = "paused"
-                        if not job.get("paused_from"):
-                            job["paused_from"] = "running"
-                        job["message"] = "Pausiert"
-                        should_save = True
+                    ctrl.parked_in_checkpoint = True
+                    parked_ctrl = ctrl
+                    if is_current_run and job is not None:
+                        if is_secondary:
+                            if cur_st != "paused_secondary":
+                                if not job.get("paused_from"):
+                                    job["paused_from"] = (
+                                        "waiting_secondary" if cur_st == "waiting_secondary" else "uploading_secondary"
+                                    )
+                                job["status"] = "paused_secondary"
+                                job["message"] = "Zweitspeicher-Upload pausiert"
+                                should_save = True
+                        elif cur_st != "paused":
+                            job["status"] = "paused"
+                            if not job.get("paused_from"):
+                                job["paused_from"] = "running"
+                            job["message"] = "Pausiert"
+                            should_save = True
         if should_save:
             save_jobs_to_disk()
         if resume_ev is None:
             return
-        resume_ev.wait()
+        try:
+            resume_ev.wait()
+        finally:
+            if parked_ctrl is not None:
+                with _job_controls_lock:
+                    parked_ctrl.parked_in_checkpoint = False
 
 
 def is_confirmed_manifest_entry(entry):
@@ -462,6 +552,19 @@ def _mark_open_pipeline_steps_cancelled_locked(job):
                 step["message"] = "Abgebrochen"
 
 
+def _is_cancelling_secondary_job(item) -> bool:
+    return isinstance(item, dict) and item.get("status") == "cancelling" and bool(item.get("secondary_transfer"))
+
+
+def _wake_secondary_worker_safe():
+    try:
+        from gui.workers.processor import ensure_secondary_worker_started, wake_secondary_worker
+        ensure_secondary_worker_started()
+        wake_secondary_worker()
+    except Exception as exc:
+        print(f"[Jobs] Zweitspeicher-Worker konnte nicht geweckt werden: {exc}", file=sys.stderr)
+
+
 def pause_job(job_id):
     from gui.core.helpers import job_queue
     with job_queue.mutex:
@@ -470,7 +573,7 @@ def pause_job(job_id):
             if job is None:
                 return False, 404, "Job nicht gefunden"
             status = job.get("status")
-            if status not in ("queued", "running"):
+            if status not in ("queued", "running", "waiting_secondary", "uploading_secondary"):
                 return False, 400, f"Job im Status '{status}' kann nicht pausiert werden"
             with _job_controls_lock:
                 ctrl = _get_or_create_control_locked(job_id)
@@ -487,31 +590,57 @@ def pause_job(job_id):
                         job["paused_from"] = "running"
                         job["message"] = PAUSE_PENDING_MESSAGE
                         new_status = "pausing"
-                else:
+                elif status == "running":
                     ctrl.resume_event.clear()
                     job["status"] = "pausing"
                     job["paused_from"] = "running"
                     job["message"] = PAUSE_PENDING_MESSAGE
                     new_status = "pausing"
+                elif status == "waiting_secondary":
+                    job["status"] = "paused_secondary"
+                    job["paused_from"] = "waiting_secondary"
+                    job["force_immediate"] = False
+                    job["message"] = "Zweitspeicher-Upload pausiert (wartend)"
+                    new_status = "paused_secondary"
+                else:  # uploading_secondary
+                    ctrl.resume_event.clear()
+                    job["status"] = "pausing_secondary"
+                    job["paused_from"] = "uploading_secondary"
+                    job["force_immediate"] = False
+                    job["message"] = PAUSE_PENDING_MESSAGE
+                    new_status = "pausing_secondary"
     save_jobs_to_disk()
     return True, 200, new_status
 
 
 def resume_job(job_id):
     from gui.core.helpers import job_queue
+    should_wake_sec = False
     with job_queue.mutex:
         with active_jobs_lock:
             job = active_jobs.get(job_id)
             if job is None:
                 return False, 404, "Job nicht gefunden"
             status = job.get("status")
-            if status not in ("paused", "pausing"):
+            if status not in ("paused", "pausing", "paused_secondary", "pausing_secondary"):
                 return False, 400, f"Job im Status '{status}' kann nicht fortgesetzt werden"
             with _job_controls_lock:
                 ctrl = _get_or_create_control_locked(job_id)
                 paused_from = job.get("paused_from")
                 ctrl.resume_event.set()
-                if paused_from == "queued":
+                if status in ("paused_secondary", "pausing_secondary"):
+                    if status == "pausing_secondary" or ctrl.parked_in_checkpoint:
+                        job["paused_from"] = None
+                        job["status"] = "uploading_secondary"
+                        job["message"] = "Zweitspeicher-Upload wird fortgesetzt..."
+                        new_status = "uploading_secondary"
+                    else:
+                        job["paused_from"] = None
+                        job["status"] = "waiting_secondary"
+                        job["message"] = "Wartet auf Zweitspeicher-Upload..."
+                        new_status = "waiting_secondary"
+                        should_wake_sec = True
+                elif paused_from == "queued":
                     job["status"] = "queued"
                     job["paused_from"] = None
                     job["message"] = "Wartet in der Warteschlange..."
@@ -530,6 +659,8 @@ def resume_job(job_id):
                     job["message"] = "Verarbeitung wird fortgesetzt..."
                     new_status = "running"
     save_jobs_to_disk()
+    if should_wake_sec:
+        _wake_secondary_worker_safe()
     return True, 200, new_status
 
 
@@ -558,11 +689,14 @@ def cancel_job(job_id):
                     is_waiting_only = (
                         (status == "queued" and removed_count > 0)
                         or (status == "paused" and job.get("paused_from") == "queued")
+                        or status in ("waiting_secondary", "auth_required")
+                        or (status == "paused_secondary" and not ctrl.parked_in_checkpoint and not ctrl.procs)
                     )
                     ctrl.cancel_event.set()
                     ctrl.resume_event.set()
                     for ev in ctrl.wait_events:
                         ev.set()
+                    job.pop("force_immediate", None)
                     if is_waiting_only:
                         job["status"] = "cancelled"
                         job["paused_from"] = None
@@ -582,10 +716,52 @@ def cancel_job(job_id):
     return True, 200, new_status
 
 
+def is_eligible_for_secondary_only_retry(job, ref_pipeline=None) -> bool:
+    """Return True if a job in ('error', 'cancelled', 'auth_required') can retry secondary transfers only."""
+    if not isinstance(job, dict):
+        return False
+    if job.get("status") not in ("error", "cancelled", "auth_required"):
+        return False
+    sec = job.get("secondary_transfer")
+    if not isinstance(sec, dict) or not sec:
+        return False
+    raw_units = sec.get("units")
+    if not isinstance(raw_units, list) or not raw_units:
+        return False
+    active_units = [u for u in raw_units if isinstance(u, dict) and not u.get("superseded")]
+    if not active_units:
+        return False
+    open_units = [u for u in active_units if u.get("status") not in ("done", "skipped")]
+    if not open_units:
+        return False
+    for u in open_units:
+        out_p = u.get("outbox_path")
+        if not isinstance(out_p, str) or not out_p.strip() or not os.path.exists(out_p):
+            return False
+
+    sec_target_ids = set(sec.get("target_ids") or [])
+    for u in active_units:
+        if u.get("target_id"):
+            sec_target_ids.add(u["target_id"])
+
+    old_pipeline = job.get("pipeline") or {}
+    check_keys = set(old_pipeline.keys()) | (set(ref_pipeline.keys()) if isinstance(ref_pipeline, dict) else set())
+    for step_key in check_keys:
+        if step_key in sec_target_ids:
+            continue
+        old_st = (old_pipeline.get(step_key) or {}).get("status")
+        ref_st = ((ref_pipeline or {}).get(step_key) or {}).get("status")
+        eff_st = old_st if old_st is not None else ref_st
+        if eff_st not in ("done", "skipped"):
+            return False
+    return True
+
+
 def retry_job(job_id, build_pipeline_fn):
     """
-    Atomically validates terminal status, resets job control + state, and enqueues
-    under job_queue.mutex -> active_jobs_lock -> _job_controls_lock.
+    Atomically validates retryable status, performs a Transfer-only secondary retry
+    when eligible (open secondary_transfer + intact Outbox sources + done primary steps),
+    or falls back to primary step-retry under job_queue.mutex -> active_jobs_lock -> _job_controls_lock.
     """
     from gui.core.helpers import job_queue
 
@@ -601,13 +777,17 @@ def retry_job(job_id, build_pipeline_fn):
         preview_params.setdefault("media_type", preview_type)
         ref_pipeline = build_pipeline_fn(preview_params)
 
+    preview_sec_eligible = is_eligible_for_secondary_only_retry(snap, ref_pipeline=ref_pipeline)
+    woke_secondary = False
+
     with job_queue.mutex:
         with active_jobs_lock:
             job = active_jobs.get(job_id)
             if job is None:
                 return False, 404, "Job nicht gefunden"
 
-            if job.get("status") not in TERMINAL_JOB_STATUSES:
+            cur_status = job.get("status")
+            if cur_status not in TERMINAL_JOB_STATUSES and cur_status != "auth_required":
                 return False, 400, "Job ist nicht fehlgeschlagen, abgebrochen oder beendet"
 
             job_params = copy.deepcopy(job.get("params") or {})
@@ -619,40 +799,96 @@ def retry_job(job_id, build_pipeline_fn):
             if ref_pipeline is None or job_params != preview_params:
                 ref_pipeline = build_pipeline_fn(job_params)
 
-            old_pipeline = job.get("pipeline") or {}
-            new_pipeline = {}
-            for step_key, ref_val in ref_pipeline.items():
-                old_step = old_pipeline.get(step_key, {})
-                if old_step.get("status") == "done":
-                    new_pipeline[step_key] = {"status": "done", "progress": 100}
-                elif old_step.get("status") == "skipped":
-                    new_pipeline[step_key] = {"status": "skipped", "progress": 0}
-                elif ref_val.get("status") == "skipped":
-                    new_pipeline[step_key] = {"status": "skipped", "progress": 0}
-                else:
-                    new_pipeline[step_key] = {"status": "pending", "progress": 0}
+            if preview_sec_eligible and is_eligible_for_secondary_only_retry(job, ref_pipeline=ref_pipeline):
+                sec = job["secondary_transfer"]
+                sec.pop("failed_targets", None)
+                sec.pop("global_pause_pending", None)
+                active_units = [u for u in sec.get("units", []) if isinstance(u, dict) and not u.get("superseded")]
+                open_target_ids = set()
+                done_count = 0
+                for u in active_units:
+                    if u.get("status") in ("done", "skipped"):
+                        done_count += 1
+                    else:
+                        u["status"] = "pending"
+                        u["error"] = None
+                        if u.get("target_id"):
+                            open_target_ids.add(u["target_id"])
 
-            with _job_controls_lock:
-                _job_controls[job_id] = _JobControl()
+                old_pipeline = job.get("pipeline") or {}
+                new_pipeline = {}
+                all_keys = list(dict.fromkeys(list(ref_pipeline.keys()) + list(old_pipeline.keys())))
+                for step_key in all_keys:
+                    old_step = old_pipeline.get(step_key) or {}
+                    ref_val = ref_pipeline.get(step_key) or {}
+                    if step_key in open_target_ids:
+                        new_pipeline[step_key] = {"status": "pending", "progress": 0}
+                    elif old_step.get("status") == "done":
+                        new_pipeline[step_key] = {"status": "done", "progress": 100}
+                    elif old_step.get("status") == "skipped" or ref_val.get("status") == "skipped":
+                        new_pipeline[step_key] = {"status": "skipped", "progress": 0}
+                    else:
+                        new_pipeline[step_key] = {"status": "pending", "progress": 0}
 
-            job["status"] = "queued"
-            job["progress"] = 0
-            job["message"] = "Wiederholung eingereiht..."
-            job["pipeline"] = new_pipeline
-            job["params"] = job_params
-            job["paused_from"] = None
-            if isinstance(job.get("manifest"), dict):
-                job["manifest"] = _strip_provisional_manifest(job["manifest"])
+                with _job_controls_lock:
+                    _job_controls[job_id] = _JobControl()
 
-            _remove_job_from_queue_locked(job_id)
-            job_queue.queue.append(copy.deepcopy(job))
-            job_queue.unfinished_tasks += 1
-            job_queue.not_empty.notify()
+                total_units = len(active_units)
+                pct = int((done_count / total_units) * 100) if total_units > 0 else 0
+                job["status"] = "waiting_secondary"
+                job["progress"] = pct
+                job["message"] = "Zweitspeicher-Upload erneut eingereiht..."
+                job["pipeline"] = new_pipeline
+                job["params"] = job_params
+                job["paused_from"] = None
+                job["force_immediate"] = (cur_status == "auth_required")
+                _remove_job_from_queue_locked(job_id)
+                result_status = "waiting_secondary"
+                woke_secondary = True
+            else:
+                if cur_status == "auth_required":
+                    if _job_has_missing_secondary_outbox_source(job):
+                        return False, 400, "Zweitspeicher-Quelle im Output-Ordner nicht mehr vorhanden"
+                    return False, 400, "Zweitspeicher-Upload kann in diesem Zustand nicht wiederholt werden"
+                old_pipeline = job.get("pipeline") or {}
+                new_pipeline = {}
+                for step_key, ref_val in ref_pipeline.items():
+                    old_step = old_pipeline.get(step_key, {})
+                    if old_step.get("status") == "done":
+                        new_pipeline[step_key] = {"status": "done", "progress": 100}
+                    elif old_step.get("status") == "skipped":
+                        new_pipeline[step_key] = {"status": "skipped", "progress": 0}
+                    elif ref_val.get("status") == "skipped":
+                        new_pipeline[step_key] = {"status": "skipped", "progress": 0}
+                    else:
+                        new_pipeline[step_key] = {"status": "pending", "progress": 0}
+
+                with _job_controls_lock:
+                    _job_controls[job_id] = _JobControl()
+
+                job.pop("secondary_transfer", None)
+                job.pop("force_immediate", None)
+                job["status"] = "queued"
+                job["progress"] = 0
+                job["message"] = "Wiederholung eingereiht..."
+                job["pipeline"] = new_pipeline
+                job["params"] = job_params
+                job["paused_from"] = None
+                if isinstance(job.get("manifest"), dict):
+                    job["manifest"] = _strip_provisional_manifest(job["manifest"])
+
+                _remove_job_from_queue_locked(job_id)
+                job_queue.queue.append(copy.deepcopy(job))
+                job_queue.unfinished_tasks += 1
+                job_queue.not_empty.notify()
+                result_status = "queued"
 
     save_jobs_to_disk()
     _last_saved_time[job_id] = time.time()
     _last_saved_progress[job_id] = 0
-    return True, 200, "queued"
+    if woke_secondary:
+        _wake_secondary_worker_safe()
+    return True, 200, result_status
 
 
 def claim_or_skip_dequeued_job(task_id):
@@ -799,6 +1035,7 @@ def create_job(job_id, name, job_type, params, pipeline=None, status="queued"):
 def update_job(job_id, status=None, progress=None, message=None,
                pipeline_step=None, pipeline_status=None, pipeline_progress=None,
                pipeline_message=None, pipeline=None, manifest=None, params=None,
+               secondary_transfer=None, force_immediate=_UNSET,
                paused_from=_UNSET, _allow_retry_reset=False, _allow_resume=False):
     """
     Updates a job's status, progress, or message.
@@ -845,6 +1082,22 @@ def update_job(job_id, status=None, progress=None, message=None,
                 elif cur_status == "paused":
                     message = None
 
+        # Protect pausing_secondary/paused_secondary/auth_required against lagging transfer ticks
+        if cur_status in ("pausing_secondary", "paused_secondary", "auth_required") and not allow_resume_now:
+            if status in ("running", "queued", "uploading_secondary"):
+                status = None
+            if status is None:
+                if cur_status == "pausing_secondary":
+                    if message is not None and not message.startswith("Pausiert nach aktuellem Schritt"):
+                        message = f"{PAUSE_PENDING_MESSAGE} ({message})"
+                elif cur_status in ("paused_secondary", "auth_required"):
+                    message = None
+                    progress = None
+                    pipeline_progress = None
+                    pipeline_message = None
+                    if pipeline_status == "running":
+                        pipeline_status = None
+
         status_changed = False
         if status is not None and job.get("status") != status:
             job["status"] = status
@@ -856,6 +1109,10 @@ def update_job(job_id, status=None, progress=None, message=None,
 
         if paused_from is not _UNSET and job.get("paused_from") != paused_from:
             job["paused_from"] = paused_from
+            status_changed = True
+
+        if force_immediate is not _UNSET and job.get("force_immediate") != force_immediate:
+            job["force_immediate"] = bool(force_immediate)
             status_changed = True
 
         if progress is not None:
@@ -870,6 +1127,10 @@ def update_job(job_id, status=None, progress=None, message=None,
 
         if manifest is not None:
             job["manifest"] = copy.deepcopy(manifest)
+            status_changed = True
+
+        if secondary_transfer is not None:
+            job["secondary_transfer"] = copy.deepcopy(secondary_transfer)
             status_changed = True
 
         if pipeline is not None:
@@ -1039,7 +1300,7 @@ def get_claimed_group_source_top_folders_lower() -> set[str]:
         if not isinstance(files_list, (list, tuple, set)):
             return
         status = item.get("status", default_status)
-        if status in ACTIVE_JOB_STATUSES:
+        if status in ACTIVE_JOB_STATUSES and not _is_cancelling_secondary_job(item):
             for f_entry in files_list:
                 top = _extract_top_folder_lower(f_entry)
                 if top:
@@ -1117,7 +1378,7 @@ def _collect_claimed_inbox_top_folders_locked(exclude_job_id=None) -> set[str]:
         seen_ids.add(eff_id)
         if exclude_id and eff_id == exclude_id:
             continue
-        if job.get("status") not in ACTIVE_JOB_STATUSES:
+        if job.get("status") not in ACTIVE_JOB_STATUSES or _is_cancelling_secondary_job(job):
             continue
         _collect_from_params(job.get("params"))
         for rf in extract_group_job_renamed_root_files(job.get("params"), job.get("retry_state")):
@@ -1198,7 +1459,8 @@ def _snapshot_jobs_for_claims(statuses=ACTIVE_JOB_STATUSES, exclude_job_id=None,
         params = copy.deepcopy(item.get("params")) if isinstance(item.get("params"), dict) else {}
         manifest = copy.deepcopy(item.get("manifest")) if isinstance(item.get("manifest"), dict) else {}
         retry_state = copy.deepcopy(item.get("retry_state")) if isinstance(item.get("retry_state"), dict) else {}
-        snapshots.append((eff_id, st, item.get("type") or "", params, manifest, retry_state))
+        sec_tr = copy.deepcopy(item.get("secondary_transfer")) if isinstance(item.get("secondary_transfer"), dict) else {}
+        snapshots.append((eff_id, st, item.get("type") or "", params, manifest, retry_state, sec_tr))
 
     with job_queue.mutex:
         with active_jobs_lock:
@@ -1238,10 +1500,11 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
         except (ValueError, OSError):
             return None
 
-    def _add_outbox(rel_posix: str, with_series_root: bool = False):
+    def _add_outbox(rel_posix: str, with_series_root: bool = False, allow_lock_all: bool = True):
         nonlocal outbox_lock_all
         if rel_posix == "":
-            outbox_lock_all = True
+            if allow_lock_all:
+                outbox_lock_all = True
             return
         norm = (rel_posix or "").strip("/")
         if not norm:
@@ -1257,23 +1520,25 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
                         claimed_series_norm.add(norm_show)
                     break
 
-    def _claim_path_token(raw_val: str):
+    def _claim_path_token(raw_val: str, *, claim_inbox: bool = True, allow_outbox_lock_all: bool = True):
         nonlocal inbox_lock_all
         if not isinstance(raw_val, str) or not raw_val.strip():
             return
         val = raw_val.strip()
         if val == "__inbox_recursive__":
-            inbox_lock_all = True
-        elif os.path.isabs(val):
-            rel_in = _rel_under(val, inbox_real)
-            if rel_in == "":
+            if claim_inbox:
                 inbox_lock_all = True
-            elif rel_in:
-                inbox_top_lower.add(rel_in.split("/")[0].lower())
+        elif os.path.isabs(val):
+            if claim_inbox:
+                rel_in = _rel_under(val, inbox_real)
+                if rel_in == "":
+                    inbox_lock_all = True
+                elif rel_in:
+                    inbox_top_lower.add(rel_in.split("/")[0].lower())
             rel_out = _rel_under(val, outbox_real)
             if rel_out is not None:
-                _add_outbox(rel_out)
-        else:
+                _add_outbox(rel_out, allow_lock_all=allow_outbox_lock_all)
+        elif claim_inbox:
             parts = [p for p in os.path.normpath(val).replace("\\", "/").strip("/").split("/") if p and p not in (".", "..")]
             if parts:
                 inbox_top_lower.add(parts[0].lower())
@@ -1295,17 +1560,44 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
         return (raw.replace("\\", "/").strip("/") if not os.path.isabs(raw) else os.path.basename(raw.rstrip("/\\"))) or None
 
     for snap in snapshots:
-        if len(snap) >= 6:
+        sec_tr = {}
+        if len(snap) >= 7:
+            _jid, _st, _jt, params, manifest, retry_state, sec_tr = snap[:7]
+        elif len(snap) >= 6:
             _jid, _st, _jt, params, manifest, retry_state = snap[:6]
         else:
             _jid, _st, _jt, params, manifest = snap[:5]
             retry_state = {}
-        _claim_path_token(params.get("project_name"))
-        if isinstance(params.get("files"), (list, tuple, set)):
-            for entry in params["files"]:
-                _claim_path_token(entry)
-        for rf in extract_group_job_renamed_root_files(params, retry_state):
-            _claim_path_token(rf)
+
+        is_secondary_only = _st in SECONDARY_JOB_STATUSES or (_st == "cancelling" and bool(sec_tr))
+        claim_inbox = not is_secondary_only
+        allow_outbox_lock_all = not is_secondary_only
+
+        _claim_path_token(params.get("project_name"), claim_inbox=claim_inbox, allow_outbox_lock_all=allow_outbox_lock_all)
+        if claim_inbox:
+            if isinstance(params.get("files"), (list, tuple, set)):
+                for entry in params["files"]:
+                    _claim_path_token(entry, claim_inbox=True, allow_outbox_lock_all=allow_outbox_lock_all)
+            for rf in extract_group_job_renamed_root_files(params, retry_state):
+                _claim_path_token(rf, claim_inbox=True, allow_outbox_lock_all=allow_outbox_lock_all)
+
+        if isinstance(sec_tr, dict) and sec_tr:
+            is_tv_sec = str(sec_tr.get("media_type") or "").lower() in ("tv", "series")
+            for rel_root in sec_tr.get("outbox_roots") or []:
+                if isinstance(rel_root, str) and rel_root.strip():
+                    _add_outbox(rel_root.strip(), with_series_root=is_tv_sec, allow_lock_all=False)
+            for u in sec_tr.get("units") or []:
+                if not isinstance(u, dict) or u.get("superseded") or u.get("status") in ("done", "skipped"):
+                    continue
+                u_path = u.get("outbox_path")
+                if isinstance(u_path, str) and u_path.strip():
+                    rel_out = _rel_under(u_path.strip(), outbox_real)
+                    if rel_out:
+                        _add_outbox(
+                            rel_out,
+                            with_series_root=u.get("kind") in ("series_root_meta", "series_episode_dir"),
+                            allow_lock_all=False,
+                        )
 
         if isinstance(manifest, dict):
             for entry in manifest.values():
@@ -1316,7 +1608,7 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
                     if isinstance(m_path, str) and m_path.strip():
                         rel_out = _rel_under(m_path.strip(), outbox_real)
                         if rel_out is not None:
-                            _add_outbox(rel_out, with_series_root=is_series)
+                            _add_outbox(rel_out, with_series_root=is_series, allow_lock_all=allow_outbox_lock_all)
 
         extra_sub = _dest_sub(params.get("destination"))
         raw_movie = params.get("movie_name")
@@ -1331,7 +1623,7 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
             for var in variants:
                 for sub in (movie_subs | ({extra_sub} if extra_sub else set())):
                     if var:
-                        _add_outbox(f"{sub}/{var}")
+                        _add_outbox(f"{sub}/{var}", allow_lock_all=False)
 
         show_names = [params[k].strip() for k in ("nas_show_folder", "show_name") if isinstance(params.get(k), str) and params[k].strip()]
         if show_names:
@@ -1343,7 +1635,7 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
                 for var in {sanitize_filename(clean_show_name(raw_show)), sanitize_filename(raw_show)}:
                     for sub in subs:
                         if var:
-                            _add_outbox(f"{sub}/{var}")
+                            _add_outbox(f"{sub}/{var}", allow_lock_all=False)
 
     return {
         "inbox_lock_all": inbox_lock_all,
@@ -1355,9 +1647,9 @@ def _compute_cleanup_scopes_from_snapshots(snapshots, inbox_dir, outbox_dir, set
 
 
 def get_claimed_cleanup_scopes(inbox_dir: str, outbox_dir: str, settings: dict | None = None, exclude_job_id=None) -> dict:
-    """Returns inbox/outbox cleanup scopes claimed by active jobs (no I/O under queue locks)."""
+    """Returns inbox/outbox cleanup scopes claimed by active primary & secondary jobs (no I/O under queue locks)."""
     return _compute_cleanup_scopes_from_snapshots(
-        _snapshot_jobs_for_claims(ACTIVE_JOB_STATUSES, exclude_job_id=exclude_job_id, include_queue=True),
+        _snapshot_jobs_for_claims(OUTBOX_CLAIMED_JOB_STATUSES, exclude_job_id=exclude_job_id, include_queue=True),
         inbox_dir, outbox_dir, settings=settings,
     )
 
@@ -1413,18 +1705,68 @@ def clear_finished_jobs():
     return save_jobs_to_disk()
 
 
+def _job_has_missing_secondary_outbox_source(job: dict, outbox_dir: str = "") -> bool:
+    """Return True if any still-open secondary unit/root of job points to a missing Outbox path."""
+    sec = job.get("secondary_transfer")
+    checked_paths: list[str] = []
+    if isinstance(sec, dict) and sec:
+        units = sec.get("units")
+        if isinstance(units, list) and units:
+            for u in units:
+                if not isinstance(u, dict) or u.get("superseded") or u.get("status") in ("done", "skipped"):
+                    continue
+                p = u.get("outbox_path")
+                checked_paths.append(p.strip() if isinstance(p, str) else "")
+        else:
+            for p in sec.get("outbox_abs_roots") or []:
+                checked_paths.append(p.strip() if isinstance(p, str) else "")
+            if not checked_paths and outbox_dir:
+                for rel_r in sec.get("outbox_roots") or []:
+                    if isinstance(rel_r, str) and rel_r.strip():
+                        checked_paths.append(os.path.join(outbox_dir, *rel_r.strip("/").split("/")))
+    elif isinstance(job.get("manifest"), dict) and job["manifest"]:
+        for entry in job["manifest"].values():
+            if not isinstance(entry, dict):
+                continue
+            for k in ("dest_movie_dir_outbox", "dest_dir_outbox", "dest_show_dir_outbox"):
+                if isinstance(entry.get(k), str) and entry[k].strip():
+                    checked_paths.append(entry[k].strip())
+    if not checked_paths:
+        return False
+    return any(not p or not os.path.exists(p) for p in checked_paths)
+
+
 def recover_interrupted_jobs():
     """
     Invoked during startup. Checks jobs_state.json on disk.
     Any jobs in ACTIVE_JOB_STATUSES ('running', 'queued', 'pausing', 'paused', 'cancelling')
     are set to 'error' while 'done' and 'cancelled' remain untouched.
+    Secondary jobs preserve parked statuses ('waiting_secondary', 'paused_secondary', 'auth_required')
+    and roll back interrupted 'uploading_secondary'/'pausing_secondary' jobs safely when Outbox sources exist.
     """
+    from gui.core.persistence import get_local_now, is_within_secondary_window, load_settings
+
     file_path = get_jobs_state_file_path()
+    try:
+        settings = load_settings() or {}
+    except Exception:
+        settings = {}
+    outbox_dir = settings.get("outbox_dir") or ""
+    sec_mode = settings.get("secondary_upload_mode", "immediate")
+    w_start = settings.get("secondary_upload_window_start", "01:00")
+    w_end = settings.get("secondary_upload_window_end", "07:00")
+    try:
+        outside_window_now = sec_mode == "window" and not is_within_secondary_window(get_local_now(), w_start, w_end)
+    except Exception:
+        outside_window_now = False
 
     def mutate(disk_jobs):
         recovered = False
         for job_id, job in disk_jobs.items():
-            if job.get("status") in ACTIVE_JOB_STATUSES:
+            if not isinstance(job, dict):
+                continue
+            st = job.get("status")
+            if st in ACTIVE_JOB_STATUSES:
                 job["status"] = "error"
                 job["paused_from"] = None
                 job["message"] = "Prozess durch unerwarteten App-Neustart abgebrochen."
@@ -1437,6 +1779,57 @@ def recover_interrupted_jobs():
                             step["message"] = "Abgebrochen"
                 recovered = True
                 print(f"[Jobs] Recovered interrupted job {job_id} -> error", file=sys.stderr)
+            elif st in SECONDARY_JOB_STATUSES:
+                if _job_has_missing_secondary_outbox_source(job, outbox_dir=outbox_dir):
+                    job["status"] = "error"
+                    job["paused_from"] = None
+                    job["force_immediate"] = False
+                    job["message"] = "Zweitspeicher-Quelle im Output-Ordner nicht mehr vorhanden"
+                    if isinstance(job.get("pipeline"), dict):
+                        for step in job["pipeline"].values():
+                            if isinstance(step, dict) and step.get("status") in ("running", "pending"):
+                                step["status"] = "error"
+                                step["message"] = "Quelle im Output-Ordner fehlt"
+                    recovered = True
+                    print(f"[Jobs] Secondary job {job_id} missing outbox source -> error", file=sys.stderr)
+                elif st in ("uploading_secondary", "pausing_secondary"):
+                    was_pausing = st == "pausing_secondary" or bool(job.get("paused_from"))
+                    sec = job.get("secondary_transfer")
+                    if isinstance(sec, dict):
+                        for u in sec.get("units") or []:
+                            if isinstance(u, dict) and u.get("status") == "running":
+                                u["status"] = "pending"
+                    if isinstance(job.get("pipeline"), dict):
+                        for step in job["pipeline"].values():
+                            if isinstance(step, dict) and step.get("status") == "running":
+                                step["status"] = "pending"
+                                step["message"] = "Wartet auf Fortsetzung"
+                    if was_pausing:
+                        job["status"] = "paused_secondary"
+                        job["paused_from"] = "waiting_secondary"
+                        job["force_immediate"] = False
+                        job["message"] = "Zweitspeicher-Upload pausiert (nach Neustart)"
+                    else:
+                        job["status"] = "waiting_secondary"
+                        job["paused_from"] = None
+                        if outside_window_now:
+                            if isinstance(sec, dict):
+                                sec["missed_window_note"] = True
+                            job["message"] = (
+                                f"Zeitfenster verpasst/beendet — wartet auf nächstes Fenster ({w_start}–{w_end} Uhr)"
+                            )
+                        else:
+                            job["message"] = "Wartet auf Fortsetzung nach Neustart"
+                    recovered = True
+                    print(f"[Jobs] Recovered secondary job {job_id} -> {job['status']}", file=sys.stderr)
+                elif st == "waiting_secondary" and outside_window_now:
+                    sec = job.get("secondary_transfer")
+                    if isinstance(sec, dict) and not sec.get("missed_window_note"):
+                        sec["missed_window_note"] = True
+                        job["message"] = (
+                            f"Zeitfenster verpasst — wartet auf nächstes Fenster ({w_start}–{w_end} Uhr)"
+                        )
+                        recovered = True
         return recovered
 
     # We use update_json_file to run the mutation transactionally
@@ -1484,3 +1877,746 @@ def clean_orphaned_temp_files():
                     except Exception as e:
                         print(f"[Jobs] Failed to quarantine {path}: {e}", file=sys.stderr)
     return moved_count
+
+
+def has_waiting_secondary_jobs_in_ram() -> bool:
+    """Fast pure-RAM check with zero disk I/O so idle background thread never touches settings/disk."""
+    with active_jobs_lock:
+        return any(
+            isinstance(j, dict) and j.get("status") == "waiting_secondary"
+            for j in active_jobs.values()
+        )
+
+
+def has_active_primary_jobs() -> bool:
+    """Return True if any primary job is in ACTIVE_JOB_STATUSES or waiting in job_queue."""
+    from gui.core.helpers import job_queue
+
+    with job_queue.mutex:
+        with active_jobs_lock:
+            if len(job_queue.queue) > 0:
+                return True
+            return any(
+                isinstance(j, dict) and j.get("status") in ACTIVE_JOB_STATUSES and not _is_cancelling_secondary_job(j)
+                for j in active_jobs.values()
+            )
+
+
+def get_effective_outbox_size_gb(settings: dict | None = None) -> float:
+    """Return current outbox size in GB from SYSTEM_METRICS, falling back to live folder walk if unset."""
+    try:
+        from gui.workers.processor import METRICS_LOCK, SYSTEM_METRICS
+        with METRICS_LOCK:
+            cached_gb = SYSTEM_METRICS.get("outbox_size_gb")
+        if cached_gb is not None:
+            return float(cached_gb)
+    except Exception as exc:
+        print(f"[Jobs] Outbox-Größe aus SYSTEM_METRICS nicht lesbar: {exc}", file=sys.stderr)
+    eff_settings = settings or {}
+    outbox_dir = eff_settings.get("outbox_dir")
+    if isinstance(outbox_dir, str) and outbox_dir.strip() and os.path.isdir(outbox_dir):
+        try:
+            from gui.core.helpers import get_folder_size_bytes
+            return get_folder_size_bytes(outbox_dir) / float(1024 ** 3)
+        except Exception as exc:
+            print(f"[Jobs] Outbox-Ordnergröße konnte nicht ermittelt werden: {exc}", file=sys.stderr)
+            return 0.0
+    return 0.0
+
+
+def evaluate_secondary_gate(
+    job: dict | None,
+    *,
+    settings: dict | None = None,
+    now_dt=None,
+    primary_busy: bool | None = None,
+    outbox_size_gb: float | None = None,
+) -> tuple[bool, str, str]:
+    """
+    Evaluate whether a waiting_secondary job can start now.
+    Returns (can_start, wait_reason, next_window_label).
+    """
+    from gui.core.persistence import get_local_now, is_within_secondary_window, load_settings
+
+    cfg = settings if isinstance(settings, dict) else (load_settings() or {})
+    mode = cfg.get("secondary_upload_mode", "immediate")
+    w_start = cfg.get("secondary_upload_window_start", "01:00")
+    w_end = cfg.get("secondary_upload_window_end", "07:00")
+    global_paused = bool(cfg.get("secondary_upload_paused", False))
+    eff_now = now_dt if now_dt is not None else get_local_now()
+
+    try:
+        within_win = is_within_secondary_window(eff_now, w_start, w_end)
+    except Exception:
+        within_win = False
+
+    if mode == "window":
+        next_window_label = (
+            f"Aktiv bis {w_end} Uhr ({w_start}–{w_end})"
+            if within_win
+            else f"Ab {w_start} Uhr ({w_start}–{w_end})"
+        )
+    else:
+        next_window_label = ""
+
+    is_forced = bool(isinstance(job, dict) and job.get("force_immediate"))
+    if is_forced:
+        return True, "", next_window_label
+
+    if global_paused:
+        return False, "Alle Zweitspeicher-Uploads pausiert", next_window_label
+
+    if mode == "immediate":
+        return True, "", next_window_label
+
+    if mode == "window":
+        if within_win:
+            return True, "", next_window_label
+        sec = (job.get("secondary_transfer") if isinstance(job, dict) else None) or {}
+        if isinstance(sec, dict) and sec.get("missed_window_note"):
+            return False, f"Zeitfenster verpasst — wartet bis {w_start} Uhr ({w_start}–{w_end})", next_window_label
+        return False, f"Wartet auf Zeitfenster ({w_start}–{w_end} Uhr)", next_window_label
+
+    if mode == "after_primary":
+        eff_busy = has_active_primary_jobs() if primary_busy is None else bool(primary_busy)
+        eff_out_gb = get_effective_outbox_size_gb(cfg) if outbox_size_gb is None else float(outbox_size_gb)
+        try:
+            thresh_gb = float(cfg.get("folder_monitor_outbox_threshold_gb", 50.0))
+        except (ValueError, TypeError):
+            thresh_gb = 50.0
+        if not eff_busy or eff_out_gb >= thresh_gb:
+            return True, "", next_window_label
+        return False, "Wartet auf Abschluss der Hauptwarteschlange", next_window_label
+
+    return True, "", next_window_label
+
+
+def handoff_job_to_secondary(task_id: str, secondary_transfer: dict, expected_ctrl=_UNSET) -> bool:
+    """Atomically hands off a primary job to the secondary lane and releases all Inbox claims."""
+    if not task_id or not isinstance(secondary_transfer, dict):
+        return False
+    from gui.core.helpers import job_queue
+    from gui.core.persistence import get_local_now, load_settings
+
+    try:
+        cfg = load_settings() or {}
+        now_dt = get_local_now()
+    except Exception:
+        cfg = {}
+        now_dt = None
+
+    eff_out_gb = (
+        get_effective_outbox_size_gb(cfg)
+        if isinstance(cfg, dict) and cfg.get("secondary_upload_mode") == "after_primary"
+        else 0.0
+    )
+    exp_ctrl = get_bound_job_control(task_id) if expected_ctrl is _UNSET else expected_ctrl
+    units = [u for u in (secondary_transfer.get("units") or []) if isinstance(u, dict) and not u.get("superseded")]
+    done_units = sum(1 for u in units if u.get("status") in ("done", "skipped"))
+    pct = int((done_units / len(units)) * 100) if units else 0
+
+    with job_queue.mutex:
+        with active_jobs_lock:
+            job = active_jobs.get(task_id)
+            if job is None:
+                return False
+            other_primary_busy = len(job_queue.queue) > 0 or any(
+                oid != task_id
+                and isinstance(oj, dict)
+                and oj.get("status") in ACTIVE_JOB_STATUSES
+                and not _is_cancelling_secondary_job(oj)
+                for oid, oj in active_jobs.items()
+            )
+            with _job_controls_lock:
+                cur_ctrl = _job_controls.get(task_id)
+                if exp_ctrl is not None and cur_ctrl is not exp_ctrl:
+                    return False
+                if (cur_ctrl is not None and cur_ctrl.cancel_event.is_set()) or job.get("status") in (
+                    "cancelling",
+                    "cancelled",
+                ):
+                    raise JobCancelledError("Vom Benutzer abgebrochen")
+                if job.get("status") in TERMINAL_JOB_STATUSES:
+                    return False
+
+                was_pausing = job.get("status") in ("pausing", "paused") or (
+                    cur_ctrl is not None and not cur_ctrl.resume_event.is_set()
+                )
+                _job_controls[task_id] = _JobControl()
+                job["secondary_transfer"] = copy.deepcopy(secondary_transfer)
+                job["progress"] = pct
+                if was_pausing:
+                    job["status"] = "paused_secondary"
+                    job["paused_from"] = "waiting_secondary"
+                    job["force_immediate"] = False
+                    job["message"] = "Hauptspur fertig — Zweitspeicher-Upload pausiert"
+                else:
+                    job["status"] = "waiting_secondary"
+                    job["paused_from"] = None
+                    can_start, wait_reason, _ = evaluate_secondary_gate(
+                        job,
+                        settings=cfg,
+                        now_dt=now_dt,
+                        primary_busy=other_primary_busy,
+                        outbox_size_gb=eff_out_gb,
+                    )
+                    job["message"] = (
+                        "Hauptspur fertig — Zweitspeicher-Upload bereit"
+                        if can_start
+                        else f"Hauptspur fertig — {wait_reason}"
+                    )
+
+    save_jobs_to_disk()
+    _wake_secondary_worker_safe()
+    return True
+
+
+def claim_next_secondary_job(settings: dict, *, now_dt=None, outbox_size_gb: float | None = None):
+    """
+    Atomically selects and claims at most 1 eligible waiting_secondary job into uploading_secondary.
+    Strictly preserves job_queue.mutex -> active_jobs_lock -> _job_controls_lock with zero I/O under locks.
+    """
+    from gui.core.helpers import job_queue
+
+    eff_outbox_gb = (
+        get_effective_outbox_size_gb(settings)
+        if outbox_size_gb is None and isinstance(settings, dict) and settings.get("secondary_upload_mode") == "after_primary"
+        else (0.0 if outbox_size_gb is None else float(outbox_size_gb))
+    )
+    claimed_id = None
+    claimed_ctrl = None
+    should_save = False
+
+    with job_queue.mutex:
+        with active_jobs_lock:
+            if any(
+                isinstance(j, dict) and j.get("status") in ("uploading_secondary", "pausing_secondary")
+                for j in active_jobs.values()
+            ):
+                return None, None
+
+            primary_busy = len(job_queue.queue) > 0 or any(
+                isinstance(j, dict) and j.get("status") in ACTIVE_JOB_STATUSES and not _is_cancelling_secondary_job(j)
+                for j in active_jobs.values()
+            )
+
+            candidates = [
+                (jid, j)
+                for jid, j in active_jobs.items()
+                if isinstance(j, dict) and j.get("status") == "waiting_secondary"
+            ]
+            candidates.sort(key=lambda pair: (not bool(pair[1].get("force_immediate")), pair[1].get("timestamp", 0)))
+
+            with _job_controls_lock:
+                for jid, job in candidates:
+                    can_start, wait_reason, _ = evaluate_secondary_gate(
+                        job,
+                        settings=settings,
+                        now_dt=now_dt,
+                        primary_busy=primary_busy,
+                        outbox_size_gb=eff_outbox_gb,
+                    )
+                    if can_start and claimed_id is None:
+                        ctrl = _get_or_create_control_locked(jid)
+                        if ctrl.cancel_event.is_set():
+                            continue
+                        ctrl.resume_event.set()
+                        sec = job.get("secondary_transfer")
+                        if isinstance(sec, dict):
+                            sec.pop("missed_window_note", None)
+                            sec.pop("global_pause_pending", None)
+                            failed_tids = (
+                                set(sec["failed_targets"].keys())
+                                if isinstance(sec.get("failed_targets"), dict)
+                                else set()
+                            )
+                            first_open = next(
+                                (
+                                    unit for unit in (sec.get("units") or [])
+                                    if isinstance(unit, dict)
+                                    and not unit.get("superseded")
+                                    and unit.get("status") not in ("done", "skipped")
+                                    and str(unit.get("target_id") or "pcloud") not in failed_tids
+                                ),
+                                None,
+                            )
+                            if first_open is not None:
+                                first_open["status"] = "running"
+                        job["status"] = "uploading_secondary"
+                        job["paused_from"] = None
+                        job["message"] = "Zweitspeicher-Upload startet..."
+                        claimed_id = jid
+                        claimed_ctrl = ctrl
+                        should_save = True
+                        break
+                    elif not can_start and wait_reason:
+                        desired_msg = f"Hauptspur fertig — {wait_reason}"
+                        if job.get("message") != desired_msg and not str(job.get("message") or "").startswith("Zeitfenster"):
+                            job["message"] = desired_msg
+                            should_save = True
+
+    if should_save:
+        save_jobs_to_disk()
+    return claimed_id, claimed_ctrl
+
+
+def _outbox_paths_collide(cand_real: str, unit_real: str, unit_kind: str, exact_dir_only: bool) -> bool:
+    if not cand_real or not unit_real:
+        return False
+    if exact_dir_only:
+        return cand_real == unit_real
+    if unit_kind == "series_root_meta":
+        try:
+            return cand_real == unit_real or os.path.commonpath([cand_real, unit_real]) == cand_real
+        except ValueError:
+            return False
+    try:
+        common = os.path.commonpath([cand_real, unit_real])
+        return common == cand_real or common == unit_real
+    except ValueError:
+        return False
+
+
+def supersede_or_wait_outbox_secondary_claims(
+    current_task_id: str | None,
+    target_outbox_paths,
+    *,
+    exact_dir_only: bool = False,
+) -> list[str]:
+    """
+    Pre-write Outbox collision guard:
+      - Cooperatively waits if another job is currently in uploading_secondary/pausing_secondary
+        on a colliding Outbox path.
+      - Cleanly supersedes colliding open units on parked secondary jobs
+        (waiting_secondary / paused_secondary / auth_required) -> marks job 'done' with
+        'Ersetzt durch neuere Verarbeitung' and secondary step 'skipped' once no open units remain.
+    """
+    eff_task_id = resolve_job_id(current_task_id)
+    cand_reals = []
+    for raw_p in target_outbox_paths or []:
+        if isinstance(raw_p, str) and raw_p.strip():
+            try:
+                cand_reals.append(os.path.realpath(raw_p.strip()))
+            except OSError:
+                continue
+    if not cand_reals:
+        return []
+
+    superseded_ids: list[str] = []
+    while True:
+        wait_if_paused_or_cancelled(eff_task_id)
+        need_wait = False
+        changed = False
+
+        with active_jobs_lock:
+            with _job_controls_lock:
+                for jid, job in list(active_jobs.items()):
+                    if not isinstance(job, dict):
+                        continue
+                    if eff_task_id and str(jid) == str(eff_task_id):
+                        continue
+                    st = job.get("status")
+                    if st not in SECONDARY_JOB_STATUSES:
+                        continue
+                    sec = job.get("secondary_transfer")
+                    if not isinstance(sec, dict):
+                        continue
+                    units = sec.get("units") or []
+                    colliding_open = []
+                    for u in units:
+                        if not isinstance(u, dict) or u.get("superseded") or u.get("status") in ("done", "skipped"):
+                            continue
+                        u_path = u.get("outbox_path")
+                        if not isinstance(u_path, str) or not u_path.strip():
+                            continue
+                        try:
+                            u_real = os.path.realpath(u_path.strip())
+                        except OSError:
+                            continue
+                        u_kind = str(u.get("kind") or "")
+                        if any(_outbox_paths_collide(cr, u_real, u_kind, exact_dir_only) for cr in cand_reals):
+                            colliding_open.append(u)
+
+                    if not colliding_open:
+                        continue
+
+                    if st in ("uploading_secondary", "pausing_secondary"):
+                        has_explicit_running = any(
+                            isinstance(unit, dict) and not unit.get("superseded") and unit.get("status") == "running"
+                            for unit in units
+                        )
+                        fallback_running = (
+                            None
+                            if has_explicit_running
+                            else next(
+                                (
+                                    unit for unit in units
+                                    if isinstance(unit, dict)
+                                    and not unit.get("superseded")
+                                    and unit.get("status") not in ("done", "skipped")
+                                ),
+                                None,
+                            )
+                        )
+                        running_colliding = [
+                            unit for unit in colliding_open
+                            if unit.get("status") == "running" or (fallback_running is not None and unit is fallback_running)
+                        ]
+                        pending_colliding = [unit for unit in colliding_open if unit not in running_colliding]
+                        if pending_colliding:
+                            for unit in pending_colliding:
+                                unit["superseded"] = True
+                                unit["status"] = "skipped"
+                            changed = True
+                            rem_open_act = [
+                                unit for unit in units
+                                if isinstance(unit, dict)
+                                and not unit.get("superseded")
+                                and unit.get("status") not in ("done", "skipped")
+                            ]
+                            pipeline_act = job.get("pipeline") if isinstance(job.get("pipeline"), dict) else {}
+                            for t_id in sec.get("target_ids") or []:
+                                t_open = [unit for unit in rem_open_act if unit.get("target_id") == t_id]
+                                if not t_open:
+                                    t_done = [
+                                        unit for unit in units
+                                        if isinstance(unit, dict)
+                                        and not unit.get("superseded")
+                                        and unit.get("target_id") == t_id
+                                        and unit.get("status") == "done"
+                                    ]
+                                    if (
+                                        not t_done
+                                        and isinstance(pipeline_act.get(t_id), dict)
+                                        and pipeline_act[t_id].get("status") != "done"
+                                    ):
+                                        pipeline_act[t_id] = {
+                                            "status": "skipped",
+                                            "progress": 0,
+                                            "message": "Ersetzt durch neuere Verarbeitung",
+                                        }
+                        if running_colliding:
+                            need_wait = True
+                        continue
+
+                    # Parked secondary job: supersede colliding open units
+                    for u in colliding_open:
+                        u["superseded"] = True
+                        u["status"] = "skipped"
+                    changed = True
+
+                    remaining_open = [
+                        u for u in units
+                        if isinstance(u, dict) and not u.get("superseded") and u.get("status") not in ("done", "skipped")
+                    ]
+                    pipeline = job.get("pipeline") if isinstance(job.get("pipeline"), dict) else {}
+                    for t_id in sec.get("target_ids") or []:
+                        t_open = [u for u in remaining_open if u.get("target_id") == t_id]
+                        if not t_open:
+                            t_done = [
+                                u for u in units
+                                if isinstance(u, dict) and not u.get("superseded") and u.get("target_id") == t_id and u.get("status") == "done"
+                            ]
+                            if not t_done and isinstance(pipeline.get(t_id), dict) and pipeline[t_id].get("status") != "done":
+                                pipeline[t_id] = {
+                                    "status": "skipped",
+                                    "progress": 0,
+                                    "message": "Ersetzt durch neuere Verarbeitung",
+                                }
+
+                    if not remaining_open:
+                        for t_id in sec.get("target_ids") or []:
+                            if isinstance(pipeline.get(t_id), dict) and pipeline[t_id].get("status") not in ("done", "skipped"):
+                                pipeline[t_id] = {
+                                    "status": "skipped",
+                                    "progress": 0,
+                                    "message": "Ersetzt durch neuere Verarbeitung",
+                                }
+                        job["status"] = "done"
+                        job["progress"] = 100
+                        job["paused_from"] = None
+                        job["force_immediate"] = False
+                        job["message"] = "Ersetzt durch neuere Verarbeitung"
+                        _job_controls.pop(jid, None)
+                        if jid not in superseded_ids:
+                            superseded_ids.append(jid)
+
+        if changed:
+            save_jobs_to_disk()
+        if not need_wait:
+            return superseded_ids
+        time.sleep(0.05)
+
+
+def trigger_secondary_upload_now(task_id: str | None = None, *, all_waiting: bool = False):
+    """Set force_immediate=True on a single secondary job or all waiting secondary jobs and wake worker."""
+    changed = False
+    updated_count = 0
+    result_status = None
+
+    with active_jobs_lock:
+        with _job_controls_lock:
+            if all_waiting:
+                for jid, job in active_jobs.items():
+                    if not isinstance(job, dict):
+                        continue
+                    st = job.get("status")
+                    if st == "waiting_secondary":
+                        ctrl = _get_or_create_control_locked(jid)
+                        ctrl.resume_event.set()
+                        job["paused_from"] = None
+                        job["force_immediate"] = True
+                        job["message"] = "Sofort-Upload angefordert..."
+                        sec = job.get("secondary_transfer")
+                        if isinstance(sec, dict):
+                            sec.pop("global_pause_pending", None)
+                        updated_count += 1
+                        changed = True
+            else:
+                if not task_id or task_id not in active_jobs:
+                    return False, 404, "Job nicht gefunden"
+                job = active_jobs[task_id]
+                st = job.get("status")
+                if st not in ("waiting_secondary", "paused_secondary", "pausing_secondary"):
+                    return False, 400, f"Job im Status '{st}' kann nicht sofort gestartet werden"
+                ctrl = _get_or_create_control_locked(task_id)
+                ctrl.resume_event.set()
+                if st == "pausing_secondary" or (st == "paused_secondary" and ctrl.parked_in_checkpoint):
+                    job["status"] = "uploading_secondary"
+                else:
+                    job["status"] = "waiting_secondary"
+                job["paused_from"] = None
+                job["force_immediate"] = True
+                job["message"] = "Sofort-Upload angefordert..."
+                sec = job.get("secondary_transfer")
+                if isinstance(sec, dict):
+                    sec.pop("global_pause_pending", None)
+                result_status = job["status"]
+                updated_count = 1
+                changed = True
+
+    if changed:
+        save_jobs_to_disk()
+    _wake_secondary_worker_safe()
+    if all_waiting:
+        return True, 200, {"updated_count": updated_count}
+    return True, 200, {"job_status": result_status, "updated_count": updated_count}
+
+
+def set_global_secondary_pause(paused: bool):
+    """
+    Persist global secondary_upload_paused flag.
+    When paused=True, resets force_immediate=False on all SECONDARY_JOB_STATUSES jobs and signals
+    currently running secondary uploads to stop cooperatively after the current file/episode.
+    """
+    from gui.core.persistence import get_local_now, load_settings, update_settings
+
+    if not isinstance(paused, bool):
+        return False, 400, "Boolean 'paused' erwartet"
+
+    saved_ok = update_settings(lambda d: d.__setitem__("secondary_upload_paused", paused))
+    if not saved_ok:
+        return False, 500, "Einstellung konnte nicht gespeichert werden"
+
+    cfg = {}
+    now_dt = None
+    primary_busy = False
+    eff_out_gb = 0.0
+    if not paused:
+        try:
+            from gui.core.notifications import clear_secondary_auth_warning_state
+            clear_secondary_auth_warning_state()
+        except Exception as exc:
+            print(f"[Jobs] Auth-Warnstatus konnte nicht zurückgesetzt werden: {exc}", file=sys.stderr)
+        try:
+            cfg = load_settings() or {}
+            now_dt = get_local_now()
+            if cfg.get("secondary_upload_mode") == "after_primary":
+                primary_busy = has_active_primary_jobs()
+                eff_out_gb = get_effective_outbox_size_gb(cfg)
+        except Exception as exc:
+            print(f"[Jobs] Einstellungen für Zweitspeicher-Fortsetzung konnten nicht gelesen werden: {exc}", file=sys.stderr)
+            cfg = {}
+
+    jobs_changed = False
+    with active_jobs_lock:
+        with _job_controls_lock:
+            for job in active_jobs.values():
+                if not isinstance(job, dict) or job.get("status") not in SECONDARY_JOB_STATUSES:
+                    continue
+                sec = job.get("secondary_transfer")
+                if paused:
+                    if job.get("force_immediate"):
+                        job["force_immediate"] = False
+                        jobs_changed = True
+                    if job.get("status") == "uploading_secondary":
+                        if isinstance(sec, dict):
+                            sec["global_pause_pending"] = True
+                        if not str(job.get("message") or "").startswith("Pausiert nach aktuellem Schritt"):
+                            job["message"] = PAUSE_PENDING_MESSAGE
+                        jobs_changed = True
+                    elif job.get("status") == "waiting_secondary":
+                        job["message"] = "Hauptspur fertig — Alle Zweitspeicher-Uploads pausiert"
+                        jobs_changed = True
+                else:
+                    if isinstance(sec, dict) and sec.pop("global_pause_pending", None):
+                        if job.get("status") == "uploading_secondary" and job.get("message") == PAUSE_PENDING_MESSAGE:
+                            job["message"] = "Zweitspeicher-Upload läuft..."
+                        jobs_changed = True
+                    if job.get("status") == "waiting_secondary":
+                        can_start, wait_reason, _ = evaluate_secondary_gate(
+                            job,
+                            settings=cfg,
+                            now_dt=now_dt,
+                            primary_busy=primary_busy,
+                            outbox_size_gb=eff_out_gb,
+                        )
+                        desired_msg = (
+                            "Hauptspur fertig — Zweitspeicher-Upload bereit"
+                            if can_start
+                            else f"Hauptspur fertig — {wait_reason}"
+                        )
+                        if job.get("message") != desired_msg:
+                            job["message"] = desired_msg
+                            jobs_changed = True
+
+    if jobs_changed:
+        save_jobs_to_disk()
+    _wake_secondary_worker_safe()
+    return True, 200, {"paused": paused}
+
+
+def build_secondary_queue_metadata(
+    all_jobs: list[dict],
+    *,
+    settings: dict | None = None,
+    now_dt=None,
+    outbox_size_gb: float | None = None,
+) -> tuple[dict, dict[str, dict]]:
+    """Build top-level 'secondary_lane' summary and per-job 'secondary' metadata blocks for GET /api/queue."""
+    from gui.core.persistence import get_local_now, is_within_secondary_window, load_settings
+
+    cfg = settings if isinstance(settings, dict) else (load_settings() or {})
+    mode = cfg.get("secondary_upload_mode", "immediate")
+    w_start = cfg.get("secondary_upload_window_start", "01:00")
+    w_end = cfg.get("secondary_upload_window_end", "07:00")
+    global_paused = bool(cfg.get("secondary_upload_paused", False))
+    eff_now = now_dt if now_dt is not None else get_local_now()
+
+    try:
+        within_win = is_within_secondary_window(eff_now, w_start, w_end)
+    except Exception:
+        within_win = False
+
+    if mode == "window":
+        lane_next_window = (
+            f"Aktiv bis {w_end} Uhr ({w_start}–{w_end})"
+            if within_win
+            else f"Ab {w_start} Uhr ({w_start}–{w_end})"
+        )
+    else:
+        lane_next_window = ""
+
+    primary_busy = has_active_primary_jobs()
+    eff_out_gb = get_effective_outbox_size_gb(cfg) if outbox_size_gb is None else float(outbox_size_gb)
+
+    waiting_count = 0
+    uploading_count = 0
+    auth_required_count = 0
+    any_uploading = any(
+        isinstance(j, dict) and j.get("status") in ("uploading_secondary", "pausing_secondary")
+        for j in all_jobs
+    )
+    per_job: dict[str, dict] = {}
+
+    for j in all_jobs:
+        if not isinstance(j, dict):
+            continue
+        jid = str(j.get("id") or "")
+        st = str(j.get("status") or "unknown")
+        sec = j.get("secondary_transfer")
+
+        if st == "waiting_secondary":
+            waiting_count += 1
+        elif st in ("uploading_secondary", "pausing_secondary"):
+            uploading_count += 1
+        elif st == "auth_required":
+            auth_required_count += 1
+
+        if not isinstance(sec, dict) or not sec:
+            if st not in SECONDARY_JOB_STATUSES:
+                continue
+            sec = {}
+
+        active_units = [u for u in (sec.get("units") or []) if isinstance(u, dict) and not u.get("superseded")]
+        units_total = len(active_units)
+        units_done = sum(1 for u in active_units if u.get("status") in ("done", "skipped"))
+        target_ids = list(sec.get("target_ids") or [])
+        if not target_ids:
+            target_ids = list(dict.fromkeys(u.get("target_id") for u in active_units if u.get("target_id")))
+        targets_total = len(target_ids)
+        pipeline = j.get("pipeline") if isinstance(j.get("pipeline"), dict) else {}
+        targets_done = sum(
+            1
+            for tid in target_ids
+            if isinstance(pipeline.get(tid), dict) and pipeline[tid].get("status") in ("done", "skipped")
+        )
+
+        can_start, gate_reason, next_win = evaluate_secondary_gate(
+            j,
+            settings=cfg,
+            now_dt=eff_now,
+            primary_busy=primary_busy,
+            outbox_size_gb=eff_out_gb,
+        )
+
+        if st == "waiting_secondary":
+            if can_start and any_uploading:
+                wait_reason = "Wartet auf freien Zweitspeicher-Slot"
+            else:
+                wait_reason = gate_reason
+        elif st == "paused_secondary":
+            wait_reason = "Zweitspeicher-Upload pausiert"
+        elif st == "pausing_secondary":
+            wait_reason = PAUSE_PENDING_MESSAGE
+        elif st == "uploading_secondary" and sec.get("global_pause_pending"):
+            wait_reason = PAUSE_PENDING_MESSAGE
+        elif st == "auth_required":
+            wait_reason = str(j.get("message") or "Anmeldung erforderlich")
+        else:
+            wait_reason = ""
+
+        has_open_units = units_done < units_total if units_total > 0 else (st in SECONDARY_JOB_STATUSES)
+        can_upload_now = bool(
+            has_open_units
+            and (
+                (st == "waiting_secondary" and not bool(j.get("force_immediate")))
+                or st == "paused_secondary"
+            )
+        )
+
+        per_job[jid] = {
+            "phase": st if st in SECONDARY_JOB_STATUSES else ("primary" if st in ACTIVE_JOB_STATUSES else st),
+            "wait_reason": wait_reason,
+            "next_window_label": next_win,
+            "force_immediate": bool(j.get("force_immediate", False)),
+            "can_upload_now": can_upload_now,
+            "can_retry_secondary_only": is_eligible_for_secondary_only_retry(j),
+            "targets_done": targets_done,
+            "targets_total": targets_total,
+            "units_done": units_done,
+            "units_total": units_total,
+        }
+
+    secondary_lane = {
+        "mode": mode,
+        "window_start": w_start,
+        "window_end": w_end,
+        "paused": global_paused,
+        "within_window": within_win,
+        "next_window_label": lane_next_window,
+        "waiting_count": waiting_count,
+        "uploading_count": uploading_count,
+        "auth_required_count": auth_required_count,
+    }
+    return secondary_lane, per_job
