@@ -9,12 +9,12 @@ import {
     renderTagsInlineBar,
     formatTagsSummary,
     isTagsModalOpen,
-} from './nfo_editor.js?v=175';
-import { formatBytes, formatConversionEstimate } from './format.js?v=175';
+} from './nfo_editor.js?v=176';
+import { formatBytes, formatConversionEstimate } from './format.js?v=176';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=175';
+} from './preview_render.js?v=176';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -330,6 +330,7 @@ function buildOptionsGroupDom(doc) {
         mkEl(doc, "div", { id: "mw-wizard-pcloud-destination-container", cls: "mw-wizard-option-sub hidden" }, [
             mkEl(doc, "label", { cls: "mw-wizard-label", text: "pCloud Ziel-Kategorie", attrs: { for: "mw-wizard-pcloud-destination" } }),
             pcloudSelect,
+            mkEl(doc, "div", { id: "mw-wizard-secondary-upload-hint", cls: "mw-wizard-secondary-hint hidden", attrs: { role: "note" } }),
         ]),
     ]);
 
@@ -830,6 +831,27 @@ export function createFilmWizard(options = {}) {
     const optCopyPcloud = getEl("mw-wizard-option-copy-pcloud");
     const optPcloudContainer = getEl("mw-wizard-pcloud-destination-container");
     const optPcloudDest = getEl("mw-wizard-pcloud-destination");
+    const optSecondaryHint = getEl("mw-wizard-secondary-upload-hint");
+
+    function resolveFilmSecondaryHintText(explicitHint, secSettings) {
+        const direct = String(explicitHint || "").trim();
+        if (direct) return direct;
+        const src = secSettings && typeof secSettings === "object" ? secSettings : {};
+        if (Boolean(src.secondary_upload_paused ?? src.paused)) {
+            return "Zweitspeicher-Uploads sind aktuell pausiert — Start jederzeit in der Warteschlange möglich.";
+        }
+        const mode = String(src.secondary_upload_mode ?? src.mode ?? "immediate").trim();
+        if (mode === "window") {
+            const ws = String(src.secondary_upload_window_start ?? src.windowStart ?? src.window_start ?? "01:00").trim() || "01:00";
+            const we = String(src.secondary_upload_window_end ?? src.windowEnd ?? src.window_end ?? "07:00").trim() || "07:00";
+            return `Zweitspeicher-Upload: Im Zeitfenster ${ws}–${we} Uhr (läuft getrennt nach der Hauptspur).`;
+        }
+        if (mode === "after_primary") {
+            return "Zweitspeicher-Upload: Nach Abschluss der Hauptwarteschlange (läuft getrennt nach der Hauptspur).";
+        }
+        return "Zweitspeicher-Upload: Sofort im Hintergrund nach der Hauptspur.";
+    }
+    let secondaryUploadHintText = resolveFilmSecondaryHintText(options.secondaryUploadHint, options.secondaryUploadSettings);
 
     let currentStep = 1;
     let currentMediaType = normalizeWizardMediaType(options.mediaType);
@@ -2313,6 +2335,11 @@ export function createFilmWizard(options = {}) {
         }
         if (optPcloudContainer && optCopyPcloud) {
             optPcloudContainer.classList.toggle("hidden", !optCopyPcloud.checked);
+        }
+        if (optSecondaryHint && optCopyPcloud) {
+            const showHint = Boolean(optCopyPcloud.checked && secondaryUploadHintText);
+            optSecondaryHint.textContent = showHint ? secondaryUploadHintText : "";
+            optSecondaryHint.classList.toggle("hidden", !showHint);
         }
         if (optQualityVal && optQualitySlider) {
             optQualityVal.textContent = String(optQualitySlider.value || "60");
@@ -5308,6 +5335,9 @@ export function createFilmWizard(options = {}) {
         }
         if (openOptions.getTagConfig !== undefined) {
             getTagConfigCallback = typeof openOptions.getTagConfig === "function" ? openOptions.getTagConfig : null;
+        }
+        if (openOptions.secondaryUploadHint !== undefined || openOptions.secondaryUploadSettings !== undefined) {
+            secondaryUploadHintText = resolveFilmSecondaryHintText(openOptions.secondaryUploadHint, openOptions.secondaryUploadSettings);
         }
         smartConversionDefault = openOptions.smartConversionDefault !== false;
         userTouchedConvert = false;

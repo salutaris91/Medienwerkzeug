@@ -1,0 +1,392 @@
+// Secondary Storage Upload Queue & Settings UI Helpers (ROADMAP #38 E2)
+// Pure ES module (zero imports, zero window.alert/window.confirm).
+
+export const SECONDARY_JOB_STATUSES = new Set([
+    "waiting_secondary",
+    "uploading_secondary",
+    "pausing_secondary",
+    "paused_secondary",
+    "auth_required",
+]);
+
+const VALID_MODES = new Set(["immediate", "window", "after_primary"]);
+const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+function escapeText(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
+
+export function isSecondaryJobStatus(status) {
+    return SECONDARY_JOB_STATUSES.has(String(status || ""));
+}
+
+export function isActiveSecondaryUploadStatus(status) {
+    return status === "uploading_secondary" || status === "pausing_secondary";
+}
+
+export function isCalmSecondaryStatus(status) {
+    return status === "waiting_secondary" || status === "paused_secondary";
+}
+
+export function normalizeSecondaryUploadSettings(settingsObj) {
+    const src = settingsObj && typeof settingsObj === "object" ? settingsObj : {};
+    const rawMode = String(src.secondary_upload_mode ?? src.mode ?? "immediate").trim();
+    const mode = VALID_MODES.has(rawMode) ? rawMode : "immediate";
+    const rawStart = String(src.secondary_upload_window_start ?? src.windowStart ?? src.window_start ?? "01:00").trim();
+    const rawEnd = String(src.secondary_upload_window_end ?? src.windowEnd ?? src.window_end ?? "07:00").trim();
+    const windowStart = HHMM_RE.test(rawStart) ? rawStart : "01:00";
+    const windowEnd = HHMM_RE.test(rawEnd) ? rawEnd : "07:00";
+    const paused = Boolean(src.secondary_upload_paused ?? src.paused ?? false);
+    return { mode, windowStart, windowEnd, paused };
+}
+
+export function formatSecondaryUploadModeSummary(settingsObj) {
+    const cfg = normalizeSecondaryUploadSettings(settingsObj);
+    let base = "Sofort im Hintergrund";
+    if (cfg.mode === "window") {
+        base = `Im Zeitfenster (${cfg.windowStart}–${cfg.windowEnd} Uhr)`;
+    } else if (cfg.mode === "after_primary") {
+        base = "Nach Hauptwarteschlange";
+    }
+    return cfg.paused ? `${base} · pausiert` : base;
+}
+
+export function formatSecondaryUploadWizardHint(settingsObj) {
+    const cfg = normalizeSecondaryUploadSettings(settingsObj);
+    if (cfg.paused) {
+        return "Zweitspeicher-Uploads sind aktuell pausiert — Start jederzeit in der Warteschlange möglich.";
+    }
+    if (cfg.mode === "window") {
+        return `Zweitspeicher-Upload: Im Zeitfenster ${cfg.windowStart}–${cfg.windowEnd} Uhr (läuft getrennt nach der Hauptspur).`;
+    }
+    if (cfg.mode === "after_primary") {
+        return "Zweitspeicher-Upload: Nach Abschluss der Hauptwarteschlange (läuft getrennt nach der Hauptspur).";
+    }
+    return "Zweitspeicher-Upload: Sofort im Hintergrund nach der Hauptspur.";
+}
+
+export function syncSecondarySettingsWindowVisibility(doc) {
+    if (!doc) return false;
+    const modeEl = doc.getElementById("settings-secondary-upload-mode");
+    const rowEl = doc.getElementById("settings-secondary-window-row");
+    const isWindow = String(modeEl?.value || "immediate") === "window";
+    if (rowEl && rowEl.classList) {
+        if (isWindow) rowEl.classList.remove("hidden");
+        else rowEl.classList.add("hidden");
+    }
+    return isWindow;
+}
+
+export function applySecondarySettingsToForm(doc, settingsObj) {
+    if (!doc) return;
+    const cfg = normalizeSecondaryUploadSettings(settingsObj);
+    const modeEl = doc.getElementById("settings-secondary-upload-mode");
+    const startEl = doc.getElementById("settings-secondary-window-start");
+    const endEl = doc.getElementById("settings-secondary-window-end");
+    if (modeEl) modeEl.value = cfg.mode;
+    if (startEl) startEl.value = cfg.windowStart;
+    if (endEl) endEl.value = cfg.windowEnd;
+    syncSecondarySettingsWindowVisibility(doc);
+}
+
+export function collectSecondarySettingsPayload(doc, fallbackSettings) {
+    const fb = normalizeSecondaryUploadSettings(fallbackSettings);
+    const modeVal = doc?.getElementById("settings-secondary-upload-mode")?.value;
+    const startVal = doc?.getElementById("settings-secondary-window-start")?.value;
+    const endVal = doc?.getElementById("settings-secondary-window-end")?.value;
+    return {
+        secondary_upload_mode: modeVal !== undefined && String(modeVal).trim() !== "" ? String(modeVal).trim() : fb.mode,
+        secondary_upload_window_start: startVal !== undefined && String(startVal).trim() !== "" ? String(startVal).trim() : fb.windowStart,
+        secondary_upload_window_end: endVal !== undefined && String(endVal).trim() !== "" ? String(endVal).trim() : fb.windowEnd,
+    };
+}
+
+export function createStorageTargetSecondaryHint(doc, settingsObj, onJumpToSettings) {
+    const box = doc.createElement("div");
+    box.className = "mw-storage-secondary-hint";
+
+    const textEl = doc.createElement("span");
+    textEl.className = "mw-storage-secondary-hint-text";
+    textEl.textContent = `Zweitspeicher-Upload: ${formatSecondaryUploadModeSummary(settingsObj)}`;
+    box.appendChild(textEl);
+
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "mw-storage-secondary-jump";
+    btn.setAttribute("data-jump-secondary-settings", "1");
+    btn.textContent = "Übertragungsmodus anpassen";
+    btn.addEventListener("click", (evt) => {
+        if (evt && typeof evt.preventDefault === "function") evt.preventDefault();
+        if (typeof onJumpToSettings === "function") onJumpToSettings();
+    });
+    box.appendChild(btn);
+    return box;
+}
+
+export function computeQueueBadgeState(jobs, isPrimaryActiveFn) {
+    const list = Array.isArray(jobs) ? jobs : [];
+    const checkPrimary = typeof isPrimaryActiveFn === "function"
+        ? isPrimaryActiveFn
+        : (st) => st === "queued" || st === "running" || st === "pausing" || st === "paused" || st === "cancelling";
+
+    let primaryActiveCount = 0;
+    let uploadingSecondaryCount = 0;
+    let calmSecondaryCount = 0;
+    let authRequiredCount = 0;
+    let errorCount = 0;
+
+    for (const job of list) {
+        if (!job || typeof job !== "object") continue;
+        const st = String(job.status || "");
+        if (checkPrimary(st)) {
+            primaryActiveCount += 1;
+        } else if (isActiveSecondaryUploadStatus(st)) {
+            uploadingSecondaryCount += 1;
+        } else if (isCalmSecondaryStatus(st)) {
+            calmSecondaryCount += 1;
+        } else if (st === "auth_required") {
+            authRequiredCount += 1;
+        } else if (st === "error" || st === "failed") {
+            errorCount += 1;
+        }
+    }
+
+    const openCount = primaryActiveCount + uploadingSecondaryCount + calmSecondaryCount + authRequiredCount;
+    if (openCount === 0 && errorCount === 0) {
+        return {
+            visible: false,
+            count: 0,
+            isCalm: false,
+            isAlert: false,
+            tone: "hidden",
+            ariaLabel: "Keine offenen Aufgaben in der Warteschlange",
+        };
+    }
+
+    const hasAlert = authRequiredCount > 0 || errorCount > 0;
+    const hasActive = primaryActiveCount > 0 || uploadingSecondaryCount > 0;
+    const isCalm = calmSecondaryCount > 0 && !hasActive && !hasAlert;
+    const count = openCount > 0 ? openCount : errorCount;
+    const tone = hasAlert ? "alert" : (isCalm ? "calm" : "active");
+
+    let ariaLabel = `${count} offene Aufgaben in der Warteschlange`;
+    if (isCalm) {
+        ariaLabel = `${count} Zweitspeicher-Upload(s) ruhig geparkt`;
+    } else if (authRequiredCount > 0) {
+        ariaLabel = `${count} Aufgaben — Anmeldung für Zweitspeicher erforderlich`;
+    } else if (errorCount > 0 && openCount === 0) {
+        ariaLabel = `${count} fehlgeschlagene Aufgabe(n) in der Warteschlange`;
+    }
+
+    return {
+        visible: true,
+        count,
+        isCalm,
+        isAlert: hasAlert,
+        tone,
+        ariaLabel,
+    };
+}
+
+export function applyQueueBadgeState(badgeEl, headerBadgeEl, state) {
+    const targets = [badgeEl, headerBadgeEl].filter(Boolean);
+    for (const el of targets) {
+        if (!state || !state.visible) {
+            el.classList?.add?.("hidden");
+            el.classList?.remove?.("mw-queue-badge-calm");
+            el.classList?.remove?.("mw-queue-badge-alert");
+            continue;
+        }
+        el.textContent = String(state.count);
+        el.classList?.remove?.("hidden");
+        if (state.isCalm) el.classList?.add?.("mw-queue-badge-calm");
+        else el.classList?.remove?.("mw-queue-badge-calm");
+        if (state.isAlert) el.classList?.add?.("mw-queue-badge-alert");
+        else el.classList?.remove?.("mw-queue-badge-alert");
+        if (typeof el.setAttribute === "function" && state.ariaLabel) {
+            el.setAttribute("title", state.ariaLabel);
+        }
+    }
+}
+
+export function buildSecondaryQueueCardPresentation(job, { pendingAction = "", escapeHtml = escapeText } = {}) {
+    const st = String(job?.status || "");
+    const sec = job && typeof job.secondary === "object" && job.secondary ? job.secondary : {};
+    const safeTaskId = escapeHtml(job?.id || "");
+    const disabledAttr = pendingAction ? " disabled" : "";
+
+    let statusColor = "var(--text-muted)";
+    let statusLabel = "Hauptspur fertig";
+    let showProgress = true;
+    let animateProgress = false;
+    let icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-cloud" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--text-muted);"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`;
+
+    if (st === "uploading_secondary") {
+        statusColor = "var(--accent)";
+        statusLabel = "Hauptspur fertig · Upload läuft";
+        animateProgress = true;
+        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-upload-cloud" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--accent);"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/></svg>`;
+    } else if (st === "pausing_secondary") {
+        statusColor = "var(--warning)";
+        statusLabel = "Hauptspur fertig · Pausiert nach aktuellem Schritt…";
+        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pause-circle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/></svg>`;
+    } else if (st === "paused_secondary") {
+        statusColor = "var(--warning)";
+        statusLabel = "Hauptspur fertig · Pausiert";
+        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-pause-circle" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--warning);"><circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/></svg>`;
+    } else if (st === "auth_required") {
+        statusColor = "var(--danger)";
+        statusLabel = "Anmeldung erforderlich";
+        showProgress = false;
+        icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-key-round" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--danger);"><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 1 0-4-4Z"/><circle cx="16.5" cy="7.5" r=".5"/></svg>`;
+    }
+
+    const detailParts = [];
+    const waitReason = String(sec.wait_reason || "").trim();
+    const nextWin = String(sec.next_window_label || "").trim();
+    if (st === "auth_required") {
+        detailParts.push("Hauptspur fertig");
+    }
+    if (waitReason && waitReason !== String(job?.message || "").trim()) {
+        detailParts.push(waitReason);
+    }
+    if (nextWin && !waitReason.includes(nextWin) && !String(job?.message || "").includes(nextWin)) {
+        detailParts.push(nextWin);
+    }
+    const unitsTotal = Number(sec.units_total || 0);
+    const unitsDone = Number(sec.units_done || 0);
+    if (unitsTotal > 1) {
+        detailParts.push(`Zweitspeicher: ${unitsDone}/${unitsTotal} Einheiten`);
+    } else if (Number(sec.targets_total || 0) > 1) {
+        detailParts.push(`Zweitspeicher-Ziele: ${Number(sec.targets_done || 0)}/${Number(sec.targets_total || 0)}`);
+    }
+
+    const metaHtml = detailParts.length > 0
+        ? `<div class="mw-queue-secondary-meta">${escapeHtml(detailParts.join(" · "))}</div>`
+        : "";
+
+    const btns = [];
+    const canUploadNow = sec.can_upload_now !== undefined
+        ? Boolean(sec.can_upload_now)
+        : ((st === "waiting_secondary" && !sec.force_immediate) || st === "paused_secondary");
+
+    if (st === "waiting_secondary") {
+        if (canUploadNow) {
+            btns.push(`<button type="button" class="queue-upload-now-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "upload_now" ? "Starte…" : "Jetzt hochladen"}</button>`);
+        }
+        btns.push(`<button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>`);
+        btns.push(`<button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>`);
+    } else if (st === "uploading_secondary") {
+        btns.push(`<button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>`);
+        btns.push(`<button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>`);
+    } else if (st === "pausing_secondary") {
+        btns.push(`<button type="button" class="queue-resume-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "resume" ? "Setze fort…" : "Fortsetzen"}</button>`);
+        btns.push(`<button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>`);
+    } else if (st === "paused_secondary") {
+        if (canUploadNow) {
+            btns.push(`<button type="button" class="queue-upload-now-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "upload_now" ? "Starte…" : "Jetzt hochladen"}</button>`);
+        }
+        btns.push(`<button type="button" class="queue-resume-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "resume" ? "Setze fort…" : "Fortsetzen"}</button>`);
+        btns.push(`<button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>`);
+    } else if (st === "auth_required") {
+        btns.push(`<button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "retry" ? "Einreihen…" : "Upload wiederholen"}</button>`);
+        btns.push(`<button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>`);
+    }
+
+    const actionsHtml = btns.length > 0 ? `<div class="queue-card-actions">${btns.join("")}</div>` : "";
+    return { statusColor, statusLabel, icon, showProgress, animateProgress, metaHtml, actionsHtml };
+}
+
+export function renderQueueSecondaryBar(containerEl, secondaryLane, jobs, {
+    busyAction = "",
+    errorText = "",
+    onTogglePause,
+    onUploadAll,
+    onOpenSettings,
+    escapeHtml = escapeText,
+} = {}) {
+    if (!containerEl) return;
+    const list = Array.isArray(jobs) ? jobs : [];
+    const hasSecondaryJobs = list.some((j) => j && isSecondaryJobStatus(j.status));
+    if (!secondaryLane && !hasSecondaryJobs) {
+        containerEl.classList?.add?.("hidden");
+        containerEl.innerHTML = "";
+        return;
+    }
+
+    const lane = secondaryLane && typeof secondaryLane === "object" ? secondaryLane : {};
+    const cfg = normalizeSecondaryUploadSettings(lane);
+    const waitingCount = lane.waiting_count !== undefined
+        ? Number(lane.waiting_count)
+        : list.filter((j) => j && j.status === "waiting_secondary").length;
+    const uploadingCount = lane.uploading_count !== undefined
+        ? Number(lane.uploading_count)
+        : list.filter((j) => j && isActiveSecondaryUploadStatus(j.status)).length;
+    const authRequiredCount = lane.auth_required_count !== undefined
+        ? Number(lane.auth_required_count)
+        : list.filter((j) => j && j.status === "auth_required").length;
+    const canUploadAny = waitingCount > 0 || list.some((j) => j && j.secondary && j.secondary.can_upload_now);
+
+    const nextWinLabel = String(lane.next_window_label || "").trim();
+    const modeLabel = formatSecondaryUploadModeSummary({ ...cfg, paused: false });
+    const countParts = [];
+    countParts.push(`${waitingCount} wartend`);
+    if (uploadingCount > 0) countParts.push(`${uploadingCount} aktiv`);
+    if (authRequiredCount > 0) countParts.push(`${authRequiredCount} Anmeldung nötig`);
+
+    const pauseBtnLabel = busyAction === "pause"
+        ? (cfg.paused ? "Setze fort…" : "Pausiere…")
+        : (cfg.paused ? "Uploads fortsetzen" : "Uploads pausieren");
+    const uploadAllLabel = busyAction === "upload_all" ? "Starte…" : "Alle jetzt starten";
+    const pauseDisabled = busyAction ? " disabled" : "";
+    const uploadAllDisabled = (busyAction || !canUploadAny) ? " disabled" : "";
+
+    const pausedChip = cfg.paused ? `<span class="mw-queue-sec-chip mw-queue-sec-chip-paused">Pausiert</span>` : "";
+    const authChip = authRequiredCount > 0
+        ? `<span class="mw-queue-sec-chip mw-queue-sec-chip-alert">Anmeldung erforderlich</span>`
+        : "";
+    const windowNote = (cfg.mode === "window" && nextWinLabel)
+        ? `<span class="mw-queue-sec-window">${escapeHtml(nextWinLabel)}</span>`
+        : "";
+    const errHtml = errorText
+        ? `<div id="queue-secondary-bar-error" class="mw-queue-sec-error" role="alert">${escapeHtml(errorText)}</div>`
+        : `<div id="queue-secondary-bar-error" class="mw-queue-sec-error hidden" role="alert"></div>`;
+
+    containerEl.classList?.remove?.("hidden");
+    containerEl.innerHTML = `
+        <div class="mw-queue-sec-top">
+            <div class="mw-queue-sec-summary">
+                <span class="mw-queue-sec-title">Zweitspeicher: ${escapeHtml(modeLabel)}</span>
+                ${pausedChip}${authChip}
+            </div>
+            <div class="mw-queue-sec-meta">
+                <span>${escapeHtml(countParts.join(" · "))}</span>
+                ${windowNote}
+            </div>
+        </div>
+        <div class="mw-queue-sec-actions">
+            <button type="button" id="btn-queue-secondary-toggle-pause" class="btn btn-secondary btn-xs mw-queue-sec-btn"${pauseDisabled}>${escapeHtml(pauseBtnLabel)}</button>
+            <button type="button" id="btn-queue-secondary-upload-all" class="btn btn-secondary btn-xs mw-queue-sec-btn"${uploadAllDisabled}>${escapeHtml(uploadAllLabel)}</button>
+            <button type="button" id="btn-queue-secondary-settings" class="mw-queue-sec-link" data-jump-secondary-settings="1">Einstellungen</button>
+        </div>
+        ${errHtml}
+    `;
+
+    const pauseBtn = containerEl.querySelector?.("#btn-queue-secondary-toggle-pause");
+    if (pauseBtn && typeof onTogglePause === "function") {
+        pauseBtn.addEventListener("click", () => onTogglePause(!cfg.paused));
+    }
+    const uploadAllBtn = containerEl.querySelector?.("#btn-queue-secondary-upload-all");
+    if (uploadAllBtn && typeof onUploadAll === "function") {
+        uploadAllBtn.addEventListener("click", () => onUploadAll());
+    }
+    const settingsBtn = containerEl.querySelector?.("#btn-queue-secondary-settings");
+    if (settingsBtn && typeof onOpenSettings === "function") {
+        settingsBtn.addEventListener("click", () => onOpenSettings());
+    }
+}

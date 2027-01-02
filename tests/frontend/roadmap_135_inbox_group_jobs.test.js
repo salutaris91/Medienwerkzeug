@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { getStaticAssetVersion } from './_cache_version.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -548,12 +549,16 @@ test('AK4: appliedInboxGroups survives reload via sessionStorage and group-job f
 });
 
 // --------------------------------------------------------------------------
-// AK 4b: Synchronous ?v=175, zero ?v=174 leftovers, line budgets, API.md & ROADMAP.md
+// AK 4b: Synchronous ?v>=175, zero previous-version leftovers, line budgets, API.md & ROADMAP.md
 // --------------------------------------------------------------------------
-test('AK4: ?v=175 sync across all 9 static files, 0 ?v=174 leftovers, line budgets, API.md & ROADMAP.md', () => {
+test('AK4: ?v>=175 sync across all 9 static files, 0 previous-version leftovers, line budgets, API.md & ROADMAP.md', () => {
+    const v = getStaticAssetVersion();
+    const prevV = String(Number(v) - 1);
+    assert.ok(Number(v) >= 175, `Expected ?v>=175, got ?v=${v}`);
+
     const html = rd('gui/static/index.html');
-    assert.match(html, /href="style\.css\?v=175"/);
-    assert.match(html, /src="app\.js\?v=175"/);
+    assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
+    assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
     assert.match(html, /href="utilities\.css\?v=1"/);
 
     const staticJsFiles = [
@@ -568,17 +573,17 @@ test('AK4: ?v=175 sync across all 9 static files, 0 ?v=174 leftovers, line budge
     ];
     for (const rel of staticJsFiles) {
         const content = rd(rel);
-        assert.ok(content.includes('?v=175'), `Expected ?v=175 in ${rel}`);
+        assert.ok(content.includes(`?v=${v}`), `Expected ?v=${v} in ${rel}`);
     }
 
-    // Zero ?v=174 leftovers anywhere under gui/static/
+    // Zero previous-version leftovers anywhere under gui/static/
     const walkStatic = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
         const p = path.join(dir, e.name);
         return e.isDirectory() ? walkStatic(p) : [p];
     });
     for (const f of walkStatic(path.join(ROOT, 'gui/static'))) {
         if (/\.(html|js|css)$/i.test(f)) {
-            assert.strictEqual(fs.readFileSync(f, 'utf8').includes('?v=174'), false, `Leftover ?v=174 in ${f}`);
+            assert.strictEqual(fs.readFileSync(f, 'utf8').includes(`?v=${prevV}`), false, `Leftover ?v=${prevV} in ${f}`);
         }
     }
 

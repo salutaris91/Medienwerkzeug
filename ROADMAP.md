@@ -44,7 +44,7 @@ die aktive After-Release-Roadmap übernommen.
 | 35 | Premium-Umbenennungsdialog für Health-Fixes mit Metadaten-Lookup | geplant | klein–mittel |
 | 36 | Health-Dashboard: Gruppierung, Massen-Fixes (Batch) & Auto-Korrektur | erledigt | mittel |
 | 37 | Docker-Schonmodus bei UI-Aktivität (Transfers drosseln) | geplant | klein–mittel |
-| 38 | Intelligente Pipeline-Parallelisierung bei langen Uploads | geplant | mittel |
+| 38 | Intelligente Pipeline-Parallelisierung bei langen Uploads | erledigt (2027-01-01) | mittel |
 | 39 | Frontend-Resilienz: Double-Check bei vereinzelten 401-Fehlern | geplant | klein |
 | 40 | Mediathek-Episoden-Sync: Vorzeitiger Abbruch bei unauflösbaren URLs | erledigt | klein |
 | 41 | Explizites Umbenennen bestehender NAS-Serienordner | geplant | mittel |
@@ -1093,6 +1093,11 @@ für die Limit-Auswahl.
 ---
 
 ## 38. Intelligente Pipeline-Parallelisierung bei langen Uploads
+
+- [x] **Status:** erledigt (2027-01-01, ?v=176)
+- **Umsetzung (E1 + E2):**
+  - **Entkoppelte Zweitspeicher-Spur (E1):** Persistente Sekundärphase pro Job (`SECONDARY_JOB_STATUSES` bei unverändertem `ACTIVE_JOB_STATUSES`), selbststartender Single-Flight-`secondary_transfer_worker` aus `outbox_dir`, Zeitfenster (`immediate` / `window` inkl. Mitternachts-Überlauf & Soft-Cutoff / `after_primary` mit Outbox-Schwellwert-Notbremse), Outbox-Aufräumschutz & Kollisionsschutz, Auth-Sofortstopp (`auth_required`), Transfer-only-Retry sowie `POST /api/queue/upload-now` und `POST /api/queue/secondary-pause`.
+  - **Frontend & Steuerung (E2):** Sektion „Zweitspeicher-Uploads (Cloud & Backup)“ in Tab 3 „Verarbeitung & Ansicht“ inkl. `savedSettingsSnapshot`-Isolation, Klartext-Modus & 1-Klick-Sprunglink auf Cloud-Zielkarten in Tab 1, kompakte `#queue-secondary-bar` und Ein-Karten-Darstellung in `#queue-panel`, gedämpftes Kopfzeilen-Badge `.mw-queue-badge-calm` bei ruhig geparkten Sekundärjobs sowie ruhige Modus-Hinweise im Film- und Serien-Assistenten (`gui/static/js/secondary_queue_ui.js`, synchroner Cache-Buster `?v=176`).
 
 ### Ziel
 Lange pCloud-/rclone-Uploads sollen die komplette Verarbeitungskette nicht
