@@ -2,12 +2,12 @@ import {
     renderNfoEditor, formatProviderLabel, renderCollectionsPicker,
     normalizeCollectionsSelection, collectionsListsEqual, parseGenresInput,
     normalizeTagsList, renderTagsInlineBar, formatTagsSummary, isTagsModalOpen,
-} from './nfo_editor.js?v=177';
-import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=177';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=177';
-import { cleanSeriesName } from './utils.js?v=177';
-import { formatConversionEstimate } from './format.js?v=177';
-import { formatSecondaryUploadWizardHint } from './secondary_queue_ui.js?v=177';
+} from './nfo_editor.js?v=178';
+import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=178';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=178';
+import { cleanSeriesName } from './utils.js?v=178';
+import { formatConversionEstimate } from './format.js?v=178';
+import { formatSecondaryUploadWizardHint } from './secondary_queue_ui.js?v=178';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;

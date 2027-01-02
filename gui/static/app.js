@@ -1,10 +1,10 @@
-import { applyTheme } from './js/theme.js?v=177';
-import { cleanSeriesName } from './js/utils.js?v=177';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=177';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=177';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=177';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=177';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=177';
+import { applyTheme } from './js/theme.js?v=178';
+import { cleanSeriesName } from './js/utils.js?v=178';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=178';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=178';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=178';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=178';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=178';
 import {
     updateMwDataPanel,
     prepareSeriesPayload,
@@ -28,9 +28,9 @@ import {
     applyQueueBadgeState,
     buildSecondaryQueueCardPresentation,
     renderQueueSecondaryBar,
-} from './js/nfo_ui.js?v=177';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=177';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=177';
+} from './js/nfo_ui.js?v=178';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=178';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=178';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -43,8 +43,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=177';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=177';
+} from './js/nfo_editor.js?v=178';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=178';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER

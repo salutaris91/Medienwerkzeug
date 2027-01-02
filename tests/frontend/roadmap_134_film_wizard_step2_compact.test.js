@@ -154,25 +154,26 @@ function createFakeTimers() {
   };
 }
 
-test('AK1: 1:1 DOM parity (index.html vs createFilmWizard), calm collapsed default & XSS-safe compact preview', async () => {
+test('AK1: 1:1 DOM parity, calm collapsed default (single, multi TMDb+OFDb, auto-pairing, partial success, FSK 0) & XSS-safe preview', async () => {
   const html = rd('gui/static/index.html');
   const mStart = html.indexOf('<div id="modal-film-wizard"');
   const sDoc = createMockDom(html.slice(mStart, html.indexOf('<!--', mStart)));
   const dDoc = createMockDom();
   const xssTitle = '<img src=x onerror=alert(1)>';
   const xssPlot = '<script>boom()</script> Eine ruhige Handlung.';
-  const fetchMock = async (url) => {
-    if (url.startsWith('/api/metadata/fetch')) {
-      return jr({
-        provider_order: ['tmdb'],
-        providers: {
-          tmdb: {
-            provider: 'tmdb', movie_id: '550', status: 'ok',
-            fields: { title: xssTitle, year: '1999', fsk: '12', genres: ['<b>Drama</b>', 'Thriller'], plot: xssPlot },
-          },
-        },
-      });
-    }
+  let metaFetchHandler = async () => jr({
+    provider_order: ['tmdb'],
+    providers: {
+      tmdb: {
+        provider: 'tmdb', movie_id: '550', status: 'ok',
+        fields: { title: xssTitle, year: '1999', fsk: '12', genres: ['<b>Drama</b>', 'Thriller'], plot: xssPlot },
+      },
+    },
+  });
+  let searchFetchHandler = async () => jr([]);
+  const fetchMock = async (url, opts) => {
+    if (url.startsWith('/api/metadata/fetch')) return metaFetchHandler(url, opts);
+    if (url.startsWith('/api/search')) return searchFetchHandler(url, opts);
     return jr({});
   };
   const wiz = createFilmWizard({ document: dDoc, fetch: fetchMock });
@@ -233,9 +234,89 @@ test('AK1: 1:1 DOM parity (index.html vs createFilmWizard), calm collapsed defau
   assert.equal($('mw-wizard-meta-compact-card').classList.contains('is-expanded'), true);
   assert.equal($('mw-wizard-provider-badge').textContent, 'TMDB');
   assert.equal($('mw-wizard-provider-badge').classList.contains('hidden'), false);
+
+  // FSK "0" counts as valid filled required field -> stays collapsed
+  metaFetchHandler = async () => jr({
+    provider_order: ['tmdb'],
+    providers: {
+      tmdb: {
+        provider: 'tmdb', movie_id: '551', status: 'ok',
+        fields: { title: 'Bambi', year: '1942', fsk: '0', genres: ['Animation'], plot: 'Ein Rehkitz.' },
+      },
+    },
+  });
+  await wiz.selectMovieInWizard({ id: '551', name: 'Bambi', provider: 'tmdb' }, true);
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
+  assert.equal($('mw-wizard-meta-compact-fsk').textContent, 'FSK 0');
+  assert.equal($('mw-wizard-meta-compact-fsk-missing').classList.contains('hidden'), true);
+
+  // Multi-provider TMDb + OFDb with complete fields stays collapsed, shows badge, and opens comparison on click
+  metaFetchHandler = async () => jr({
+    provider_order: ['tmdb', 'ofdb'],
+    providers: {
+      tmdb: { provider: 'tmdb', movie_id: '10', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Sci-Fi'], plot: 'Neo' } },
+      ofdb: { provider: 'ofdb', movie_id: '20', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Action'], plot: 'Neo OFDb' } },
+    },
+  });
+  await wiz.selectMovieInWizard(
+    { id: '10', name: 'Matrix', provider: 'tmdb' },
+    true,
+    [{ id: '20', name: 'Matrix', provider: 'ofdb' }]
+  );
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
+  assert.equal($('mw-wizard-provider-badge').textContent, 'TMDb + OFDb');
+  $('mw-wizard-meta-toggle-btn').click();
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.ok($('mw-wizard-nfo-editor-container').querySelector('.mw-wizard-provider-badge'), 'Provider comparison controls visible on expand');
+
+  // Auto-pairing in Step 1 (findCounterpartInSearchResults) stays collapsed when all required fields are present
+  let fetchedProvidersPayload = null;
+  searchFetchHandler = async () => jr([
+    { id: '10', name: 'Matrix (1999)', year: '1999', provider: 'tmdb' },
+    { id: '20', name: 'Matrix (1999)', year: '1999', provider: 'ofdb' },
+  ]);
+  metaFetchHandler = async (_url, opts) => {
+    fetchedProvidersPayload = JSON.parse(opts.body).providers;
+    return jr({
+      provider_order: ['tmdb', 'ofdb'],
+      providers: {
+        tmdb: { provider: 'tmdb', movie_id: '10', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Sci-Fi'], plot: 'Neo' } },
+        ofdb: { provider: 'ofdb', movie_id: '20', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Action'], plot: 'Neo OFDb' } },
+      },
+    });
+  };
+  wiz.open({ projectName: 'Matrix.1999.mkv', query: 'Matrix', autoSearch: false });
+  await wiz.performSearch('Matrix');
+  const firstResultRow = $('mw-wizard-search-results').querySelector('.mw-wizard-search-item');
+  assert.ok(firstResultRow, 'Expected search result row');
+  firstResultRow.click();
+  await flush();
+  assert.deepEqual(fetchedProvidersPayload.map((p) => p.provider), ['tmdb', 'ofdb']);
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
+  assert.equal($('mw-wizard-provider-badge').textContent, 'TMDb + OFDb');
+
+  // Partial success (TMDb ok with complete fields, OFDb error) keeps Teil-Erfolg badge visible & stays collapsed
+  metaFetchHandler = async () => jr({
+    provider_order: ['tmdb', 'ofdb'],
+    providers: {
+      tmdb: { provider: 'tmdb', movie_id: '10', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Sci-Fi'], plot: 'Neo' } },
+      ofdb: { provider: 'ofdb', movie_id: '20', status: 'error', error: 'timeout' },
+    },
+  });
+  await wiz.selectMovieInWizard(
+    { id: '10', name: 'Matrix', provider: 'tmdb' },
+    true,
+    [{ id: '20', name: 'Matrix', provider: 'ofdb' }]
+  );
+  assert.match($('mw-wizard-provider-badge').textContent, /Teil-Erfolg/);
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
 });
 
-test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, loading & calm empty states', async () => {
+test('AK2: Auto-expand on manual/error/any missing Film field (no loading flicker, no focus theft) & missing-FSK pill', async () => {
   let metaHandler = async () => jr({});
   const doc = createMockDom();
   const $ = (id) => doc.getElementById(id);
@@ -262,40 +343,7 @@ test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, load
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
   assert.equal($('mw-wizard-provider-badge').textContent, 'Metadaten manuell eintragen');
 
-  // 2. Multi-provider comparison (tmdb + ofdb) auto-opens & keeps TMDB + OFDB badge visible
-  metaHandler = async () => jr({
-    provider_order: ['tmdb', 'ofdb'],
-    providers: {
-      tmdb: { provider: 'tmdb', movie_id: '10', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Sci-Fi'], plot: 'Neo' } },
-      ofdb: { provider: 'ofdb', movie_id: '20', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Action'], plot: 'Neo OFDb' } },
-    },
-  });
-  wiz.open({ projectName: 'Matrix.mkv', query: 'Matrix', autoSearch: false });
-  await wiz.selectMovieInWizard(
-    { id: '10', name: 'Matrix', provider: 'tmdb' },
-    true,
-    [{ id: '20', name: 'Matrix', provider: 'ofdb' }]
-  );
-  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
-  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
-  assert.equal($('mw-wizard-provider-badge').textContent, 'TMDb + OFDb');
-
-  // 2b. Partial success keeps Teil-Erfolg badge visible in unified card
-  metaHandler = async () => jr({
-    provider_order: ['tmdb', 'ofdb'],
-    providers: {
-      tmdb: { provider: 'tmdb', movie_id: '10', status: 'ok', fields: { title: 'Matrix', year: '1999', fsk: '16', genres: ['Sci-Fi'], plot: 'Neo' } },
-      ofdb: { provider: 'ofdb', movie_id: '20', status: 'error', error: 'timeout' },
-    },
-  });
-  await wiz.selectMovieInWizard(
-    { id: '10', name: 'Matrix', provider: 'tmdb' },
-    true,
-    [{ id: '20', name: 'Matrix', provider: 'ofdb' }]
-  );
-  assert.match($('mw-wizard-provider-badge').textContent, /Teil-Erfolg/);
-
-  // 3. Metadata fetch failures (HTTP 500, exception, okProviders === 0) auto-open & show error badge
+  // 2. Metadata fetch failures (HTTP 500, exception, okProviders === 0) auto-open & show error badge
   metaHandler = async () => jr({ error: 'Serverfehler' }, 500);
   await wiz.selectMovieInWizard({ id: '11', name: 'FailHTTP', provider: 'tmdb' }, true);
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
@@ -315,10 +363,14 @@ test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, load
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
   assert.equal($('mw-wizard-provider-badge').textContent, 'Nicht erreichbar');
 
-  // 4. Empty title after loading auto-opens (and shows loading text & loading badge without warn flicker while in-flight)
+  // 3. No loading flicker while in-flight & no focus theft when auto-expanding after load
+  const focusSentinel = $('mw-wizard-meta-toggle-btn');
   let resolveSlow;
   metaHandler = () => new Promise((r) => { resolveSlow = r; });
   const slowP = wiz.selectMovieInWizard({ id: '14', name: '', provider: 'tmdb' }, true);
+  doc.activeElement = focusSentinel;
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
   assert.equal($('mw-wizard-meta-compact-title').textContent, 'Metadaten werden geladen…');
   assert.match($('mw-wizard-provider-badge').textContent, /Lade Metadaten\.\.\./);
   assert.equal($('mw-wizard-meta-compact-fsk-missing').classList.contains('hidden'), true);
@@ -326,34 +378,99 @@ test('AK2: Smart auto-expand triggers, missing-FSK compact pill with focus, load
   assert.equal($('mw-wizard-meta-compact-plot').classList.contains('hidden'), true);
   resolveSlow(jr({
     provider_order: ['tmdb'],
-    providers: { tmdb: { provider: 'tmdb', movie_id: '14', status: 'ok', fields: { title: '', year: '', fsk: '0', genres: [], plot: '' } } },
+    providers: { tmdb: { provider: 'tmdb', movie_id: '14', status: 'ok', fields: { title: '', year: '2020', fsk: '0', genres: ['Drama'], plot: 'Handlung' } } },
   }));
   await slowP;
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+  assert.equal(doc.activeElement, focusSentinel, 'Auto-expand must not steal focus');
   assert.equal($('mw-wizard-meta-compact-title').textContent, 'Ohne Titel');
   assert.equal($('mw-wizard-meta-compact-fsk').textContent, 'FSK 0');
-  assert.equal($('mw-wizard-meta-compact-fsk-missing').classList.contains('hidden'), true);
 
-  // 5. Regular hit with missing FSK, empty genres, missing plot & no year stays compact; FSK button opens & focuses #mw-wizard-nfo-fsk
-  metaHandler = async () => jr({
-    provider_order: ['tmdb'],
-    providers: { tmdb: { provider: 'tmdb', movie_id: '15', status: 'ok', fields: { title: 'Ruhiger Film', year: '', fsk: '', genres: [], plot: '' } } },
-  });
-  await wiz.selectMovieInWizard({ id: '15', name: 'Ruhiger Film', provider: 'tmdb' }, true);
+  // 4. Every individual missing required Film field (title, year, plot, genres, fsk) auto-expands without focus theft
+  const fullMovieFields = { title: 'Vollständig', year: '2022', plot: 'Gute Handlung', genres: ['Drama'], fsk: '12' };
+  for (const [missingKey, overrideVal] of [
+    ['title', ''],
+    ['year', ''],
+    ['plot', ''],
+    ['genres', []],
+    ['fsk', ''],
+  ]) {
+    metaHandler = async () => jr({
+      provider_order: ['tmdb'],
+      providers: { tmdb: { provider: 'tmdb', movie_id: `miss-${missingKey}`, status: 'ok', fields: { ...fullMovieFields, [missingKey]: overrideVal } } },
+    });
+    doc.activeElement = focusSentinel;
+    await wiz.selectMovieInWizard({ id: `miss-${missingKey}`, name: missingKey === 'title' ? '' : 'Vollständig', provider: 'tmdb' }, true);
+    assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false, `Missing ${missingKey} must auto-expand in Film mode`);
+    assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true', `Missing ${missingKey} aria-expanded`);
+    assert.equal(doc.activeElement, focusSentinel, `Missing ${missingKey} must not steal focus`);
+  }
+
+  // 5. After manual collapse with missing FSK, #mw-wizard-meta-compact-fsk-missing appears and focuses #mw-wizard-nfo-fsk on click
+  $('mw-wizard-meta-toggle-btn').click();
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
-  assert.equal($('mw-wizard-meta-compact-title').textContent, 'Ruhiger Film');
   assert.equal($('mw-wizard-meta-compact-fsk').classList.contains('hidden'), true);
   assert.equal($('mw-wizard-meta-compact-fsk-missing').classList.contains('hidden'), false);
-  assert.equal($('mw-wizard-meta-compact-genres').textContent, 'Keine Genres');
-  assert.equal($('mw-wizard-meta-compact-genres').classList.contains('is-empty'), true);
-  assert.equal($('mw-wizard-meta-compact-plot').textContent, 'Keine Handlung hinterlegt');
-  assert.equal($('mw-wizard-meta-compact-plot').classList.contains('is-empty'), true);
 
   $('mw-wizard-meta-compact-fsk-missing').click();
   assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
   assert.equal(doc.activeElement, $('mw-wizard-nfo-fsk'));
+});
+
+test('AK3 (Doku): Empty FSK stays compact in Doku mode, other missing fields expand, setMediaType() syncs Step 2', async () => {
+  let metaHandler = async () => jr({});
+  const doc = createMockDom();
+  const $ = (id) => doc.getElementById(id);
+  const wiz = createFilmWizard({
+    document: doc,
+    fetch: async (url, opts) => (url.startsWith('/api/metadata/fetch') ? metaHandler(url, opts) : jr({})),
+  });
+
+  // Mediathek hit in Doku mode without FSK stays collapsed and shows FSK missing pill
+  const fullDokuFields = { title: 'Planet Erde', year: '2024', plot: 'Naturdokumentation über Gebirge.', genres: ['Dokumentation'], fsk: '' };
+  metaHandler = async () => jr({
+    provider_order: ['mediathek'],
+    providers: { mediathek: { provider: 'mediathek', movie_id: 'med-1', status: 'ok', fields: fullDokuFields } },
+  });
+  wiz.open({ projectName: 'Planet_Erde.mp4', query: 'Planet Erde', mediaType: 'doku', autoSearch: false });
+  await wiz.selectMovieInWizard({ id: 'med-1', name: 'Planet Erde', provider: 'mediathek' }, true);
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
+  assert.equal($('mw-wizard-meta-compact-fsk').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-compact-fsk-missing').classList.contains('hidden'), false);
+
+  // Switching Doku -> Film in Step 2 immediately expands due to missing FSK; Film -> Doku collapses again
+  wiz.setMediaType('movie');
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+  wiz.setMediaType('doku');
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
+  assert.equal($('mw-wizard-meta-compact-fsk-missing').classList.contains('hidden'), false);
+
+  // Clicking FSK missing pill in Doku mode opens editor and focuses #mw-wizard-nfo-fsk
+  $('mw-wizard-meta-compact-fsk-missing').click();
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal(doc.activeElement, $('mw-wizard-nfo-fsk'));
+
+  // Missing title, year, plot, or genres in Doku mode auto-expands
+  for (const [missingKey, overrideVal] of [
+    ['title', ''],
+    ['year', ''],
+    ['plot', ''],
+    ['genres', []],
+  ]) {
+    metaHandler = async () => jr({
+      provider_order: ['mediathek'],
+      providers: { mediathek: { provider: 'mediathek', movie_id: `doku-${missingKey}`, status: 'ok', fields: { ...fullDokuFields, [missingKey]: overrideVal } } },
+    });
+    await wiz.selectMovieInWizard({ id: `doku-${missingKey}`, name: missingKey === 'title' ? '' : 'Planet Erde', provider: 'mediathek' }, true);
+    assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false, `Missing ${missingKey} must auto-expand in Doku mode`);
+    assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+  }
 });
 
 test('AK3: Zero input loss across toggle cycles, Step-4/overrides sync, background-update immunity & queue/reopen reset', async () => {
@@ -479,7 +596,76 @@ test('AK3: Zero input loss across toggle cycles, Step-4/overrides sync, backgrou
   assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
 });
 
-test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-self, strict forced-colors, ?v=174 sync, budgets & ROADMAP #134', () => {
+test('AK4b: Auto-expanded editor stays open on typing, delayed scan/setProjectContext & goToStep(2); Retry collapses cleanly', async () => {
+  let resolveScan;
+  let shouldFailMeta = false;
+  let metaFields = { title: 'Fehlender Plot', year: '2021', fsk: '12', genres: ['Drama'], plot: '' };
+  const doc = createMockDom();
+  const $ = (id) => doc.getElementById(id);
+  const wiz = createFilmWizard({
+    document: doc,
+    fetch: async (url) => {
+      if (url.startsWith('/api/metadata/fetch')) {
+        if (shouldFailMeta) return jr({ error: 'Timeout' }, 503);
+        return jr({
+          provider_order: ['tmdb'],
+          providers: { tmdb: { provider: 'tmdb', movie_id: '88', status: 'ok', fields: metaFields } },
+        });
+      }
+      if (url.startsWith('/api/scan-project')) {
+        return new Promise((r) => { resolveScan = r; });
+      }
+      return jr({});
+    },
+  });
+
+  wiz.open({ projectName: 'Fehlender.Plot.2021.mkv', query: 'Fehlender Plot', autoSearch: false });
+  await wiz.selectMovieInWizard({ id: '88', name: 'Fehlender Plot', provider: 'tmdb' }, true);
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+
+  // Delayed /api/scan-project filling the missing field must NOT collapse the auto-opened editor
+  resolveScan(jr({
+    local_metadata: { plot: 'Aus lokaler Datei ergänzt.' },
+    file_duration_seconds: 5400,
+  }));
+  await flush();
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+
+  // Delayed setProjectContext and re-calling goToStep(2) while on Step 2 must NOT collapse it
+  wiz.setProjectContext({
+    projectName: 'Fehlender.Plot.2021.mkv',
+    localMetadata: { plot: 'Aus Context ergänzt.' },
+  });
+  wiz.goToStep(2);
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+
+  // Typing the missing field must NOT snap the editor shut
+  const plotInput = $('mw-wizard-nfo-plot');
+  plotInput.value = 'Selbst eingetippte Handlung.';
+  plotInput.dispatchEvent('input');
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'true');
+
+  // Retry after fetch failure with now-complete metadata cleanly collapses back into compact card
+  shouldFailMeta = true;
+  wiz.open({ projectName: 'RetryTest.2022.mkv', query: 'RetryTest', autoSearch: false });
+  await wiz.selectMovieInWizard({ id: '89', name: 'RetryTest', provider: 'tmdb' }, true);
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), false);
+  assert.equal($('mw-wizard-provider-badge').textContent, 'Nicht erreichbar');
+
+  shouldFailMeta = false;
+  metaFields = { title: 'RetryTest', year: '2022', fsk: '12', genres: ['Thriller'], plot: 'Komplette Handlung.' };
+  $('mw-wizard-error-retry').click();
+  await flush();
+  assert.equal($('mw-wizard-nfo-editor-container').classList.contains('hidden'), true);
+  assert.equal($('mw-wizard-meta-toggle-btn').getAttribute('aria-expanded'), 'false');
+  assert.equal($('mw-wizard-provider-badge').textContent, 'TMDB');
+});
+
+test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-self, strict forced-colors, ?v=178 sync, budgets & ROADMAP #134', () => {
   const css = rd('gui/static/style.css');
   const marker = '/* ROADMAP #134: Film-Wizard Step 2 Compact Metadata Preview */';
   const idx = css.indexOf(marker);
@@ -589,13 +775,26 @@ test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-se
     }
   }
 
-  // Synchronous ?v= >= 174 & zero ?v=172 / ?v=173 leftovers in gui/static/
+  // Synchronous ?v= >= 178 across all static production files & zero ?v=172..?v=177 leftovers in gui/static/
   const v = getStaticAssetVersion();
-  assert.ok(Number(v) >= 174, `Expected ?v>=174, got ${v}`);
+  assert.ok(Number(v) >= 178, `Expected ?v>=178, got ${v}`);
   const html = rd('gui/static/index.html');
   assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
   assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
   assert.match(html, /href="utilities\.css\?v=1"/);
+  const syncedJsFiles = [
+    'gui/static/app.js',
+    'gui/static/js/film_wizard.js',
+    'gui/static/js/nfo_editor.js',
+    'gui/static/js/nfo_ui.js',
+    'gui/static/js/series_wizard.js',
+    'gui/static/js/tags_batch_ui.js',
+    'gui/static/js/tags_manage_ui.js',
+    'gui/static/js/tags_modal_ui.js',
+  ];
+  for (const rel of syncedJsFiles) {
+    assert.ok(rd(rel).includes(`?v=${v}`), `Expected ?v=${v} in ${rel}`);
+  }
   const walkStatic = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = path.join(dir, e.name);
     return e.isDirectory() ? walkStatic(p) : [p];
@@ -603,8 +802,9 @@ test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-se
   for (const f of walkStatic(path.join(ROOT, 'gui/static'))) {
     if (/\.(html|js|css)$/i.test(f)) {
       const content = fs.readFileSync(f, 'utf8');
-      assert.equal(content.includes('?v=172'), false, `Leftover ?v=172 in ${f}`);
-      assert.equal(content.includes('?v=173'), false, `Leftover ?v=173 in ${f}`);
+      for (const oldV of ['?v=172', '?v=173', '?v=174', '?v=175', '?v=176', '?v=177']) {
+        assert.equal(content.includes(oldV), false, `Leftover ${oldV} in ${f}`);
+      }
     }
   }
 
@@ -623,12 +823,13 @@ test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-se
   const totalLines = budgetFiles.reduce((sum, f) => sum + rd(f).replace(/\n$/, '').split('\n').length, 0);
   assert.ok(totalLines <= 7105, `7-file production line budget exceeded: ${totalLines}`);
 
-  // ROADMAP #134 marked erledigt and documents ?v=174 Nachzug
+  // ROADMAP #134 marked erledigt and documents both ?v=174 and ?v=178 Nachzug
   const rm = rd('ROADMAP.md');
   const rm134 = rm.indexOf('## 134.');
   assert.ok(rm134 >= 0, 'ROADMAP.md missing ## 134.');
   assert.match(rm.slice(rm134), /- \[x\] \*\*Status:\*\* erledigt/);
   assert.match(rm.slice(rm134), /\?v=174/);
+  assert.match(rm.slice(rm134), /\?v=178/);
 });
 
 test('AK5: Plot popover truncation gate, 180ms hover delay, hoverable, focus, Escape dismiss, XSS & delayed-layout sync', async () => {
