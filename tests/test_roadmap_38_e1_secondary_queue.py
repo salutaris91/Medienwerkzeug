@@ -337,7 +337,7 @@ class TestRoadmap38E1(unittest.TestCase):
         with proc.METRICS_LOCK: proc.SYSTEM_METRICS["outbox_size_gb"] = 15.0
         with self._patch_cloud() as mock_cp:
             _, _, warn = run_folder_size_monitor_check()
-            has("Zweitspeicher-Upload", warn); self._wait_st("ap-sec", "done"); eq(mock_cp.call_count, 2)
+            has("sekundäre Speicherziele", warn); self._wait_st("ap-sec", "done"); eq(mock_cp.call_count, 2)
 
     def test_ak5_collision_auth_deferred_disabled(self):
         eq, ok, no, has = self.assertEqual, self.assertTrue, self.assertFalse, self.assertIn
@@ -627,6 +627,22 @@ class TestRoadmap38E1(unittest.TestCase):
             ok(trans.copy_series_root_meta_to_cloud_target(show_dir, os.path.join(self.nas, "Serien"), "pcloud"))
         ok(os.path.isfile(os.path.join(self.fuse, "Serien", "PlexShow", "Staffel 1", "season01.jpg")))
         no(os.path.exists(os.path.join(self.fuse, "Serien", "PlexShow", "Staffel 1", "Episode 1", "ep1.mkv")))
+
+    def test_terminology_secondary_storage_target_only(self):
+        targets = pers.DEFAULT_SETTINGS["storage_targets"]
+        self.assertEqual(targets[0]["name"], "Speicherziel 1 (NAS)")
+        self.assertEqual(targets[1]["name"], "Sekundäres Speicherziel (Cloud)")
+        gui_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "gui"))
+        offenders = []
+        for dirpath, _dirnames, filenames in os.walk(gui_root):
+            for fname in filenames:
+                if not fname.endswith((".py", ".html", ".js", ".css")):
+                    continue
+                fpath = os.path.join(dirpath, fname)
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
+                    if "zweitspeicher" in fh.read().lower():
+                        offenders.append(os.path.relpath(fpath, gui_root))
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":

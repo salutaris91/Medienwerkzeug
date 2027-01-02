@@ -59,15 +59,15 @@ export function formatSecondaryUploadModeSummary(settingsObj) {
 export function formatSecondaryUploadWizardHint(settingsObj) {
     const cfg = normalizeSecondaryUploadSettings(settingsObj);
     if (cfg.paused) {
-        return "Zweitspeicher-Uploads sind aktuell pausiert — Start jederzeit in der Warteschlange möglich.";
+        return "Uploads auf sekundäre Speicherziele sind aktuell pausiert — Start jederzeit in der Warteschlange möglich.";
     }
     if (cfg.mode === "window") {
-        return `Zweitspeicher-Upload: Im Zeitfenster ${cfg.windowStart}–${cfg.windowEnd} Uhr (läuft getrennt nach der Hauptspur).`;
+        return `Sekundäres Speicherziel: Im Zeitfenster ${cfg.windowStart}–${cfg.windowEnd} Uhr (läuft getrennt nach der Hauptspur).`;
     }
     if (cfg.mode === "after_primary") {
-        return "Zweitspeicher-Upload: Nach Abschluss der Hauptwarteschlange (läuft getrennt nach der Hauptspur).";
+        return "Sekundäres Speicherziel: Nach Abschluss der Hauptwarteschlange (läuft getrennt nach der Hauptspur).";
     }
-    return "Zweitspeicher-Upload: Sofort im Hintergrund nach der Hauptspur.";
+    return "Sekundäres Speicherziel: Sofort im Hintergrund nach der Hauptspur.";
 }
 
 export function syncSecondarySettingsWindowVisibility(doc) {
@@ -112,7 +112,7 @@ export function createStorageTargetSecondaryHint(doc, settingsObj, onJumpToSetti
 
     const textEl = doc.createElement("span");
     textEl.className = "mw-storage-secondary-hint-text";
-    textEl.textContent = `Zweitspeicher-Upload: ${formatSecondaryUploadModeSummary(settingsObj)}`;
+    textEl.textContent = `Sekundäres Speicherziel: ${formatSecondaryUploadModeSummary(settingsObj)}`;
     box.appendChild(textEl);
 
     const btn = doc.createElement("button");
@@ -176,9 +176,9 @@ export function computeQueueBadgeState(jobs, isPrimaryActiveFn) {
 
     let ariaLabel = `${count} offene Aufgaben in der Warteschlange`;
     if (isCalm) {
-        ariaLabel = `${count} Zweitspeicher-Upload(s) ruhig geparkt`;
+        ariaLabel = `${count} Upload(s) auf sekundäres Speicherziel ruhig geparkt`;
     } else if (authRequiredCount > 0) {
-        ariaLabel = `${count} Aufgaben — Anmeldung für Zweitspeicher erforderlich`;
+        ariaLabel = `${count} Aufgaben — Anmeldung für sekundäres Speicherziel erforderlich`;
     } else if (errorCount > 0 && openCount === 0) {
         ariaLabel = `${count} fehlgeschlagene Aufgabe(n) in der Warteschlange`;
     }
@@ -261,9 +261,9 @@ export function buildSecondaryQueueCardPresentation(job, { pendingAction = "", e
     const unitsTotal = Number(sec.units_total || 0);
     const unitsDone = Number(sec.units_done || 0);
     if (unitsTotal > 1) {
-        detailParts.push(`Zweitspeicher: ${unitsDone}/${unitsTotal} Einheiten`);
+        detailParts.push(`Sekundäres Speicherziel: ${unitsDone}/${unitsTotal} Einheiten`);
     } else if (Number(sec.targets_total || 0) > 1) {
-        detailParts.push(`Zweitspeicher-Ziele: ${Number(sec.targets_done || 0)}/${Number(sec.targets_total || 0)}`);
+        detailParts.push(`Sekundäre Speicherziele: ${Number(sec.targets_done || 0)}/${Number(sec.targets_total || 0)}`);
     }
 
     const metaHtml = detailParts.length > 0
@@ -363,7 +363,7 @@ export function renderQueueSecondaryBar(containerEl, secondaryLane, jobs, {
     containerEl.innerHTML = `
         <div class="mw-queue-sec-top">
             <div class="mw-queue-sec-summary">
-                <span class="mw-queue-sec-title">Zweitspeicher: ${escapeHtml(modeLabel)}</span>
+                <span class="mw-queue-sec-title">Sekundäres Speicherziel: ${escapeHtml(modeLabel)}</span>
                 ${pausedChip}${authChip}
             </div>
             <div class="mw-queue-sec-meta">

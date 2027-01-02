@@ -203,7 +203,7 @@ DEFAULT_SETTINGS = {
         },
         {
             "id": "pcloud",
-            "name": "Speicherziel 2 (Cloud)",
+            "name": "Sekundäres Speicherziel (Cloud)",
             "type": "pcloud",
             "root_path": "",
             "rclone_remote": "",
@@ -1074,7 +1074,7 @@ def validate_secondary_upload_settings_patch(params: dict, current_settings: dic
             )
             raise SecondarySettingsValidationError(
                 err_field,
-                "Start- und Endzeit des Zweitspeicher-Zeitfensters dürfen im Modus 'window' nicht identisch sein.",
+                "Start- und Endzeit des Zeitfensters für sekundäre Speicherziele dürfen im Modus 'window' nicht identisch sein.",
             )
 
     return patch_out

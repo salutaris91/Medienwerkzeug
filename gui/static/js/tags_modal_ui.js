@@ -1,5 +1,5 @@
-import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=176';
-import { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=176';
+import { openTagsManageDialog, isTagsManageModalOpen } from './tags_manage_ui.js?v=177';
+import { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete } from './tags_settings_ui.js?v=177';
 
 export { normalizeTagsList, filterTagSuggestions, invalidateEmbyTagsCache, fetchEmbyTagsCached, attachTagAutocomplete };
 

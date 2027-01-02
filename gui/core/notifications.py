@@ -97,7 +97,7 @@ def trigger_secondary_auth_warning_notification(target_name: str, detail: str = 
     settings = load_settings()
     title = "Medienwerkzeug: Anmeldung erforderlich"
     extra = f" ({detail.strip()})" if isinstance(detail, str) and detail.strip() else ""
-    message = f"Zweitspeicher-Upload nach '{clean_target}' wurde pausiert: Anmeldung erforderlich.{extra}"
+    message = f"Upload auf sekundäres Speicherziel '{clean_target}' wurde pausiert: Anmeldung erforderlich.{extra}"
     log_message(f"⚠️ {title}: {message}")
 
     if settings.get("notify_macos"):

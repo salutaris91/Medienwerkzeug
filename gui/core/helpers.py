@@ -613,7 +613,7 @@ def run_folder_size_monitor_check(last_notified=None, cooldown=6 * 3600):
         )
         if waiting_sec_count > 0:
             msg += (
-                f" ({waiting_sec_count} Zweitspeicher-Upload(s) noch offen — "
+                f" ({waiting_sec_count} Upload(s) auf sekundäre Speicherziele noch offen — "
                 "deren Outbox-Dateien bleiben bis zum Abschluss geschützt.)"
             )
         outbox_msg = msg

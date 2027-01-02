@@ -1494,7 +1494,7 @@ def copy_to_cloud_target(
             "disabled",
             target_id,
             t_name,
-            f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+            f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
         )
         return True
 
@@ -1577,7 +1577,7 @@ def copy_series_root_meta_to_cloud_target(
             "disabled",
             target_id,
             t_name,
-            f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+            f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
         )
         return True
 
@@ -1601,7 +1601,7 @@ def copy_series_root_meta_to_cloud_target(
             "disabled",
             target_id,
             t_name,
-            f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+            f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
         )
         return True
 

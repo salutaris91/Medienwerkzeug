@@ -9,12 +9,12 @@ import {
     renderTagsInlineBar,
     formatTagsSummary,
     isTagsModalOpen,
-} from './nfo_editor.js?v=176';
-import { formatBytes, formatConversionEstimate } from './format.js?v=176';
+} from './nfo_editor.js?v=177';
+import { formatBytes, formatConversionEstimate } from './format.js?v=177';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=176';
+} from './preview_render.js?v=177';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -838,18 +838,18 @@ export function createFilmWizard(options = {}) {
         if (direct) return direct;
         const src = secSettings && typeof secSettings === "object" ? secSettings : {};
         if (Boolean(src.secondary_upload_paused ?? src.paused)) {
-            return "Zweitspeicher-Uploads sind aktuell pausiert — Start jederzeit in der Warteschlange möglich.";
+            return "Uploads auf sekundäre Speicherziele sind aktuell pausiert — Start jederzeit in der Warteschlange möglich.";
         }
         const mode = String(src.secondary_upload_mode ?? src.mode ?? "immediate").trim();
         if (mode === "window") {
             const ws = String(src.secondary_upload_window_start ?? src.windowStart ?? src.window_start ?? "01:00").trim() || "01:00";
             const we = String(src.secondary_upload_window_end ?? src.windowEnd ?? src.window_end ?? "07:00").trim() || "07:00";
-            return `Zweitspeicher-Upload: Im Zeitfenster ${ws}–${we} Uhr (läuft getrennt nach der Hauptspur).`;
+            return `Sekundäres Speicherziel: Im Zeitfenster ${ws}–${we} Uhr (läuft getrennt nach der Hauptspur).`;
         }
         if (mode === "after_primary") {
-            return "Zweitspeicher-Upload: Nach Abschluss der Hauptwarteschlange (läuft getrennt nach der Hauptspur).";
+            return "Sekundäres Speicherziel: Nach Abschluss der Hauptwarteschlange (läuft getrennt nach der Hauptspur).";
         }
-        return "Zweitspeicher-Upload: Sofort im Hintergrund nach der Hauptspur.";
+        return "Sekundäres Speicherziel: Sofort im Hintergrund nach der Hauptspur.";
     }
     let secondaryUploadHintText = resolveFilmSecondaryHintText(options.secondaryUploadHint, options.secondaryUploadSettings);
 

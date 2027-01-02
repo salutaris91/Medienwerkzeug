@@ -368,7 +368,7 @@ def wait_if_paused_or_cancelled(explicit_task_id=None, _claim_if_queued=False):
                             if cur_st in ("pausing_secondary", "paused_secondary"):
                                 job["status"] = "uploading_secondary"
                                 job["paused_from"] = None
-                                job["message"] = "Zweitspeicher-Upload wird fortgesetzt..."
+                                job["message"] = "Upload auf sekundäres Speicherziel wird fortgesetzt..."
                                 should_save = True
                         elif (
                             job.get("paused_from") != "queued"
@@ -397,7 +397,7 @@ def wait_if_paused_or_cancelled(explicit_task_id=None, _claim_if_queued=False):
                                         "waiting_secondary" if cur_st == "waiting_secondary" else "uploading_secondary"
                                     )
                                 job["status"] = "paused_secondary"
-                                job["message"] = "Zweitspeicher-Upload pausiert"
+                                job["message"] = "Upload auf sekundäres Speicherziel pausiert"
                                 should_save = True
                         elif cur_st != "paused":
                             job["status"] = "paused"
@@ -562,7 +562,7 @@ def _wake_secondary_worker_safe():
         ensure_secondary_worker_started()
         wake_secondary_worker()
     except Exception as exc:
-        print(f"[Jobs] Zweitspeicher-Worker konnte nicht geweckt werden: {exc}", file=sys.stderr)
+        print(f"[Jobs] Worker für sekundäre Speicherziele konnte nicht geweckt werden: {exc}", file=sys.stderr)
 
 
 def pause_job(job_id):
@@ -600,7 +600,7 @@ def pause_job(job_id):
                     job["status"] = "paused_secondary"
                     job["paused_from"] = "waiting_secondary"
                     job["force_immediate"] = False
-                    job["message"] = "Zweitspeicher-Upload pausiert (wartend)"
+                    job["message"] = "Upload auf sekundäres Speicherziel pausiert (wartend)"
                     new_status = "paused_secondary"
                 else:  # uploading_secondary
                     ctrl.resume_event.clear()
@@ -632,12 +632,12 @@ def resume_job(job_id):
                     if status == "pausing_secondary" or ctrl.parked_in_checkpoint:
                         job["paused_from"] = None
                         job["status"] = "uploading_secondary"
-                        job["message"] = "Zweitspeicher-Upload wird fortgesetzt..."
+                        job["message"] = "Upload auf sekundäres Speicherziel wird fortgesetzt..."
                         new_status = "uploading_secondary"
                     else:
                         job["paused_from"] = None
                         job["status"] = "waiting_secondary"
-                        job["message"] = "Wartet auf Zweitspeicher-Upload..."
+                        job["message"] = "Wartet auf Upload auf sekundäres Speicherziel..."
                         new_status = "waiting_secondary"
                         should_wake_sec = True
                 elif paused_from == "queued":
@@ -837,7 +837,7 @@ def retry_job(job_id, build_pipeline_fn):
                 pct = int((done_count / total_units) * 100) if total_units > 0 else 0
                 job["status"] = "waiting_secondary"
                 job["progress"] = pct
-                job["message"] = "Zweitspeicher-Upload erneut eingereiht..."
+                job["message"] = "Upload auf sekundäres Speicherziel erneut eingereiht..."
                 job["pipeline"] = new_pipeline
                 job["params"] = job_params
                 job["paused_from"] = None
@@ -848,8 +848,8 @@ def retry_job(job_id, build_pipeline_fn):
             else:
                 if cur_status == "auth_required":
                     if _job_has_missing_secondary_outbox_source(job):
-                        return False, 400, "Zweitspeicher-Quelle im Output-Ordner nicht mehr vorhanden"
-                    return False, 400, "Zweitspeicher-Upload kann in diesem Zustand nicht wiederholt werden"
+                        return False, 400, "Quelle für sekundäres Speicherziel im Output-Ordner nicht mehr vorhanden"
+                    return False, 400, "Upload auf sekundäres Speicherziel kann in diesem Zustand nicht wiederholt werden"
                 old_pipeline = job.get("pipeline") or {}
                 new_pipeline = {}
                 for step_key, ref_val in ref_pipeline.items():
@@ -1784,7 +1784,7 @@ def recover_interrupted_jobs():
                     job["status"] = "error"
                     job["paused_from"] = None
                     job["force_immediate"] = False
-                    job["message"] = "Zweitspeicher-Quelle im Output-Ordner nicht mehr vorhanden"
+                    job["message"] = "Quelle für sekundäres Speicherziel im Output-Ordner nicht mehr vorhanden"
                     if isinstance(job.get("pipeline"), dict):
                         for step in job["pipeline"].values():
                             if isinstance(step, dict) and step.get("status") in ("running", "pending"):
@@ -1808,7 +1808,7 @@ def recover_interrupted_jobs():
                         job["status"] = "paused_secondary"
                         job["paused_from"] = "waiting_secondary"
                         job["force_immediate"] = False
-                        job["message"] = "Zweitspeicher-Upload pausiert (nach Neustart)"
+                        job["message"] = "Upload auf sekundäres Speicherziel pausiert (nach Neustart)"
                     else:
                         job["status"] = "waiting_secondary"
                         job["paused_from"] = None
@@ -1964,7 +1964,7 @@ def evaluate_secondary_gate(
         return True, "", next_window_label
 
     if global_paused:
-        return False, "Alle Zweitspeicher-Uploads pausiert", next_window_label
+        return False, "Alle Uploads auf sekundäre Speicherziele pausiert", next_window_label
 
     if mode == "immediate":
         return True, "", next_window_label
@@ -2049,7 +2049,7 @@ def handoff_job_to_secondary(task_id: str, secondary_transfer: dict, expected_ct
                     job["status"] = "paused_secondary"
                     job["paused_from"] = "waiting_secondary"
                     job["force_immediate"] = False
-                    job["message"] = "Hauptspur fertig — Zweitspeicher-Upload pausiert"
+                    job["message"] = "Hauptspur fertig — Upload auf sekundäres Speicherziel pausiert"
                 else:
                     job["status"] = "waiting_secondary"
                     job["paused_from"] = None
@@ -2061,7 +2061,7 @@ def handoff_job_to_secondary(task_id: str, secondary_transfer: dict, expected_ct
                         outbox_size_gb=eff_out_gb,
                     )
                     job["message"] = (
-                        "Hauptspur fertig — Zweitspeicher-Upload bereit"
+                        "Hauptspur fertig — Upload auf sekundäres Speicherziel bereit"
                         if can_start
                         else f"Hauptspur fertig — {wait_reason}"
                     )
@@ -2144,7 +2144,7 @@ def claim_next_secondary_job(settings: dict, *, now_dt=None, outbox_size_gb: flo
                                 first_open["status"] = "running"
                         job["status"] = "uploading_secondary"
                         job["paused_from"] = None
-                        job["message"] = "Zweitspeicher-Upload startet..."
+                        job["message"] = "Upload auf sekundäres Speicherziel startet..."
                         claimed_id = jid
                         claimed_ctrl = ctrl
                         should_save = True
@@ -2435,7 +2435,7 @@ def set_global_secondary_pause(paused: bool):
                 primary_busy = has_active_primary_jobs()
                 eff_out_gb = get_effective_outbox_size_gb(cfg)
         except Exception as exc:
-            print(f"[Jobs] Einstellungen für Zweitspeicher-Fortsetzung konnten nicht gelesen werden: {exc}", file=sys.stderr)
+            print(f"[Jobs] Einstellungen für Fortsetzung sekundärer Speicherziele konnten nicht gelesen werden: {exc}", file=sys.stderr)
             cfg = {}
 
     jobs_changed = False
@@ -2456,12 +2456,12 @@ def set_global_secondary_pause(paused: bool):
                             job["message"] = PAUSE_PENDING_MESSAGE
                         jobs_changed = True
                     elif job.get("status") == "waiting_secondary":
-                        job["message"] = "Hauptspur fertig — Alle Zweitspeicher-Uploads pausiert"
+                        job["message"] = "Hauptspur fertig — Alle Uploads auf sekundäre Speicherziele pausiert"
                         jobs_changed = True
                 else:
                     if isinstance(sec, dict) and sec.pop("global_pause_pending", None):
                         if job.get("status") == "uploading_secondary" and job.get("message") == PAUSE_PENDING_MESSAGE:
-                            job["message"] = "Zweitspeicher-Upload läuft..."
+                            job["message"] = "Upload auf sekundäres Speicherziel läuft..."
                         jobs_changed = True
                     if job.get("status") == "waiting_secondary":
                         can_start, wait_reason, _ = evaluate_secondary_gate(
@@ -2472,7 +2472,7 @@ def set_global_secondary_pause(paused: bool):
                             outbox_size_gb=eff_out_gb,
                         )
                         desired_msg = (
-                            "Hauptspur fertig — Zweitspeicher-Upload bereit"
+                            "Hauptspur fertig — Upload auf sekundäres Speicherziel bereit"
                             if can_start
                             else f"Hauptspur fertig — {wait_reason}"
                         )
@@ -2572,11 +2572,11 @@ def build_secondary_queue_metadata(
 
         if st == "waiting_secondary":
             if can_start and any_uploading:
-                wait_reason = "Wartet auf freien Zweitspeicher-Slot"
+                wait_reason = "Wartet auf freien Upload-Slot (sekundäres Speicherziel)"
             else:
                 wait_reason = gate_reason
         elif st == "paused_secondary":
-            wait_reason = "Zweitspeicher-Upload pausiert"
+            wait_reason = "Upload auf sekundäres Speicherziel pausiert"
         elif st == "pausing_secondary":
             wait_reason = PAUSE_PENDING_MESSAGE
         elif st == "uploading_secondary" and sec.get("global_pause_pending"):

@@ -132,7 +132,7 @@ test('E2-AK1: Tab 3 secondary settings, window toggle, field map, snapshot isola
   const tab3 = html.slice(html.indexOf('id="settings-tab-appearance"'), html.indexOf('id="settings-tab-security"'));
   assert.ok(tab3.indexOf('id="settings-secondary-upload-section"') > 0 && tab3.indexOf('id="settings-secondary-upload-section"') < tab3.indexOf('Speicherplatz-Wächter für Arbeitsordner'));
   for (const re of [
-    /Zweitspeicher-Uploads \(Cloud &amp; Backup\)/,
+    /Sekundäres Speicherziel \(Cloud- &amp; Backup-Uploads\)/,
     /value="immediate"[^>]*>Sofort im Hintergrund \(Standard\)</,
     /value="window"[^>]*>Im Zeitfenster \(z\. B\. Nachtbetrieb\)</,
     /value="after_primary"[^>]*>Nach Hauptwarteschlange</,
@@ -195,7 +195,8 @@ test('E2-AK1: Tab 3 secondary settings, window toggle, field map, snapshot isola
   const cards = env.doc.getElementById('settings-storage-targets-container').children;
   assert.equal(cards.find((c) => c.dataset.targetKind === 'nas').querySelector('.mw-storage-secondary-hint'), null);
   const cloud = cards.find((c) => c.dataset.targetKind === 'cloud');
-  assert.match(cloud.querySelector('.mw-storage-secondary-hint').textContent, /Im Zeitfenster \(22:30–06:30 Uhr\)/);
+  assert.match(cloud.querySelector('.mw-storage-target-badge--cloud').textContent, /Sekundäres Speicherziel · Cloud via rclone/);
+  assert.match(cloud.querySelector('.mw-storage-secondary-hint').textContent, /Sekundäres Speicherziel: Im Zeitfenster \(22:30–06:30 Uhr\)/);
   cloud.querySelector('[data-jump-secondary-settings="1"]').click();
   assert.deepEqual([navSettingsClicks, env.doc.getElementById('settings-tab-appearance').classList.contains('hidden'), env.doc.getElementById('settings-secondary-upload-mode').focused, env.alerts.length], [0, false, true, 0]);
   // When #view-settings is hidden (e.g. jump from Queue drawer), navSettings.click() IS triggered
@@ -239,7 +240,7 @@ test('E2-AK2: #queue-secondary-bar, single-card SECONDARY_JOB_STATUSES, pollQueu
   await env.run('pollQueue()');
   const bar = env.doc.getElementById('queue-secondary-bar');
   assert.equal(bar.classList.contains('hidden'), false);
-  assert.match(bar.textContent, /Im Zeitfenster \(01:00–07:00 Uhr\)[\s\S]*1 wartend/);
+  assert.match(bar.textContent, /Sekundäres Speicherziel: Im Zeitfenster \(01:00–07:00 Uhr\)[\s\S]*1 wartend/);
 
   env.run('currentSettings = { secondary_upload_mode: "window", secondary_upload_window_start: "01:00", secondary_upload_window_end: "07:00", secondary_upload_paused: false, storage_targets: [{ id: "pcloud", type: "cloud", name: "pCloud", rclone_remote: "pcloud:", enabled: true }], sync_categories: [], import_sources: [], local_download_folders: [] }; renderStorageTargets();');
   await bar.querySelector('#btn-queue-secondary-toggle-pause').clickAsync();
@@ -264,7 +265,7 @@ test('E2-AK2: #queue-secondary-bar, single-card SECONDARY_JOB_STATUSES, pollQueu
   assert.equal(cards.length, 6);
   const byName = (n) => cards.find((c) => c.innerHTML.includes(n));
   assert.match(byName('Film Nacht').innerHTML, /Hauptspur fertig[\s\S]*Wartet auf Zeitfenster ab 01:00 Uhr/);
-  assert.match(byName('Serie Aktiv').innerHTML, /Zweitspeicher: 1\/3 Einheiten/);
+  assert.match(byName('Serie Aktiv').innerHTML, /Sekundäres Speicherziel: 1\/3 Einheiten/);
   assert.match(byName('Serie Pause').innerHTML, /Pausiert nach aktuellem Schritt…/);
   assert.ok(byName('Film Pausiert').querySelector('.queue-upload-now-btn'));
   assert.match(byName('Film Auth').innerHTML, /Anmeldung erforderlich/);
@@ -324,7 +325,7 @@ test('E2-AK3: Calm vs alert header/queue badge and calm non-interactive hints in
     fw.open({ projectName: 'Film.mkv', autoSearch: false, options: { copy_to_pcloud: true }, secondaryUploadSettings: { secondary_upload_mode: 'window', secondary_upload_window_start: '01:00', secondary_upload_window_end: '07:00' } });
     const fh = fd.doc.getElementById('mw-wizard-secondary-upload-hint');
     assert.deepEqual([fh.getAttribute('role'), fh.classList.contains('hidden')], ['note', false]);
-    assert.match(fh.textContent, /01:00–07:00/);
+    assert.match(fh.textContent, /Sekundäres Speicherziel:.*01:00–07:00/);
     const fcb = fd.doc.getElementById('mw-wizard-option-copy-pcloud'); fcb.checked = false; fcb.dispatchEvent({ type: 'change' });
     assert.equal(fh.classList.contains('hidden'), true);
 
@@ -336,7 +337,7 @@ test('E2-AK3: Calm vs alert header/queue badge and calm non-interactive hints in
     await sw.open({ projectName: 'Dark', files: ['Dark.S01E01.mkv'], options: { copy_to_pcloud: true }, secondaryUploadSettings: { secondary_upload_mode: 'after_primary' } });
     const sh = sd.doc.getElementById('mw-sw-secondary-upload-hint');
     assert.deepEqual([sh.getAttribute('role'), sh.classList.contains('hidden')], ['note', false]);
-    assert.match(sh.textContent, /Nach Abschluss der Hauptwarteschlange/);
+    assert.match(sh.textContent, /Sekundäres Speicherziel: Nach Abschluss der Hauptwarteschlange/);
     const scb = sd.doc.getElementById('mw-sw-option-copy-pcloud'); scb.checked = false; scb.dispatchEvent({ type: 'change' });
     assert.equal(sh.classList.contains('hidden'), true);
     sw.destroy();
@@ -381,9 +382,9 @@ test('E2-AK4: CSS invariants, zero alert/confirm in secondary_queue_ui.js, 5-the
   }
 });
 
-test('E2-AK5: ?v=176 sync across all static files, 0 ?v=175 leftovers, import & line budgets, API.md & ROADMAP.md', () => {
+test('E2-AK5: ?v=177 sync across all static files, 0 ?v=176/?v=175 & 0 Zweitspeicher leftovers, import & line budgets, API.md & ROADMAP.md', () => {
   const v = getStaticAssetVersion();
-  assert.ok(Number(v) >= 176);
+  assert.ok(Number(v) >= 177);
   const html = rd('gui/static/index.html');
   assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
   assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
@@ -395,7 +396,15 @@ test('E2-AK5: ?v=176 sync across all static files, 0 ?v=175 leftovers, import & 
   assert.ok(rd('gui/static/js/series_wizard.js').includes(`secondary_queue_ui.js?v=${v}`));
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
   for (const f of walk(path.join(ROOT, 'gui/static'))) {
-    if (/\.(html|js|css)$/i.test(f)) assert.equal(fs.readFileSync(f, 'utf8').includes('?v=175'), false, `Leftover ?v=175 in ${f}`);
+    if (/\.(html|js|css)$/i.test(f)) {
+      const src = fs.readFileSync(f, 'utf8');
+      assert.equal(src.includes('?v=176') || src.includes('?v=175'), false, `Leftover ?v=176/?v=175 in ${f}`);
+    }
+  }
+  for (const f of walk(path.join(ROOT, 'gui'))) {
+    if (/\.(py|html|js|css)$/i.test(f)) {
+      assert.equal(/zweitspeicher/i.test(fs.readFileSync(f, 'utf8')), false, `Leftover Zweitspeicher in ${f}`);
+    }
   }
   const appImps = [...rd('gui/static/app.js').matchAll(/from\s+['"]\.\/js\/[^'"]+\?v=(\d+)['"]/g)];
   const filmImps = [...rd('gui/static/js/film_wizard.js').matchAll(/from\s+['"]\.\/[^'"]+\?v=(\d+)['"]/g)];
@@ -409,5 +418,5 @@ test('E2-AK5: ?v=176 sync across all static files, 0 ?v=175 leftovers, import & 
   for (const k of ['secondary_upload_mode', 'secondary_lane', '/api/queue/upload-now', '/api/queue/secondary-pause', 'Transfer-only-Retry']) assert.ok(api.includes(k), `API.md missing ${k}`);
   const rm = rd('ROADMAP.md');
   assert.match(rm, /\|\s*38\s*\|[^\n]*erledigt \(2027-01-01\)/);
-  assert.match(rm.slice(rm.indexOf('## 38.'), rm.indexOf('## 39.')), /- \[x\] \*\*Status:\*\* erledigt \(2027-01-01, \?v=176\)/);
+  assert.match(rm.slice(rm.indexOf('## 38.'), rm.indexOf('## 39.')), /- \[x\] \*\*Status:\*\* erledigt \(2027-01-01, \?v=177\)/);
 });

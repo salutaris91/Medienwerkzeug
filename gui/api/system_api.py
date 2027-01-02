@@ -426,7 +426,7 @@ def handle_api_settings():
                 from gui.workers.processor import wake_secondary_worker
                 wake_secondary_worker()
             except Exception as exc:
-                log_message(f"⚠️ Zweitspeicher-Worker konnte nach Einstellungsänderung nicht geweckt werden: {exc}")
+                log_message(f"⚠️ Worker für sekundäre Speicherziele konnte nach Einstellungsänderung nicht geweckt werden: {exc}")
             resp_payload = {"status": "success", "fields": field_feedback}
             if "tag_profiles" in params:
                 resp_payload["tag_profiles"] = params["tag_profiles"]

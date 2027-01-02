@@ -1,10 +1,10 @@
-import { applyTheme } from './js/theme.js?v=176';
-import { cleanSeriesName } from './js/utils.js?v=176';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=176';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=176';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=176';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=176';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=176';
+import { applyTheme } from './js/theme.js?v=177';
+import { cleanSeriesName } from './js/utils.js?v=177';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=177';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=177';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=177';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=177';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=177';
 import {
     updateMwDataPanel,
     prepareSeriesPayload,
@@ -28,9 +28,9 @@ import {
     applyQueueBadgeState,
     buildSecondaryQueueCardPresentation,
     renderQueueSecondaryBar,
-} from './js/nfo_ui.js?v=176';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=176';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=176';
+} from './js/nfo_ui.js?v=177';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=177';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=177';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -43,8 +43,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=176';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=176';
+} from './js/nfo_editor.js?v=177';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=177';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -7788,7 +7788,7 @@ function openSettingsSection(sectionOrTabId) {
 
 function formatCloudSecondaryHintText(settingsObj) {
     if (typeof formatSecondaryUploadModeSummary === "function") {
-        return `Zweitspeicher-Upload: ${formatSecondaryUploadModeSummary(settingsObj)}`;
+        return `Sekundäres Speicherziel: ${formatSecondaryUploadModeSummary(settingsObj)}`;
     }
     const s = settingsObj && typeof settingsObj === "object" ? settingsObj : {};
     const modeVal = String(s.secondary_upload_mode || "immediate");
@@ -7796,7 +7796,7 @@ function formatCloudSecondaryHintText(settingsObj) {
         ? `Im Zeitfenster (${s.secondary_upload_window_start || "01:00"}–${s.secondary_upload_window_end || "07:00"} Uhr)`
         : (modeVal === "after_primary" ? "Nach Hauptwarteschlange" : "Sofort im Hintergrund");
     const summary = s.secondary_upload_paused === true ? `${base} · pausiert` : base;
-    return `Zweitspeicher-Upload: ${summary}`;
+    return `Sekundäres Speicherziel: ${summary}`;
 }
 
 function appendCloudSecondaryHint(bodyEl) {
@@ -9210,7 +9210,7 @@ function renderStorageTargets() {
         titleEl.textContent = target.name || target.id || "Speicherziel";
         const typeBadge = document.createElement("span");
         typeBadge.className = `mw-storage-target-badge ${isCloud ? "mw-storage-target-badge--cloud" : "mw-storage-target-badge--nas"}`;
-        typeBadge.textContent = isCloud ? "Cloud via rclone" : "NAS / Bibliotheks-Ordner";
+        typeBadge.textContent = isCloud ? "Sekundäres Speicherziel · Cloud via rclone" : "NAS / Bibliotheks-Ordner";
         const statusChip = document.createElement("span");
         const syncStatusChip = () => {
             const on = target.enabled !== false;
@@ -11597,13 +11597,13 @@ function renderQueue(jobs, secondaryLane) {
                 "pause",
                 "/api/queue/secondary-pause",
                 { paused: Boolean(nextPaused) },
-                nextPaused ? "Fehler beim Pausieren der Zweitspeicher-Uploads" : "Fehler beim Fortsetzen der Zweitspeicher-Uploads"
+                nextPaused ? "Fehler beim Pausieren der Uploads auf sekundäre Speicherziele" : "Fehler beim Fortsetzen der Uploads auf sekundäre Speicherziele"
             ),
             onUploadAll: () => runSecondaryLaneAction(
                 "upload_all",
                 "/api/queue/upload-now",
                 { all_waiting: true },
-                "Fehler beim sofortigen Start aller Zweitspeicher-Uploads"
+                "Fehler beim sofortigen Start aller Uploads auf sekundäre Speicherziele"
             ),
             onOpenSettings: () => {
                 if (typeof window !== "undefined" && typeof window.closeQueue === "function") {

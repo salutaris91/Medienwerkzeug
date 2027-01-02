@@ -5411,16 +5411,16 @@ def _execute_single_secondary_unit(
             "kind": "error",
             "target_id": t_id,
             "target_name": t_name,
-            "message": f"Zweitspeicher-Ziel '{t_name}' nicht gefunden",
+            "message": f"Sekundäres Speicherziel '{t_name}' nicht gefunden",
         }
     if pre_tgt.get("enabled", True) is False:
         t_name = str(pre_tgt.get("name") or unit.get("target_name") or t_id)
-        log_message(f"⚠️ Zweitspeicher-Ziel '{t_name}' ist deaktiviert — Upload nicht bestätigt.")
+        log_message(f"⚠️ Sekundäres Speicherziel '{t_name}' ist deaktiviert — Upload nicht bestätigt.")
         return False, {
             "kind": "disabled",
             "target_id": t_id,
             "target_name": t_name,
-            "message": f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+            "message": f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
         }
 
     pause_kind = _acquire_cloud_transfer_slot(task_id, allow_secondary_park=allow_secondary_park)
@@ -5434,12 +5434,12 @@ def _execute_single_secondary_unit(
             tgt_in = next((tgt for tgt in cur_cfg_in.get("storage_targets", []) if tgt.get("id") == t_id), None)
             if tgt_in is None or tgt_in.get("enabled", True) is False:
                 t_name = str((tgt_in or {}).get("name") or unit.get("target_name") or t_id)
-                log_message(f"⚠️ Zweitspeicher-Ziel '{t_name}' ist deaktiviert — Upload nicht bestätigt.")
+                log_message(f"⚠️ Sekundäres Speicherziel '{t_name}' ist deaktiviert — Upload nicht bestätigt.")
                 return False, {
                     "kind": "disabled",
                     "target_id": t_id,
                     "target_name": t_name,
-                    "message": f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+                    "message": f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
                 }
             clear_last_cloud_transfer_error()
             if kind == "series_root_meta":
@@ -5471,7 +5471,7 @@ def _execute_single_secondary_unit(
                         "kind": "disabled",
                         "target_id": t_id,
                         "target_name": t_name,
-                        "message": f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert",
+                        "message": f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
                     }
                 _record_outbox_sync_safe(
                     outbox_path,
@@ -5687,7 +5687,7 @@ def _complete_or_handoff_secondary(
         )
         if handed_off:
             _worker_thread_local.handed_off_to_secondary = True
-            log_message("📦 Hauptspur abgeschlossen — Auftrag an Zweitspeicher-Spur übergeben.")
+            log_message("📦 Hauptspur abgeschlossen — Auftrag für sekundäres Speicherziel eingereiht.")
         return
 
     _finalize_job(
@@ -5832,7 +5832,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                                     _park_running_secondary_steps_locked(job)
                                     job["status"] = "paused_secondary"
                                     job["paused_from"] = "uploading_secondary"
-                                    job["message"] = "Zweitspeicher-Upload pausiert"
+                                    job["message"] = "Upload auf sekundäres Speicherziel pausiert"
                                     if claimed_ctrl is not None:
                                         claimed_ctrl.parked_in_checkpoint = False
                                         claimed_ctrl.resume_event.set()
@@ -5859,7 +5859,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                                     )
                                     if sec.get("global_pause_pending") and not job.get("force_immediate"):
                                         can_continue = False
-                                        wait_reason = "Alle Zweitspeicher-Uploads pausiert"
+                                        wait_reason = "Alle Uploads auf sekundäre Speicherziele pausiert"
                                     if not can_continue:
                                         sec.pop("global_pause_pending", None)
                                         _park_running_secondary_steps_locked(job)
@@ -5879,7 +5879,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                                             job["message"] = (
                                                 f"Hauptspur fertig — {wait_reason}"
                                                 if wait_reason
-                                                else "Hauptspur fertig — Wartet auf Zweitspeicher-Upload"
+                                                else "Hauptspur fertig — Wartet auf Upload auf sekundäres Speicherziel"
                                             )
                                         keep_control = True
                                         parked_action = "parked"
@@ -5907,7 +5907,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                 u_label = str(next_unit.get("label") or os.path.basename(str(u_path or "")) or t_name)
 
                 if not isinstance(u_path, str) or not u_path.strip() or not os.path.exists(u_path):
-                    err_msg = "Zweitspeicher-Quelle im Output-Ordner nicht mehr vorhanden"
+                    err_msg = "Quelle für sekundäres Speicherziel im Output-Ordner nicht mehr vorhanden"
                     log_message(f"❌ {err_msg}: {u_path}")
                     units_executed_this_claim += 1
                     with active_jobs_lock:
@@ -6002,7 +6002,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                             for other_id, other_job in active_jobs.items():
                                 if other_id != task_id and isinstance(other_job, dict) and other_job.get("status") == "waiting_secondary":
                                     other_job["force_immediate"] = False
-                                    other_job["message"] = "Hauptspur fertig — Alle Zweitspeicher-Uploads pausiert"
+                                    other_job["message"] = "Hauptspur fertig — Alle Uploads auf sekundäre Speicherziele pausiert"
                         save_jobs_to_disk()
                         try:
                             trigger_secondary_auth_warning_notification(t_name)
@@ -6012,10 +6012,10 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                         return
 
                     if err_kind == "disabled":
-                        fail_msg = str(err_info.get("message") or f"Zweitspeicher-Ziel '{t_name}' ist deaktiviert")
+                        fail_msg = str(err_info.get("message") or f"Sekundäres Speicherziel '{t_name}' ist deaktiviert")
                         step_msg = "Ziel deaktiviert"
                     else:
-                        fail_msg = f"Zweitspeicher-Upload fehlgeschlagen ({t_name})"
+                        fail_msg = f"Upload auf sekundäres Speicherziel fehlgeschlagen ({t_name})"
                         step_msg = "Fehlgeschlagen"
                     units_executed_this_claim += 1
                     with active_jobs_lock:
@@ -6062,7 +6062,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                 except Exception as exc:
                     log_message(f"Fehler bei verzögerter Benachrichtigung/Finder-Öffnung: {exc}")
 
-            log_message("=== ZWEITSPEICHER-UPLOAD BEENDET ===")
+            log_message("=== UPLOAD AUF SEKUNDÄRES SPEICHERZIEL BEENDET ===")
             with active_jobs_lock:
                 job = active_jobs.get(task_id)
                 if isinstance(job, dict):
@@ -6075,7 +6075,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                 job = active_jobs.get(task_id)
                 if isinstance(job, dict):
                     _park_running_secondary_steps_locked(job)
-            log_message(f"⏹️ Zweitspeicher-Upload für Job {task_id} wurde vom Benutzer abgebrochen.")
+            log_message(f"⏹️ Upload auf sekundäres Speicherziel für Job {task_id} wurde vom Benutzer abgebrochen.")
             finalize_cancelled_job(task_id, expected_ctrl=run_ctx.ctrl)
         except Exception as exc:
             with active_jobs_lock:
@@ -6083,7 +6083,7 @@ def _execute_claimed_secondary_job(task_id: str, claimed_ctrl) -> None:
                 if isinstance(job, dict):
                     _park_running_secondary_steps_locked(job)
             if is_job_cancelled(task_id):
-                log_message(f"⏹️ Zweitspeicher-Upload für Job {task_id} wurde vom Benutzer abgebrochen.")
+                log_message(f"⏹️ Upload auf sekundäres Speicherziel für Job {task_id} wurde vom Benutzer abgebrochen.")
                 finalize_cancelled_job(task_id, expected_ctrl=run_ctx.ctrl)
             else:
                 log_message(traceback.format_exc())
