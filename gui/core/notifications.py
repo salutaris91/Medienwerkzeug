@@ -72,7 +72,53 @@ def trigger_job_notifications(params, job_size_gb, is_end_of_job=False):
             if apikey and phone:
                 send_whatsapp_notification(apikey, phone, f"🚀 {title}\n\n{message}")
 
-def open_folders_post_processing(params):
+_auth_notify_lock = threading.Lock()
+_notified_auth_targets: set[str] = set()
+
+
+def clear_secondary_auth_warning_state(target_name: str | None = None) -> None:
+    """Reset one-time secondary auth warning deduplication (all targets or a single target)."""
+    with _auth_notify_lock:
+        if target_name is None:
+            _notified_auth_targets.clear()
+        else:
+            _notified_auth_targets.discard(str(target_name or "").strip().lower())
+
+
+def trigger_secondary_auth_warning_notification(target_name: str, detail: str = "") -> bool:
+    """Send a one-time warning notification when secondary cloud uploads stop due to auth_required."""
+    clean_target = str(target_name or "Cloud").strip() or "Cloud"
+    key = clean_target.lower()
+    with _auth_notify_lock:
+        if key in _notified_auth_targets:
+            return False
+        _notified_auth_targets.add(key)
+
+    settings = load_settings()
+    title = "Medienwerkzeug: Anmeldung erforderlich"
+    extra = f" ({detail.strip()})" if isinstance(detail, str) and detail.strip() else ""
+    message = f"Upload auf sekundäres Speicherziel '{clean_target}' wurde pausiert: Anmeldung erforderlich.{extra}"
+    log_message(f"⚠️ {title}: {message}")
+
+    if settings.get("notify_macos"):
+        send_macos_notification(title, message)
+
+    if settings.get("notify_telegram"):
+        token = settings.get("telegram_token")
+        chat_id = settings.get("telegram_chat_id")
+        if token and chat_id:
+            send_telegram_notification(token, chat_id, f"⚠️ {title}\n\n{message}")
+
+    if settings.get("notify_whatsapp"):
+        apikey = settings.get("whatsapp_apikey")
+        phone = settings.get("whatsapp_phone")
+        if apikey and phone:
+            send_whatsapp_notification(apikey, phone, f"⚠️ {title}\n\n{message}")
+
+    return True
+
+
+def open_folders_post_processing(params, include_primary=True, include_secondary=True):
     caps = get_runtime_capabilities()
     if not caps["capabilities"]["open_local_folder"]:
         return
@@ -83,13 +129,13 @@ def open_folders_post_processing(params):
     
     media_type = params.get("media_type")
     
-    if settings.get("open_outbox_finder") and outbox_root:
+    if include_primary and settings.get("open_outbox_finder") and outbox_root:
         if os.path.exists(outbox_root):
             try:
                 open_folder_in_finder(outbox_root)
             except Exception as e: print(f"Warning: Ignored exception {e}")
 
-    if settings.get("open_nas_finder") and nas_root:
+    if include_primary and settings.get("open_nas_finder") and nas_root:
         nas_dir = None
         nas_destination_id = params.get("nas_destination_id") or params.get("destination_id")
         if nas_destination_id:
@@ -127,7 +173,7 @@ def open_folders_post_processing(params):
                 open_folder_in_finder(nas_dir)
             except Exception as e: print(f"Warning: Ignored exception {e}")
             
-    if settings.get("open_pcloud_finder") and pcloud_dir:
+    if include_secondary and settings.get("open_pcloud_finder") and pcloud_dir:
         pcloud_target_dir = None
         pcloud_destination_id = params.get("pcloud_destination_id") or params.get("destination_id")
         if pcloud_destination_id:

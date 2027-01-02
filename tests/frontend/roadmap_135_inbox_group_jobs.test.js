@@ -549,11 +549,13 @@ test('AK4: appliedInboxGroups survives reload via sessionStorage and group-job f
 });
 
 // --------------------------------------------------------------------------
-// AK 4b: Synchronous ?v= >= 175, zero ?v=174/?v=175 leftovers, line budgets, API.md & ROADMAP.md
+// AK 4b: Synchronous ?v>=175, zero previous-version leftovers, line budgets, API.md & ROADMAP.md
 // --------------------------------------------------------------------------
-test('AK4: ?v= sync (>= 175) across all 9 static files, 0 ?v=174/?v=175 leftovers, line budgets, API.md & ROADMAP.md', () => {
+test('AK4: ?v>=175 sync across all 9 static files, 0 previous-version leftovers, line budgets, API.md & ROADMAP.md', () => {
     const v = getStaticAssetVersion();
-    assert.ok(Number(v) >= 175, `Expected ?v>=175, got ${v}`);
+    const prevV = String(Number(v) - 1);
+    assert.ok(Number(v) >= 175, `Expected ?v>=175, got ?v=${v}`);
+
     const html = rd('gui/static/index.html');
     assert.match(html, new RegExp(`href="style\\.css\\?v=${v}"`));
     assert.match(html, new RegExp(`src="app\\.js\\?v=${v}"`));
@@ -574,18 +576,14 @@ test('AK4: ?v= sync (>= 175) across all 9 static files, 0 ?v=174/?v=175 leftover
         assert.ok(content.includes(`?v=${v}`), `Expected ?v=${v} in ${rel}`);
     }
 
-    // Zero ?v=174 (and ?v=175 once bumped past 175) leftovers anywhere under gui/static/
+    // Zero previous-version leftovers anywhere under gui/static/
     const walkStatic = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
         const p = path.join(dir, e.name);
         return e.isDirectory() ? walkStatic(p) : [p];
     });
     for (const f of walkStatic(path.join(ROOT, 'gui/static'))) {
         if (/\.(html|js|css)$/i.test(f)) {
-            const content = fs.readFileSync(f, 'utf8');
-            assert.strictEqual(content.includes('?v=174'), false, `Leftover ?v=174 in ${f}`);
-            if (Number(v) > 175) {
-                assert.strictEqual(content.includes('?v=175'), false, `Leftover ?v=175 in ${f}`);
-            }
+            assert.strictEqual(fs.readFileSync(f, 'utf8').includes(`?v=${prevV}`), false, `Leftover ?v=${prevV} in ${f}`);
         }
     }
 

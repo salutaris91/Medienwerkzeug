@@ -6,7 +6,7 @@
     <meta name="description" content="Medienwerkzeug - Automatisches Umbennen, Konvertieren und Kopieren von Filmen und Serien auf das NAS.">
     <meta name="color-scheme" content="dark">
     <title>Medienwerkzeug v5.0 (Master-Detail)</title>
-    <link rel="stylesheet" href="style.css?v=176">
+    <link rel="stylesheet" href="style.css?v=178">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1667,6 +1667,35 @@
                                 <button type="button" id="btn-reset-merge-confirm" class="btn btn-secondary btn-sm" style="margin-top: 6px; display: inline-flex; align-items: center; gap: 6px;"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="height: 12px; width: 12px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Bestätigungs-Abfragen reaktivieren</button>
                             </div>
 
+                            <!-- Sekundäres Speicherziel (Cloud- & Backup-Uploads) -->
+                            <div id="settings-secondary-upload-section" class="form-group inline-style-128 mw-secondary-settings-section">
+                                <span class="form-label-style">Sekundäres Speicherziel (Cloud- &amp; Backup-Uploads):</span>
+                                <p class="mw-secondary-settings-desc">Steuert, wann fertige Kopien aus dem Arbeitsordner (Outbox) auf sekundäre Speicherziele (z. B. Cloud-Backups) übertragen werden. Die Hauptspur (Konvertierung &amp; NAS) läuft immer frei weiter.</p>
+                                <div class="mw-secondary-settings-box">
+                                    <div class="mw-secondary-field-row">
+                                        <label for="settings-secondary-upload-mode" class="mw-secondary-field-label">Übertragungsmodus:</label>
+                                        <select id="settings-secondary-upload-mode" class="mw-secondary-select">
+                                            <option value="immediate">Sofort im Hintergrund (Standard)</option>
+                                            <option value="window">Im Zeitfenster (z. B. Nachtbetrieb)</option>
+                                            <option value="after_primary">Nach Hauptwarteschlange</option>
+                                        </select>
+                                    </div>
+                                    <div id="settings-secondary-window-row" class="mw-secondary-window-row hidden">
+                                        <div class="mw-secondary-window-inputs">
+                                            <div class="mw-secondary-time-field">
+                                                <label for="settings-secondary-window-start" class="mw-secondary-field-label">Von:</label>
+                                                <input type="time" id="settings-secondary-window-start" value="01:00" class="mw-secondary-time-input">
+                                            </div>
+                                            <div class="mw-secondary-time-field">
+                                                <label for="settings-secondary-window-end" class="mw-secondary-field-label">Bis:</label>
+                                                <input type="time" id="settings-secondary-window-end" value="07:00" class="mw-secondary-time-input">
+                                            </div>
+                                        </div>
+                                        <p class="mw-secondary-window-help">Auch über Mitternacht möglich (z. B. 22:30 bis 06:30). Sanftes Fensterende: Am Ende des Zeitfensters starten keine neuen Übertragungen mehr; ein laufender Film bzw. die aktuelle Serienfolge wird noch sauber beendet, übrige Folgen laufen im nächsten Fenster weiter.</p>
+                                    </div>
+                                </div>
+                            </div>
+
                             <!-- Speicherplatz-Wächter für Arbeitsordner -->
                             <div class="form-group inline-style-128" style="margin-top: 24px;">
                                 <span class="form-label-style">Speicherplatz-Wächter für Arbeitsordner:</span>
@@ -2182,6 +2211,7 @@ group_add:
                 <button type="button" id="btn-close-queue" class="btn btn-secondary inline-style-216"  aria-label="Warteschlange schließen">✕</button>
             </div>
         </div>
+        <div id="queue-secondary-bar" class="mw-queue-secondary-bar hidden" role="region" aria-label="Steuerung für sekundäres Speicherziel"></div>
         <div id="queue-list" class="inline-style-217">
             <div class="inline-style-218">Keine Aufgaben in der Warteschlange.</div>
         </div>
@@ -2425,7 +2455,7 @@ group_add:
     </div>
 </dialog>
 
-    <script type="module" src="app.js?v=176"></script>
+    <script type="module" src="app.js?v=178"></script>
 
     <!-- Modal: Confirm Merge -->
     <div id="modal-confirm-merge" class="mw-modal-overlay">
@@ -3180,6 +3210,7 @@ group_add:
                                 <select id="mw-wizard-pcloud-destination" class="mw-wizard-select">
                                     <option value="1">Filme</option>
                                 </select>
+                                <div id="mw-wizard-secondary-upload-hint" class="mw-wizard-secondary-hint hidden" role="note"></div>
                             </div>
                         </div>
                         <div id="mw-wizard-summary" class="mw-wizard-summary"></div>

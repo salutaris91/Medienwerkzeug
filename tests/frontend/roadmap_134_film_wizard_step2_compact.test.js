@@ -665,7 +665,7 @@ test('AK4b: Auto-expanded editor stays open on typing, delayed scan/setProjectCo
   assert.equal($('mw-wizard-provider-badge').textContent, 'TMDB');
 });
 
-test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-self, strict forced-colors, ?v=176 sync, budgets & ROADMAP #134', () => {
+test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-self, strict forced-colors, ?v=178 sync, budgets & ROADMAP #134', () => {
   const css = rd('gui/static/style.css');
   const marker = '/* ROADMAP #134: Film-Wizard Step 2 Compact Metadata Preview */';
   const idx = css.indexOf(marker);
@@ -802,7 +802,7 @@ test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-se
   for (const f of walkStatic(path.join(ROOT, 'gui/static'))) {
     if (/\.(html|js|css)$/i.test(f)) {
       const content = fs.readFileSync(f, 'utf8');
-      for (const oldV of ['?v=172', '?v=173', '?v=174', '?v=175']) {
+      for (const oldV of ['?v=172', '?v=173', '?v=174', '?v=175', '?v=178', '?v=177']) {
         assert.equal(content.includes(oldV), false, `Leftover ${oldV} in ${f}`);
       }
     }
@@ -823,13 +823,13 @@ test('AK4: 5-theme WCAG-AA contrast, popover & light badge, Mobile 36px/align-se
   const totalLines = budgetFiles.reduce((sum, f) => sum + rd(f).replace(/\n$/, '').split('\n').length, 0);
   assert.ok(totalLines <= 7105, `7-file production line budget exceeded: ${totalLines}`);
 
-  // ROADMAP #134 marked erledigt and documents both ?v=174 and ?v=176 Nachzug
+  // ROADMAP #134 marked erledigt and documents both ?v=174 and ?v=178 Nachzug
   const rm = rd('ROADMAP.md');
   const rm134 = rm.indexOf('## 134.');
   assert.ok(rm134 >= 0, 'ROADMAP.md missing ## 134.');
   assert.match(rm.slice(rm134), /- \[x\] \*\*Status:\*\* erledigt/);
   assert.match(rm.slice(rm134), /\?v=174/);
-  assert.match(rm.slice(rm134), /\?v=176/);
+  assert.match(rm.slice(rm134), /\?v=178/);
 });
 
 test('AK5: Plot popover truncation gate, 180ms hover delay, hoverable, focus, Escape dismiss, XSS & delayed-layout sync', async () => {

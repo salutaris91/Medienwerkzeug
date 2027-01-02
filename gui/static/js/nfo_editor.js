@@ -5,8 +5,8 @@ import {
     removeCollectionFromCache, resetCollectionsCache, ensureCollectionsLoaded,
     renderCollectionsPicker, openCollectionsNewDialog, openCollectionsManageDialog,
     openCollectionsKeywordsDialog,
-} from './collections_ui.js?v=176';
-import { normalizeTagsList, evaluateTagProfilesForFsk, renderTagsInlineBar, openTagsModal, formatTagsSummary, isTagsModalOpen } from './tags_modal_ui.js?v=176';
+} from './collections_ui.js?v=178';
+import { normalizeTagsList, evaluateTagProfilesForFsk, renderTagsInlineBar, openTagsModal, formatTagsSummary, isTagsModalOpen } from './tags_modal_ui.js?v=178';
 
 const VALID_FSK_VALUES = new Set(["0", "6", "12", "16", "18"]);
 const ALL_FIELDS = ["title", "year", "plot", "fsk", "genres"];
