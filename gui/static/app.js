@@ -1,13 +1,13 @@
-import { applyTheme } from './js/theme.js?v=175';
-import { cleanSeriesName } from './js/utils.js?v=175';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=175';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=175';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=175';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=175';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=175';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=175';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=175';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=175';
+import { applyTheme } from './js/theme.js?v=176';
+import { cleanSeriesName } from './js/utils.js?v=176';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=176';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=176';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=176';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=176';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=176';
+import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=176';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=176';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=176';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +20,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=175';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=175';
+} from './js/nfo_editor.js?v=176';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=176';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER

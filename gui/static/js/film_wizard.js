@@ -9,12 +9,12 @@ import {
     renderTagsInlineBar,
     formatTagsSummary,
     isTagsModalOpen,
-} from './nfo_editor.js?v=175';
-import { formatBytes, formatConversionEstimate } from './format.js?v=175';
+} from './nfo_editor.js?v=176';
+import { formatBytes, formatConversionEstimate } from './format.js?v=176';
 import {
     renderPreviewData,
     collectPreviewSelection,
-} from './preview_render.js?v=175';
+} from './preview_render.js?v=176';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -1298,20 +1298,33 @@ export function createFilmWizard(options = {}) {
         isMetaLoading = false;
     }
 
-    function shouldAutoExpandMetaEditor() {
-        if (!selectedMovie || selectedMovie.provider === "manual") return true;
-        if (selectedProviders.length > 1) return true;
-        if (metaLoadFailed) return true;
-        if (!isMetaLoading && !String(nfoEditor.getValues().title || "").trim()) return true;
+    function hasMissingRequiredMetaField() {
+        const vals = nfoEditor.getValues();
+        if (!String(vals.title || "").trim()) return true;
+        if (!String(vals.year || "").trim()) return true;
+        if (!String(vals.plot || "").trim()) return true;
+        const hasGenre = Array.isArray(vals.genres) && vals.genres.some((g) => String(g || "").trim());
+        if (!hasGenre) return true;
+        if (currentMediaType !== "doku" && !String(vals.fsk ?? "").trim()) return true;
         return false;
     }
 
-    function syncMetaEditorDisclosure({ fromUser = false, forceExpanded = null } = {}) {
+    function shouldAutoExpandMetaEditor() {
+        if (!selectedMovie || selectedMovie.provider === "manual") return true;
+        if (metaLoadFailed) return true;
+        if (!isMetaLoading && hasMissingRequiredMetaField()) return true;
+        return false;
+    }
+
+    function syncMetaEditorDisclosure({ fromUser = false, forceExpanded = null, allowCollapse = true } = {}) {
         if (fromUser) {
             userTouchedMetaEditorToggle = true;
             metaEditorExpanded = forceExpanded !== null ? Boolean(forceExpanded) : !metaEditorExpanded;
         } else if (!userTouchedMetaEditorToggle && !nfoEditor.isDirty()) {
-            metaEditorExpanded = shouldAutoExpandMetaEditor();
+            const nextExpanded = shouldAutoExpandMetaEditor();
+            if (nextExpanded || allowCollapse) {
+                metaEditorExpanded = nextExpanded;
+            }
         }
         editorContainer?.classList?.toggle("hidden", !metaEditorExpanded);
         metaCompactCard?.classList?.toggle("is-expanded", metaEditorExpanded);
@@ -1863,6 +1876,10 @@ export function createFilmWizard(options = {}) {
         }
         prefetchedPreview = null;
         previewRequestSeq += 1;
+        if (currentStep === 2) {
+            renderMetaCompactPreview();
+            syncMetaEditorDisclosure({ fromUser: false });
+        }
         if (currentStep === 3) {
             ensureArtworkCandidatesForStep3();
         }
@@ -1930,7 +1947,7 @@ export function createFilmWizard(options = {}) {
                 provider_order: mergedOrder,
             });
             renderMetaCompactPreview();
-            syncMetaEditorDisclosure({ fromUser: false });
+            syncMetaEditorDisclosure({ fromUser: false, allowCollapse: false });
             return;
         }
         if (!selectedMovie || selectedMovie.provider === "manual") {
@@ -1942,7 +1959,7 @@ export function createFilmWizard(options = {}) {
                 { preserveNonEmptyFields: true }
             );
             renderMetaCompactPreview();
-            syncMetaEditorDisclosure({ fromUser: false });
+            syncMetaEditorDisclosure({ fromUser: false, allowCollapse: false });
         }
     }
 
@@ -4455,6 +4472,7 @@ export function createFilmWizard(options = {}) {
 
     function goToStep(stepNumber) {
         const nextStepNum = Math.max(1, Math.min(4, Number(stepNumber) || 1));
+        const wasStep2 = currentStep === 2;
         if (nextStepNum !== 2) {
             hideMetaPlotPopover({ resetFlags: true });
         }
@@ -4496,7 +4514,7 @@ export function createFilmWizard(options = {}) {
             ensureLocalProjectMetadataForStep2();
             renderDurationPlausibilityCheck();
             renderMetaCompactPreview();
-            syncMetaEditorDisclosure({ fromUser: false });
+            syncMetaEditorDisclosure({ fromUser: false, allowCollapse: !wasStep2 });
             scheduleMetaCompactPlotTruncationSync();
         }
         if (currentStep === 3) {
