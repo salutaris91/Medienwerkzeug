@@ -6988,3 +6988,328 @@ body.theme-superfood-light .mw-wizard-meta-compact-card .mw-wizard-badge {
     outline-color: Highlight;
   }
 }
+
+/* ==========================================================================
+   ROADMAP #38 E2: SECONDARY STORAGE UPLOAD SETTINGS, QUEUE BAR, BADGE & HINTS
+   ========================================================================== */
+.mw-secondary-settings-section {
+  margin-top: 20px;
+}
+.mw-secondary-settings-desc {
+  margin: 6px 0 10px 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.mw-secondary-settings-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mw-secondary-field-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mw-secondary-field-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.mw-secondary-select,
+.mw-secondary-time-input {
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  font-size: 0.88rem;
+  min-height: 36px;
+}
+.mw-secondary-select {
+  min-width: 260px;
+  max-width: 100%;
+}
+.mw-secondary-select:focus-visible,
+.mw-secondary-time-input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.mw-secondary-window-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-glass);
+}
+.mw-secondary-window-row.hidden {
+  display: none;
+}
+.mw-secondary-window-inputs {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.mw-secondary-time-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mw-secondary-window-help {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* Tab 1 Cloud Storage Target Hint + 1-Click Jump */
+.mw-storage-secondary-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-md);
+}
+.mw-storage-secondary-hint-text {
+  font-size: 0.83rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.mw-storage-secondary-jump {
+  background: var(--bg-card);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mw-storage-secondary-jump:hover {
+  background: var(--bg-hover);
+}
+.mw-storage-secondary-jump:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Queue Panel Secondary Control Bar */
+.mw-queue-secondary-bar {
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mw-queue-secondary-bar.hidden {
+  display: none;
+}
+.mw-queue-sec-top {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mw-queue-sec-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mw-queue-sec-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.mw-queue-sec-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+.mw-queue-sec-window {
+  color: var(--text-muted);
+}
+.mw-queue-sec-chip {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.mw-queue-sec-chip-paused {
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+}
+.mw-queue-sec-chip-alert {
+  background: var(--warning-strong);
+  color: var(--text-on-warning);
+  border: 1px solid var(--warning-border);
+}
+.mw-queue-sec-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mw-queue-sec-btn {
+  min-height: 30px;
+}
+.mw-queue-sec-btn:focus-visible,
+.mw-queue-sec-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.mw-queue-sec-link {
+  margin-left: auto;
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 4px 9px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mw-queue-sec-link:hover {
+  background: var(--bg-hover);
+}
+.mw-queue-sec-error {
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-strong);
+  color: var(--text-on-warning);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.mw-queue-sec-error.hidden {
+  display: none;
+}
+.mw-queue-secondary-meta {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin: 4px 0 0 20px;
+  line-height: 1.35;
+}
+
+/* Header & Sidebar Queue Badge Calm vs Alert Tone */
+#header-queue-badge.mw-queue-badge-calm,
+#queue-badge.mw-queue-badge-calm,
+.mw-queue-badge-calm {
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+  box-shadow: none;
+  animation: none;
+  font-weight: 600;
+}
+#header-queue-badge.mw-queue-badge-alert,
+#queue-badge.mw-queue-badge-alert,
+.mw-queue-badge-alert {
+  background: var(--warning-strong);
+  color: var(--text-on-warning);
+  border: 1px solid var(--warning-border);
+  font-weight: 700;
+}
+
+/* Calm Non-Interactive Wizard Hint on Secondary Targets */
+.mw-wizard-secondary-hint {
+  margin-top: 6px;
+  padding: 6px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+.mw-wizard-secondary-hint.hidden {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .mw-secondary-field-row,
+  .mw-secondary-window-inputs,
+  .mw-storage-secondary-hint,
+  .mw-queue-sec-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mw-secondary-select,
+  .mw-secondary-time-input,
+  .mw-storage-secondary-jump,
+  .mw-queue-sec-btn,
+  .mw-queue-sec-link {
+    width: 100%;
+    min-height: 36px;
+    margin-left: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .mw-secondary-settings-box,
+  .mw-storage-secondary-hint,
+  .mw-queue-secondary-bar,
+  .mw-wizard-secondary-hint {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+  }
+  .mw-secondary-settings-desc,
+  .mw-secondary-field-label,
+  .mw-secondary-window-help,
+  .mw-storage-secondary-hint-text,
+  .mw-queue-sec-title,
+  .mw-queue-sec-meta,
+  .mw-queue-sec-window,
+  .mw-queue-secondary-meta {
+    color: CanvasText;
+  }
+  .mw-secondary-select,
+  .mw-secondary-time-input,
+  .mw-storage-secondary-jump,
+  .mw-queue-sec-btn,
+  .mw-queue-sec-link {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonBorder;
+    forced-color-adjust: auto;
+  }
+  .mw-queue-sec-chip-paused,
+  .mw-queue-badge-calm {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .mw-queue-sec-chip-alert,
+  .mw-queue-sec-error,
+  .mw-queue-badge-alert {
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid CanvasText;
+  }
+  .mw-secondary-select:focus-visible,
+  .mw-secondary-time-input:focus-visible,
+  .mw-storage-secondary-jump:focus-visible,
+  .mw-queue-sec-btn:focus-visible,
+  .mw-queue-sec-link:focus-visible {
+    outline-color: Highlight;
+  }
+}

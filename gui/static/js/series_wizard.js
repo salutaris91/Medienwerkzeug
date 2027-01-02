@@ -2,11 +2,12 @@ import {
     renderNfoEditor, formatProviderLabel, renderCollectionsPicker,
     normalizeCollectionsSelection, collectionsListsEqual, parseGenresInput,
     normalizeTagsList, renderTagsInlineBar, formatTagsSummary, isTagsModalOpen,
-} from './nfo_editor.js?v=175';
-import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=175';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=175';
-import { cleanSeriesName } from './utils.js?v=175';
-import { formatConversionEstimate } from './format.js?v=175';
+} from './nfo_editor.js?v=177';
+import { escapeHTML, renderPreviewData, collectPreviewSelection } from './preview_render.js?v=177';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './parse.js?v=177';
+import { cleanSeriesName } from './utils.js?v=177';
+import { formatConversionEstimate } from './format.js?v=177';
+import { formatSecondaryUploadWizardHint } from './secondary_queue_ui.js?v=177';
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|webm|mov|m4v|3gp|ts|m2ts|flv|wmv)$/i;
 const URL_INPUT_RE = /^https?:\/\//i;
@@ -274,7 +275,7 @@ function renderWizardShellHtml() {
         ${optCb("delete", "Original löschen", false)}${optCb("copy-nas", "Auf NAS kopieren", true)}
         <div id="mw-sw-nas-dest-wrap" class="mw-wizard-option-sub"><label for="mw-sw-nas-destination" class="mw-wizard-label">NAS Ziel-Kategorie</label><select id="mw-sw-nas-destination" class="mw-wizard-select">${destOpts}</select></div>
         ${optCb("copy-pcloud", "Auf pCloud kopieren", false)}
-        <div id="mw-sw-pcloud-dest-wrap" class="mw-wizard-option-sub hidden"><label for="mw-sw-pcloud-destination" class="mw-wizard-label">pCloud Ziel-Kategorie</label><select id="mw-sw-pcloud-destination" class="mw-wizard-select">${destOpts}</select></div>
+        <div id="mw-sw-pcloud-dest-wrap" class="mw-wizard-option-sub hidden"><label for="mw-sw-pcloud-destination" class="mw-wizard-label">pCloud Ziel-Kategorie</label><select id="mw-sw-pcloud-destination" class="mw-wizard-select">${destOpts}</select><div id="mw-sw-secondary-upload-hint" class="mw-wizard-secondary-hint hidden" role="note"></div></div>
         ${optCb("absolute", "Absolutes Nummerieren (Staffel 1)", false)}${optCb("anime", "Anime-Modus", false)}${optCb("no-profile", "Profil nicht speichern", false)}
       </div></div>
     </div>
@@ -473,7 +474,15 @@ export function createSeriesWizard(initOptions = {}) {
     function updateOptionSubcontainers() {
         $("mw-sw-quality-wrap")?.classList.toggle("hidden", !$("mw-sw-option-convert")?.checked);
         $("mw-sw-nas-dest-wrap")?.classList.toggle("hidden", !$("mw-sw-option-copy-nas")?.checked);
-        $("mw-sw-pcloud-dest-wrap")?.classList.toggle("hidden", !$("mw-sw-option-copy-pcloud")?.checked);
+        const copyPcloud = Boolean($("mw-sw-option-copy-pcloud")?.checked);
+        $("mw-sw-pcloud-dest-wrap")?.classList.toggle("hidden", !copyPcloud);
+        const secHintEl = $("mw-sw-secondary-upload-hint");
+        if (secHintEl) {
+            const txt = String(state.secondaryUploadHint || "").trim();
+            const show = Boolean(copyPcloud && txt);
+            secHintEl.textContent = show ? txt : "";
+            secHintEl.classList.toggle("hidden", !show);
+        }
     }
 
     function updateCodecHint() {
@@ -753,6 +762,8 @@ export function createSeriesWizard(initOptions = {}) {
         if ($("mw-sw-option-absolute")) $("mw-sw-option-absolute").checked = exp.force_absolute_season_1 !== undefined ? Boolean(exp.force_absolute_season_1) : Boolean(stored?.seriesOptionAbsoluteNumbering);
         if ($("mw-sw-option-anime")) $("mw-sw-option-anime").checked = Boolean(openOptions.isAnime);
         if ($("mw-sw-option-no-profile")) $("mw-sw-option-no-profile").checked = false;
+        const explicitSecHint = String(openOptions.secondaryUploadHint || "").trim();
+        state.secondaryUploadHint = explicitSecHint || formatSecondaryUploadWizardHint(openOptions.secondaryUploadSettings);
         updateCodecHint();
         updateOptionSubcontainers();
     }

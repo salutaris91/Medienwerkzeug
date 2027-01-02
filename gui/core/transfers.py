@@ -1,9 +1,9 @@
 from gui.core.utils import load_settings, save_settings, get_runtime_capabilities
-import os, socket, subprocess, time, shutil
+import os, socket, subprocess, tempfile, time, shutil, threading
 from collections import deque
 from urllib.parse import quote
 from gui.core.helpers import *
-from gui.core.resilience import run_with_retries_and_timeout
+from gui.core.resilience import bind_retry_policy, run_with_retries_and_timeout
 import gui.core.media as media
 
 _rsync_progress_flag = None
@@ -1098,6 +1098,149 @@ _MAX_CLOUD_TIMEOUT_SEC = 172800
 _MIN_ASSUMED_UPLOAD_BYTES_PER_SEC = 512 * 1024
 _CLOUD_TIMEOUT_BUFFER_SEC = 1800
 
+_RCLONE_STRICT_AUTH_SUBSTRINGS = (
+    "401 unauthorized",
+    "invalid_grant",
+    "invalid_client",
+    "token expired",
+    "couldn't fetch token",
+    "could not fetch token",
+    "didn't find section in config file",
+)
+_RCLONE_BROAD_AUTH_SUBSTRINGS = (
+    "oauth2:",
+    "failed to create file system",
+)
+_RCLONE_AUTH_SUBSTRINGS = _RCLONE_STRICT_AUTH_SUBSTRINGS + _RCLONE_BROAD_AUTH_SUBSTRINGS
+_RCLONE_EXPLICIT_AUTH_MARKERS = _RCLONE_STRICT_AUTH_SUBSTRINGS + (
+    "unauthorized",
+    "didn't find section",
+)
+_RCLONE_TRANSIENT_NETWORK_SUBSTRINGS = (
+    "no such host",
+    "temporary failure in name resolution",
+    "connection refused",
+    "network is unreachable",
+    "i/o timeout",
+)
+_RCLONE_PROGRESS_LINE_RE = re.compile(r"\b\d+%,")
+_RCLONE_BYTE_401_RE = re.compile(r"\b401(?:\.\d+)?\s*(?:[kKMGTPE]i?)?B\b")
+_RCLONE_HTTP_401_RE = re.compile(
+    r"(?:\bhttp(?:/\d(?:\.\d)?)?(?:\s+error)?[\s:]+401\b"
+    r"|\bstatus(?:[\s_-]*code)?[\s:=]+401\b"
+    r"|\b(?:http[\s_-]*code|response[\s_-]*code|error[\s_-]*code)[\s:=]+401\b"
+    r"|\berror\s+401\b"
+    r"|\b401\s+unauthorized\b)",
+    re.IGNORECASE,
+)
+
+_SERIES_ROOT_OS_JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
+_SERIES_ROOT_TEMP_SUFFIXES = (".part", ".tmp", ".crdownload", ".partial", ".mwtmp")
+_SERIES_ROOT_BACKUP_RE = re.compile(r".*\.bak(?:\.\d+)?$", re.IGNORECASE)
+
+_cloud_error_local = threading.local()
+
+
+def clear_last_cloud_transfer_error() -> None:
+    _cloud_error_local.last_error = None
+
+
+def get_last_cloud_transfer_error() -> dict | None:
+    err = getattr(_cloud_error_local, "last_error", None)
+    return dict(err) if isinstance(err, dict) else None
+
+
+def _set_last_cloud_transfer_error(kind: str, target_id: str, target_name: str, message: str = "") -> None:
+    _cloud_error_local.last_error = {
+        "kind": kind,
+        "target_id": target_id,
+        "target_name": target_name,
+        "message": message,
+    }
+
+
+def _has_rclone_http_401(output_text: str) -> bool:
+    for raw_line in output_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or _RCLONE_PROGRESS_LINE_RE.search(stripped):
+            continue
+        cleaned = _RCLONE_BYTE_401_RE.sub("", stripped)
+        if _RCLONE_HTTP_401_RE.search(cleaned):
+            return True
+    return False
+
+
+def is_rclone_auth_error(output_text: str) -> bool:
+    """Detect non-retryable rclone authentication / missing-remote configuration errors."""
+    if not output_text or not isinstance(output_text, str):
+        return False
+    low_all = output_text.lower()
+    has_http_401 = _has_rclone_http_401(output_text)
+    has_explicit_auth = has_http_401 or any(
+        tok in low_all for tok in _RCLONE_EXPLICIT_AUTH_MARKERS
+    )
+    if any(tok in low_all for tok in _RCLONE_TRANSIENT_NETWORK_SUBSTRINGS) and not has_explicit_auth:
+        return False
+    return has_http_401 or any(tok in low_all for tok in _RCLONE_AUTH_SUBSTRINGS)
+
+
+def _is_series_root_transferable_filename(fname: str) -> bool:
+    if not fname or "\n" in fname or "\r" in fname:
+        return False
+    low = fname.lower()
+    return not (
+        low in _SERIES_ROOT_OS_JUNK_NAMES
+        or fname.startswith("._")
+        or fname.startswith(".~")
+        or low.endswith(_SERIES_ROOT_TEMP_SUFFIXES)
+        or ".mwtmp" in low
+        or ".bak" in low
+        or _SERIES_ROOT_BACKUP_RE.match(fname)
+        or low.endswith(GROUP_VIDEO_EXTENSIONS)
+    )
+
+
+def list_series_root_transferable_files(dest_show_dir_outbox: str) -> list[str]:
+    """Return sorted relative POSIX paths of regular non-video metadata/artwork files
+    directly in a series root dir (level 1) or directly inside immediate season subdirs
+    (level 2, without ever descending into episode subdirectories)."""
+    if not dest_show_dir_outbox or not os.path.isdir(dest_show_dir_outbox) or os.path.islink(dest_show_dir_outbox):
+        return []
+    result: list[str] = []
+    try:
+        entries = sorted(os.listdir(dest_show_dir_outbox))
+    except OSError:
+        return []
+    for entry in entries:
+        fp = os.path.join(dest_show_dir_outbox, entry)
+        if os.path.islink(fp):
+            continue
+        if os.path.isfile(fp):
+            if not _is_series_root_transferable_filename(entry):
+                continue
+            try:
+                if os.path.getsize(fp) > 0:
+                    result.append(entry)
+            except OSError:
+                continue
+        elif os.path.isdir(fp) and is_season_folder_name(entry) and "\n" not in entry and "\r" not in entry:
+            try:
+                season_entries = sorted(os.listdir(fp))
+            except OSError:
+                continue
+            for sfname in season_entries:
+                if not _is_series_root_transferable_filename(sfname):
+                    continue
+                sfp = os.path.join(fp, sfname)
+                if os.path.islink(sfp) or not os.path.isfile(sfp):
+                    continue
+                try:
+                    if os.path.getsize(sfp) > 0:
+                        result.append(f"{entry}/{sfname}")
+                except OSError:
+                    continue
+    return result
+
 
 def _calculate_cloud_upload_timeout_sec(source_path):
     """Berechnet ein größenbasiertes Upload-Timeout (in Sekunden) für rclone-Uploads."""
@@ -1127,26 +1270,25 @@ def _calculate_cloud_upload_timeout_sec(source_path):
     return max(_MIN_CLOUD_TIMEOUT_SEC, min(_MAX_CLOUD_TIMEOUT_SEC, estimated))
 
 
-def copy_to_cloud_target(source_dir, nas_target_dir, target_id, task_id=None, explicit_remote_base=None):
-    import shutil
-    from gui.core.jobs import JobCancelledError, bind_job_context, resolve_job_id, wait_if_paused_or_cancelled
-
-    job_id = resolve_job_id(task_id)
-    wait_if_paused_or_cancelled(job_id)
-
+def _resolve_cloud_target_destination(
+    source_dir,
+    nas_target_dir,
+    target_id,
+    explicit_remote_base=None,
+    remote_rel_dir=None,
+):
     settings = load_settings()
     nas_target = next((t for t in settings.get("storage_targets", []) if t.get("id") == "nas"), None)
     nas_root = nas_target.get("root_path", "") if nas_target else settings.get("nas_root", "")
 
-    # Find the target configuration
     target = next((t for t in settings.get("storage_targets", []) if t.get("id") == target_id), None)
     if not target:
         log_message(f"❌ Ziel '{target_id}' nicht in Einstellungen gefunden.")
-        return False
+        return None
 
     if not target.get("enabled", True):
         log_message(f"⚠️ Ziel '{target.get('name')}' ist deaktiviert. Überspringe Kopieren.")
-        return True
+        return {"disabled": True, "target": target}
 
     pcloud_local = target.get("root_path", "")
     rclone_remote = target.get("rclone_remote", "")
@@ -1182,13 +1324,15 @@ def copy_to_cloud_target(source_dir, nas_target_dir, target_id, task_id=None, ex
                 remote_base = fallback_sub
             log_message(f"⚠️ Warnung: Kein Mapping für '{nas_target_dir}' auf '{target_name}' gefunden. Nutze Fallback: '{remote_base}'")
 
-    folder_name = os.path.basename(source_dir.rstrip('/'))
     if rclone_remote and ":" in rclone_remote and remote_base and ":" not in remote_base:
         remote_base = f"{rclone_remote.split(':')[0]}:{remote_base}"
 
-    remote_target = f"{remote_base}/{folder_name}"
-
-    log_message(f"☁️ Upload nach {target_name} wird vorbereitet...")
+    if isinstance(remote_rel_dir, str) and remote_rel_dir.strip("/"):
+        rel_clean = remote_rel_dir.replace("\\", "/").strip("/")
+        remote_target = f"{str(remote_base).rstrip('/')}/{rel_clean}"
+    else:
+        folder_name = os.path.basename(source_dir.rstrip('/'))
+        remote_target = f"{remote_base}/{folder_name}"
 
     fuse_ok = False
     if pcloud_local and os.path.isdir(pcloud_local):
@@ -1198,20 +1342,170 @@ def copy_to_cloud_target(source_dir, nas_target_dir, target_id, task_id=None, ex
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
             log_message(f"⚠️ Lokaler Pfad {pcloud_local} antwortet nicht. Falle auf rclone zurück.")
 
+    local_target = None
     if fuse_ok:
         prefix = rclone_remote
         if ":" in remote_target:
-            # Falls remote_target einen Doppelpunkt enthält (z. B. "pcloud:04a_Dokus/Serienname"),
-            # spalten wir diesen ab, um einen sauberen lokalen Pfad zu erhalten.
             rel_target = remote_target.split(":", 1)[1].lstrip("/")
             clean_remote_target = os.path.join(pcloud_local, rel_target)
         elif prefix and ":" in prefix:
             clean_remote_target = remote_target.replace(prefix, pcloud_local + "/")
         else:
             clean_remote_target = os.path.join(pcloud_local, remote_target.lstrip("/"))
-
         local_target = os.path.abspath(clean_remote_target)
 
+    return {
+        "disabled": False,
+        "target": target,
+        "target_name": target_name,
+        "pcloud_local": pcloud_local,
+        "rclone_remote": rclone_remote,
+        "remote_base": remote_base,
+        "remote_target": remote_target,
+        "fuse_ok": fuse_ok,
+        "local_target": local_target,
+    }
+
+
+def _run_rclone_cloud_copy_cmd(cmd, *, target_id, target_name, remote_target, timeout_sec, task_id, job_id):
+    from gui.core.jobs import bind_job_context
+
+    if not shutil.which("rclone"):
+        log_message("⚠️ Warnung: rclone nicht gefunden. Upload abgebrochen.")
+        _set_last_cloud_transfer_error("error", target_id, target_name, "rclone nicht gefunden")
+        return False
+
+    rclone_pattern = re.compile(r'(\d+)%,')
+    speed_pattern = re.compile(r'(\d+\.?\d*\s*(?:[kKMGTPE]i?)?B/s)')
+
+    last_logged_pct = [-1]
+    diag_lines = deque(maxlen=20)
+    immediate_error_count = [0]
+    auth_error_seen = [False]
+    strict_auth_error_seen = [False]
+
+    def handle_line(line):
+        stripped = line.strip()
+        if not stripped:
+            return
+        match = rclone_pattern.search(stripped)
+        if match:
+            percent = int(match.group(1))
+            if percent < last_logged_pct[0]:
+                last_logged_pct[0] = -1
+            speed_match = speed_pattern.search(stripped)
+            speed_str = f" ({speed_match.group(1)})" if speed_match else ""
+            msg = f"Upload ({target_name}): {percent}%{speed_str}"
+            if task_id:
+                if callable(task_id):
+                    task_id(percent, msg)
+                else:
+                    from gui.core.jobs import update_job
+                    update_job(task_id, progress=percent, message=msg)
+            if percent % 10 == 0 and percent != last_logged_pct[0]:
+                log_message(msg)
+                last_logged_pct[0] = percent
+        else:
+            if not strict_auth_error_seen[0] and (
+                _has_rclone_http_401(stripped)
+                or any(tok in stripped.lower() for tok in _RCLONE_STRICT_AUTH_SUBSTRINGS)
+            ):
+                strict_auth_error_seen[0] = True
+            already_logged = False
+            if any(sig in stripped for sig in ("ERROR", "CRITICAL", "Failed")):
+                if immediate_error_count[0] < 20:
+                    log_message(f"   rclone: {stripped}")
+                    immediate_error_count[0] += 1
+                    already_logged = True
+            diag_lines.append((stripped, already_logged))
+
+    def _should_retry_rclone(collected_output: str) -> bool:
+        if strict_auth_error_seen[0] or is_rclone_auth_error(collected_output):
+            auth_error_seen[0] = True
+            log_message(
+                f"🔐 {target_name}: Authentifizierungs-/Konfigurationsfehler erkannt — breche ohne weitere Retries ab."
+            )
+            return False
+        return True
+
+    with bind_job_context(job_id), bind_retry_policy(_should_retry_rclone):
+        success = run_with_retries_and_timeout(
+            cmd,
+            max_attempts=3,
+            timeout_sec=timeout_sec,
+            line_callback=handle_line,
+        )
+    if success:
+        log_message(f"✅ {target_name}: Rclone-Upload abgeschlossen nach {remote_target}")
+        return True
+
+    diag_text = "\n".join(line for line, _ in diag_lines)
+    if auth_error_seen[0] or strict_auth_error_seen[0] or is_rclone_auth_error(diag_text):
+        _set_last_cloud_transfer_error(
+            "auth",
+            target_id,
+            target_name,
+            f"Anmeldung erforderlich ({target_name})",
+        )
+        log_message(f"🔐 {target_name} Rclone-Upload gestoppt: Anmeldung erforderlich.")
+    else:
+        _set_last_cloud_transfer_error(
+            "error",
+            target_id,
+            target_name,
+            f"Rclone-Upload nach {target_name} fehlgeschlagen",
+        )
+        log_message(f"❌ {target_name} Rclone-Upload fehlgeschlagen nach allen Retrys.")
+
+    for diag_line, already_logged in diag_lines:
+        if not already_logged:
+            log_message(f"   rclone: {diag_line}")
+    return False
+
+
+def copy_to_cloud_target(
+    source_dir,
+    nas_target_dir,
+    target_id,
+    task_id=None,
+    explicit_remote_base=None,
+    remote_rel_dir=None,
+):
+    from gui.core.jobs import JobCancelledError, resolve_job_id, wait_if_paused_or_cancelled
+
+    clear_last_cloud_transfer_error()
+    job_id = resolve_job_id(task_id)
+    wait_if_paused_or_cancelled(job_id)
+
+    resolved = _resolve_cloud_target_destination(
+        source_dir,
+        nas_target_dir,
+        target_id,
+        explicit_remote_base=explicit_remote_base,
+        remote_rel_dir=remote_rel_dir,
+    )
+    if resolved is None:
+        _set_last_cloud_transfer_error("error", target_id, str(target_id), "Ziel nicht gefunden")
+        return False
+    if resolved.get("disabled"):
+        tgt = resolved.get("target") or {}
+        t_name = str(tgt.get("name") or target_id)
+        _set_last_cloud_transfer_error(
+            "disabled",
+            target_id,
+            t_name,
+            f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
+        )
+        return True
+
+    target_name = resolved["target_name"]
+    rclone_remote = resolved["rclone_remote"]
+    remote_target = resolved["remote_target"]
+
+    log_message(f"☁️ Upload nach {target_name} wird vorbereitet...")
+
+    if resolved["fuse_ok"] and resolved["local_target"]:
+        local_target = resolved["local_target"]
         log_message(f"☁️ {target_name} (Lokal): Kopiere nach {local_target}")
         try:
             success = run_rsync_with_progress(source_dir, local_target, task_id)
@@ -1228,10 +1522,6 @@ def copy_to_cloud_target(source_dir, nas_target_dir, target_id, task_id=None, ex
     if rclone_remote:
         timeout_sec = _calculate_cloud_upload_timeout_sec(source_dir)
         log_message(f"☁️ {target_name} (rclone Fallback): {remote_target} (Timeout: {timeout_sec}s)")
-        if not shutil.which("rclone"):
-            log_message("⚠️ Warnung: rclone nicht gefunden. Upload abgebrochen.")
-            return False
-
         cmd = [
             "rclone", "copy", source_dir, remote_target,
             "--transfers", "2",
@@ -1240,59 +1530,140 @@ def copy_to_cloud_target(source_dir, nas_target_dir, target_id, task_id=None, ex
             "--stats-one-line",
             "--stats-log-level", "NOTICE",
         ]
-        rclone_pattern = re.compile(r'(\d+)%,')
-        speed_pattern = re.compile(r'(\d+\.?\d*\s*(?:[kKMGTPE]i?)?B/s)')
+        return _run_rclone_cloud_copy_cmd(
+            cmd,
+            target_id=target_id,
+            target_name=target_name,
+            remote_target=remote_target,
+            timeout_sec=timeout_sec,
+            task_id=task_id,
+            job_id=job_id,
+        )
 
-        last_logged_pct = [-1]
-        diag_lines = deque(maxlen=20)
-        immediate_error_count = [0]
+    _set_last_cloud_transfer_error("error", target_id, target_name, "Kein gültiges Cloud-Ziel konfiguriert")
+    return False
 
-        def handle_line(line):
-            stripped = line.strip()
-            if not stripped:
-                return
-            match = rclone_pattern.search(stripped)
-            if match:
-                percent = int(match.group(1))
-                if percent < last_logged_pct[0]:
-                    last_logged_pct[0] = -1
-                speed_match = speed_pattern.search(stripped)
-                speed_str = f" ({speed_match.group(1)})" if speed_match else ""
-                msg = f"Upload ({target_name}): {percent}%{speed_str}"
-                if task_id:
-                    if callable(task_id):
-                        task_id(percent, msg)
-                    else:
-                        from gui.core.jobs import update_job
-                        update_job(task_id, progress=percent, message=msg)
-                if percent % 10 == 0 and percent != last_logged_pct[0]:
-                    log_message(msg)
-                    last_logged_pct[0] = percent
-            else:
-                already_logged = False
-                if any(sig in stripped for sig in ("ERROR", "CRITICAL", "Failed")):
-                    if immediate_error_count[0] < 20:
-                        log_message(f"   rclone: {stripped}")
-                        immediate_error_count[0] += 1
-                        already_logged = True
-                diag_lines.append((stripped, already_logged))
 
-        with bind_job_context(job_id):
-            success = run_with_retries_and_timeout(
-                cmd,
-                max_attempts=3,
-                timeout_sec=timeout_sec,
-                line_callback=handle_line,
-            )
-        if success:
-            log_message(f"✅ {target_name}: Rclone-Upload abgeschlossen nach {remote_target}")
+def copy_series_root_meta_to_cloud_target(
+    dest_show_dir_outbox,
+    nas_target_dir,
+    target_id,
+    task_id=None,
+    explicit_remote_base=None,
+):
+    """
+    Copy ONLY direct series root metadata/artwork files (tvshow.nfo, poster.jpg, fanart.jpg, ...)
+    and direct non-video metadata/artwork files inside immediate season subdirectories
+    (e.g. Staffel 1/season01.jpg, Staffel 1/season.nfo) via an exact allowlist (--files-from-raw)
+    without ever descending into episode subdirectories or touching video files.
+    Returns True immediately without spawning a subprocess if no transferable files exist.
+    """
+    from gui.core.jobs import JobCancelledError, resolve_job_id, wait_if_paused_or_cancelled
+
+    clear_last_cloud_transfer_error()
+    job_id = resolve_job_id(task_id)
+    wait_if_paused_or_cancelled(job_id)
+
+    settings_pre = load_settings()
+    target_pre = next((tgt for tgt in settings_pre.get("storage_targets", []) if tgt.get("id") == target_id), None)
+    if target_pre is None:
+        log_message(f"❌ Ziel '{target_id}' nicht in Einstellungen gefunden.")
+        _set_last_cloud_transfer_error("error", target_id, str(target_id), "Ziel nicht gefunden")
+        return False
+    if not target_pre.get("enabled", True):
+        t_name = str(target_pre.get("name") or target_id)
+        log_message(f"⚠️ Ziel '{t_name}' ist deaktiviert. Überspringe Kopieren.")
+        _set_last_cloud_transfer_error(
+            "disabled",
+            target_id,
+            t_name,
+            f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
+        )
+        return True
+
+    root_rel_files = list_series_root_transferable_files(dest_show_dir_outbox)
+    if not root_rel_files:
+        return True
+
+    resolved = _resolve_cloud_target_destination(
+        dest_show_dir_outbox,
+        nas_target_dir,
+        target_id,
+        explicit_remote_base=explicit_remote_base,
+    )
+    if resolved is None:
+        _set_last_cloud_transfer_error("error", target_id, str(target_id), "Ziel nicht gefunden")
+        return False
+    if resolved.get("disabled"):
+        tgt = resolved.get("target") or {}
+        t_name = str(tgt.get("name") or target_id)
+        _set_last_cloud_transfer_error(
+            "disabled",
+            target_id,
+            t_name,
+            f"Sekundäres Speicherziel '{t_name}' ist deaktiviert",
+        )
+        return True
+
+    target_name = resolved["target_name"]
+    rclone_remote = resolved["rclone_remote"]
+    remote_target = resolved["remote_target"]
+
+    if resolved["fuse_ok"] and resolved["local_target"]:
+        local_target = resolved["local_target"]
+        log_message(f"☁️ {target_name} (Lokal, Serien-Hauptdateien): Kopiere nach {local_target}")
+        try:
+            os.makedirs(local_target, exist_ok=True)
+            for rel_path in root_rel_files:
+                wait_if_paused_or_cancelled(job_id)
+                src_fp = os.path.join(dest_show_dir_outbox, rel_path)
+                dst_fp = os.path.join(local_target, rel_path)
+                dst_dir = os.path.dirname(dst_fp)
+                if dst_dir:
+                    os.makedirs(dst_dir, exist_ok=True)
+                shutil.copy2(src_fp, dst_fp)
+            log_message(f"✅ {target_name}: Serien-Hauptdateien übertragen nach {local_target}")
             return True
-        else:
-            log_message(f"❌ {target_name} Rclone-Upload fehlgeschlagen nach allen Retrys.")
-            for diag_line, already_logged in diag_lines:
-                if not already_logged:
-                    log_message(f"   rclone: {diag_line}")
+        except JobCancelledError:
+            raise
+        except Exception as e:
+            log_message(f"❌ Fehler bei lokalem Kopieren der Serien-Hauptdateien nach {target_name}: {e}")
 
+    if rclone_remote:
+        timeout_sec = _MIN_CLOUD_TIMEOUT_SEC
+        log_message(f"☁️ {target_name} (rclone Serien-Hauptdateien): {remote_target}")
+        filelist_path = None
+        try:
+            fd, filelist_path = tempfile.mkstemp(prefix="mw_rclone_series_root_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                for rel_path in root_rel_files:
+                    fh.write(rel_path + "\n")
+            cmd = [
+                "rclone", "copy", dest_show_dir_outbox, remote_target,
+                "--files-from-raw", filelist_path,
+                "--transfers", "2",
+                "--retries", "1",
+                "--stats", "1s",
+                "--stats-one-line",
+                "--stats-log-level", "NOTICE",
+            ]
+            return _run_rclone_cloud_copy_cmd(
+                cmd,
+                target_id=target_id,
+                target_name=target_name,
+                remote_target=remote_target,
+                timeout_sec=timeout_sec,
+                task_id=task_id,
+                job_id=job_id,
+            )
+        finally:
+            if filelist_path:
+                try:
+                    os.unlink(filelist_path)
+                except OSError:
+                    pass
+
+    _set_last_cloud_transfer_error("error", target_id, target_name, "Kein gültiges Cloud-Ziel konfiguriert")
     return False
 
 def copy_to_pcloud(source_dir, nas_target_dir, task_id=None, explicit_remote_base=None):

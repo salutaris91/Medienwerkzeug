@@ -1,13 +1,36 @@
-import { applyTheme } from './js/theme.js?v=175';
-import { cleanSeriesName } from './js/utils.js?v=175';
-import { formatBytes, formatConversionEstimate } from './js/format.js?v=175';
-import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=175';
-import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=175';
-import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=175';
-import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=175';
-import { updateMwDataPanel, prepareSeriesPayload, initSeriesWizard, openSeriesWizard, initTagSettingsUI, renderTagSettingsUI, updateTagEmbyImportVisibility, normalizeTagProfilesForSave, normalizeQuickTagsForSave, initTagsBatchUI } from './js/nfo_ui.js?v=175';
-import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=175';
-import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=175';
+import { applyTheme } from './js/theme.js?v=177';
+import { cleanSeriesName } from './js/utils.js?v=177';
+import { formatBytes, formatConversionEstimate } from './js/format.js?v=177';
+import { guessSeasonAndEpisode, guessEpisodeNumber, cleanFilenameForManualTitle } from './js/parse.js?v=177';
+import { osBasename, formatFskLabel } from './js/fsk_batch.js?v=177';
+import { fetchStats, fetchSmartInboxSuggestions } from './js/welcome.js?v=177';
+import { loadConversionRecommendations, triggerQualityHintUpdates } from './js/intelligence.js?v=177';
+import {
+    updateMwDataPanel,
+    prepareSeriesPayload,
+    initSeriesWizard,
+    openSeriesWizard,
+    initTagSettingsUI,
+    renderTagSettingsUI,
+    updateTagEmbyImportVisibility,
+    normalizeTagProfilesForSave,
+    normalizeQuickTagsForSave,
+    initTagsBatchUI,
+    isSecondaryJobStatus,
+    isActiveSecondaryUploadStatus,
+    formatSecondaryUploadModeSummary,
+    formatSecondaryUploadWizardHint,
+    syncSecondarySettingsWindowVisibility,
+    applySecondarySettingsToForm,
+    collectSecondarySettingsPayload,
+    createStorageTargetSecondaryHint,
+    computeQueueBadgeState,
+    applyQueueBadgeState,
+    buildSecondaryQueueCardPresentation,
+    renderQueueSecondaryBar,
+} from './js/nfo_ui.js?v=177';
+import { setupMaskedInput, setMaskedInputValue, validateAllMaskedFields } from './js/masked_input.js?v=177';
+import { initFilmWizard, openFilmWizard } from './js/film_wizard.js?v=177';
 import {
     renderNfoEditor,
     buildMovieNfoOverrides,
@@ -20,8 +43,8 @@ import {
     openCollectionsManageDialog,
     normalizeCollectionsSelection,
     collectionsListsEqual,
-} from './js/nfo_editor.js?v=175';
-import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=175';
+} from './js/nfo_editor.js?v=177';
+import { renderPreviewData, collectPreviewSelection } from './js/preview_render.js?v=177';
 
 // ==========================================================================
 // AUTHENTICATION & CSRF WRAPPER
@@ -434,6 +457,20 @@ function getWizardTagConfig() {
         emby_active: currentSettings?.media_server === "emby" && Boolean(currentSettings?.emby_enabled),
         onTagSettingsUpdated: syncPersistedTagSettings,
     };
+}
+
+function getWizardSecondaryUploadConfig() {
+    const src = (typeof currentSettings !== "undefined" && currentSettings) ? currentSettings : {};
+    const secondaryUploadSettings = {
+        secondary_upload_mode: src.secondary_upload_mode || "immediate",
+        secondary_upload_window_start: src.secondary_upload_window_start || "01:00",
+        secondary_upload_window_end: src.secondary_upload_window_end || "07:00",
+        secondary_upload_paused: Boolean(src.secondary_upload_paused),
+    };
+    const secondaryUploadHint = typeof formatSecondaryUploadWizardHint === "function"
+        ? formatSecondaryUploadWizardHint(secondaryUploadSettings)
+        : "";
+    return { secondaryUploadSettings, secondaryUploadHint };
 }
 let currentProjectHasInefficientVideo = false;
 let currentProjectCodecKnown = false;
@@ -2290,6 +2327,7 @@ function initViews() {
                                 detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
                                 metadataTags: projCtx.metadataTags,
                                 getTagConfig: getWizardTagConfig,
+                                ...getWizardSecondaryUploadConfig(),
                                 smartConversionDefault: isSmartConversionEnabled(),
                                 resolveDefaultDestinationId: (mt) => (
                                     mt === "doku"
@@ -3857,6 +3895,7 @@ function openMovieOrDokuFromSeriesSearch(targetMediaType, showObj, wizardQuery, 
             localMetadata: projCtx.localMetadata, fileDurationSeconds: projCtx.fileDurationSeconds,
             detectedCollectionPrefix: projCtx.detectedCollectionPrefix,
             metadataTags: projCtx.metadataTags, getTagConfig: getWizardTagConfig,
+            ...getWizardSecondaryUploadConfig(),
             smartConversionDefault: isSmartConversionEnabled(),
             resolveDefaultDestinationId: (mt) => (mt === "doku" ? getCatIdBySub("/Dokus/Einzelne Dokus", "3") : getCatIdBySub("/Filme", "1")),
             onMediaTypeChange: handleWizardMediaTypeChange, onSwitchToSeries: switchWizardProjectToSeries,
@@ -7645,6 +7684,10 @@ const SETTINGS_BACKEND_FIELD_MAP = {
     tag_profiles: "settings-tag-profiles-block",
     quick_tags: "settings-quick-tag-input",
     app_theme: "settings-app-theme",
+    secondary_upload_mode: "settings-secondary-upload-mode",
+    secondary_upload_window_start: "settings-secondary-window-start",
+    secondary_upload_window_end: "settings-secondary-window-end",
+    secondary_upload_paused: "settings-secondary-upload-mode",
     trash_retention_days: "settings-trash-retention-days"
 };
 
@@ -7714,8 +7757,10 @@ function revealAncestorDetails(el) {
 }
 
 function openSettingsSection(sectionOrTabId) {
+    const viewSettings = document.getElementById("view-settings");
+    const alreadyInSettings = Boolean(viewSettings && viewSettings.classList && !viewSettings.classList.contains("hidden"));
     const navSettings = document.getElementById("nav-settings-dashboard");
-    if (navSettings && typeof navSettings.click === "function") {
+    if (!alreadyInSettings && navSettings && typeof navSettings.click === "function") {
         navSettings.click();
     }
     const rawId = String(sectionOrTabId || "").replace(/^#/, "").trim();
@@ -7729,7 +7774,7 @@ function openSettingsSection(sectionOrTabId) {
     const resolvedTab = findSettingsTabForElement(targetEl) || (
         rawId === "settings-media-server" || rawId.startsWith("settings-emby-") || rawId.startsWith("settings-tag-") || rawId.includes("tmdb") || rawId.includes("tvdb")
             ? "tab-sync"
-            : "tab-paths"
+            : (rawId.startsWith("settings-secondary-upload") || rawId.startsWith("settings-secondary-window") ? "tab-appearance" : "tab-paths")
     );
     activateSettingsTab(resolvedTab);
     if (targetEl) {
@@ -7739,6 +7784,45 @@ function openSettingsSection(sectionOrTabId) {
         }
     }
     return resolvedTab;
+}
+
+function formatCloudSecondaryHintText(settingsObj) {
+    if (typeof formatSecondaryUploadModeSummary === "function") {
+        return `Sekundäres Speicherziel: ${formatSecondaryUploadModeSummary(settingsObj)}`;
+    }
+    const s = settingsObj && typeof settingsObj === "object" ? settingsObj : {};
+    const modeVal = String(s.secondary_upload_mode || "immediate");
+    const base = modeVal === "window"
+        ? `Im Zeitfenster (${s.secondary_upload_window_start || "01:00"}–${s.secondary_upload_window_end || "07:00"} Uhr)`
+        : (modeVal === "after_primary" ? "Nach Hauptwarteschlange" : "Sofort im Hintergrund");
+    const summary = s.secondary_upload_paused === true ? `${base} · pausiert` : base;
+    return `Sekundäres Speicherziel: ${summary}`;
+}
+
+function appendCloudSecondaryHint(bodyEl) {
+    if (!bodyEl) return;
+    const onJump = () => {
+        openSettingsSection("settings-secondary-upload-section");
+        focusSettingsField("settings-secondary-upload-mode");
+    };
+    if (typeof createStorageTargetSecondaryHint === "function") {
+        bodyEl.appendChild(createStorageTargetSecondaryHint(document, currentSettings, onJump));
+        return;
+    }
+    const box = document.createElement("div");
+    box.className = "mw-storage-secondary-hint";
+    const span = document.createElement("span");
+    span.className = "mw-storage-secondary-hint-text";
+    span.textContent = formatCloudSecondaryHintText(currentSettings);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mw-storage-secondary-jump";
+    btn.setAttribute("data-jump-secondary-settings", "1");
+    btn.textContent = "Übertragungsmodus anpassen";
+    btn.addEventListener("click", (e) => { e.preventDefault?.(); onJump(); });
+    box.appendChild(span);
+    box.appendChild(btn);
+    bodyEl.appendChild(box);
 }
 
 function focusSettingsField(fieldOrId) {
@@ -8642,6 +8726,20 @@ function applySettingsToForm(settingsObj) {
     setInputVal("set-monitor-outbox-gb", settingsObj.folder_monitor_outbox_threshold_gb !== undefined ? settingsObj.folder_monitor_outbox_threshold_gb : 50);
     setInputVal("set-monitor-interval", settingsObj.folder_monitor_interval_minutes !== undefined ? settingsObj.folder_monitor_interval_minutes : 30);
 
+    // Secondary Storage Upload Settings (ROADMAP #38)
+    if (typeof applySecondarySettingsToForm === "function") {
+        applySecondarySettingsToForm(document, settingsObj);
+    } else {
+        setInputVal("settings-secondary-upload-mode", settingsObj.secondary_upload_mode || "immediate");
+        setInputVal("settings-secondary-window-start", settingsObj.secondary_upload_window_start || "01:00");
+        setInputVal("settings-secondary-window-end", settingsObj.secondary_upload_window_end || "07:00");
+        const secWinRow = document.getElementById("settings-secondary-window-row");
+        if (secWinRow && secWinRow.classList) {
+            if ((settingsObj.secondary_upload_mode || "immediate") === "window") secWinRow.classList.remove("hidden");
+            else secWinRow.classList.add("hidden");
+        }
+    }
+
     setCheckbox("set-monitor-notify-macos", settingsObj.folder_monitor_notify_macos !== false); // default true
     setCheckbox("set-monitor-notify-telegram", !!settingsObj.folder_monitor_notify_telegram);
     setCheckbox("set-monitor-notify-whatsapp", !!settingsObj.folder_monitor_notify_whatsapp);
@@ -9112,7 +9210,7 @@ function renderStorageTargets() {
         titleEl.textContent = target.name || target.id || "Speicherziel";
         const typeBadge = document.createElement("span");
         typeBadge.className = `mw-storage-target-badge ${isCloud ? "mw-storage-target-badge--cloud" : "mw-storage-target-badge--nas"}`;
-        typeBadge.textContent = isCloud ? "Cloud via rclone" : "NAS / Bibliotheks-Ordner";
+        typeBadge.textContent = isCloud ? "Sekundäres Speicherziel · Cloud via rclone" : "NAS / Bibliotheks-Ordner";
         const statusChip = document.createElement("span");
         const syncStatusChip = () => {
             const on = target.enabled !== false;
@@ -9364,6 +9462,7 @@ function renderStorageTargets() {
         } else {
             body.appendChild(rcloneField.wrap);
             body.appendChild(buildPathSection());
+            appendCloudSecondaryHint(body);
         }
 
         // Desktop-only Mac SMB mount details (never rendered under Docker or on Cloud cards)
@@ -10066,6 +10165,21 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById(`${fieldId}-confirm-yes`)?.addEventListener("click", () => setSettingsDirty(true));
     });
 
+    const secUploadModeEl = document.getElementById("settings-secondary-upload-mode");
+    if (secUploadModeEl) {
+        secUploadModeEl.addEventListener("change", () => {
+            if (typeof syncSecondarySettingsWindowVisibility === "function") {
+                syncSecondarySettingsWindowVisibility(document);
+            } else {
+                const row = document.getElementById("settings-secondary-window-row");
+                if (row && row.classList) {
+                    if (secUploadModeEl.value === "window") row.classList.remove("hidden");
+                    else row.classList.add("hidden");
+                }
+            }
+        });
+    }
+
     const btnDiscardSettings = document.getElementById("btn-discard-settings");
     if (btnDiscardSettings) {
         btnDiscardSettings.addEventListener("click", () => {
@@ -10139,6 +10253,14 @@ document.addEventListener("DOMContentLoaded", () => {
                 folder_monitor_notify_macos: document.getElementById("set-monitor-notify-macos")?.checked || false,
                 folder_monitor_notify_telegram: document.getElementById("set-monitor-notify-telegram")?.checked || false,
                 folder_monitor_notify_whatsapp: document.getElementById("set-monitor-notify-whatsapp")?.checked || false,
+
+                ...(typeof collectSecondarySettingsPayload === "function"
+                    ? collectSecondarySettingsPayload(document, currentSettings)
+                    : {
+                        secondary_upload_mode: document.getElementById("settings-secondary-upload-mode")?.value || currentSettings?.secondary_upload_mode || "immediate",
+                        secondary_upload_window_start: document.getElementById("settings-secondary-window-start")?.value || currentSettings?.secondary_upload_window_start || "01:00",
+                        secondary_upload_window_end: document.getElementById("settings-secondary-window-end")?.value || currentSettings?.secondary_upload_window_end || "07:00",
+                    }),
 
                 import_sources: (currentSettings.import_sources || []).filter(s => s.trim() !== ""),
                 sync_categories: (currentSettings.sync_categories || []).filter(c => c.id.trim() !== "" && c.name.trim() !== ""),
@@ -11147,6 +11269,7 @@ function initQueue() {
     if (overlay) overlay.addEventListener("click", closeQueue);
 
     window.openQueue = openQueue;
+    window.closeQueue = closeQueue;
 
     const clearBtn = document.getElementById("btn-clear-queue");
     if (clearBtn) {
@@ -11173,9 +11296,78 @@ function initQueue() {
 }
 
 const pendingQueueActions = new Map();
+let currentQueueSecondaryLane = null;
+let queueSecondaryBarBusy = "";
+let queueSecondaryBarError = "";
+let prevActiveSecondaryUploadIds = new Set();
 
 function isQueueJobActive(status) {
     return status === "queued" || status === "running" || status === "pausing" || status === "paused" || status === "cancelling";
+}
+
+function isQueueJobSecondary(status) {
+    if (typeof isSecondaryJobStatus === "function") return isSecondaryJobStatus(status);
+    return (
+        status === "waiting_secondary" ||
+        status === "uploading_secondary" ||
+        status === "pausing_secondary" ||
+        status === "paused_secondary" ||
+        status === "auth_required"
+    );
+}
+
+function isQueueJobActiveSecondaryUpload(status) {
+    if (typeof isActiveSecondaryUploadStatus === "function") return isActiveSecondaryUploadStatus(status);
+    return status === "uploading_secondary" || status === "pausing_secondary";
+}
+
+async function runSecondaryLaneAction(kind, endpoint, payload, errorPrefix) {
+    if (queueSecondaryBarBusy) return;
+    queueSecondaryBarBusy = kind;
+    queueSecondaryBarError = "";
+    renderQueue(currentQueueJobs, currentQueueSecondaryLane);
+
+    try {
+        const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload || {})
+        });
+        if (res.ok) {
+            queueSecondaryBarBusy = "";
+            queueSecondaryBarError = "";
+            if (kind === "pause" && currentSettings && typeof payload?.paused === "boolean") {
+                currentSettings.secondary_upload_paused = payload.paused;
+                if (typeof savedSettingsSnapshot !== "undefined" && savedSettingsSnapshot) {
+                    savedSettingsSnapshot.secondary_upload_paused = payload.paused;
+                }
+                const hintText = formatCloudSecondaryHintText(currentSettings);
+                if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+                    document.querySelectorAll(".mw-storage-secondary-hint-text").forEach((el) => {
+                        el.textContent = hintText;
+                    });
+                }
+            }
+            await pollQueue();
+        } else {
+            let errMsg = "Unbekannter Fehler";
+            try {
+                const data = await res.json();
+                if (data && (data.message || data.error)) errMsg = data.message || data.error;
+            } catch (_) {
+                // ignore JSON parse error
+            }
+            console.error(`${errorPrefix}:`, errMsg);
+            queueSecondaryBarBusy = "";
+            queueSecondaryBarError = `${errorPrefix}: ${errMsg}`;
+            renderQueue(currentQueueJobs, currentQueueSecondaryLane);
+        }
+    } catch (err) {
+        console.error(`${errorPrefix}:`, err);
+        queueSecondaryBarBusy = "";
+        queueSecondaryBarError = `${errorPrefix}: Fehler beim Verbinden mit dem Server.`;
+        renderQueue(currentQueueJobs, currentQueueSecondaryLane);
+    }
 }
 
 async function runQueueAction(taskId, action, endpoint, errorPrefix) {
@@ -11187,7 +11379,10 @@ async function runQueueAction(taskId, action, endpoint, errorPrefix) {
             job && (
                 job.status === "running" ||
                 job.status === "pausing" ||
-                (job.status === "paused" && job.paused_from === "running")
+                (job.status === "paused" && job.paused_from === "running") ||
+                job.status === "uploading_secondary" ||
+                job.status === "pausing_secondary" ||
+                (job.status === "paused_secondary" && job.paused_from === "uploading_secondary")
             )
         );
         if (isStarted && !confirm("Möchtest du diese bereits angelaufene Aufgabe wirklich abbrechen?")) {
@@ -11196,6 +11391,7 @@ async function runQueueAction(taskId, action, endpoint, errorPrefix) {
     }
 
     pendingQueueActions.set(taskId, action);
+    if (action === "upload_now") queueSecondaryBarError = "";
     renderQueue(currentQueueJobs);
 
     try {
@@ -11217,13 +11413,21 @@ async function runQueueAction(taskId, action, endpoint, errorPrefix) {
                 // ignore JSON parse error on non-JSON error responses
             }
             console.error(`${errorPrefix}:`, errMsg);
-            alert(`${errorPrefix}: ${errMsg}`);
+            if (action === "upload_now") {
+                queueSecondaryBarError = `${errorPrefix}: ${errMsg}`;
+            } else {
+                alert(`${errorPrefix}: ${errMsg}`);
+            }
             pendingQueueActions.delete(taskId);
             renderQueue(currentQueueJobs);
         }
     } catch (err) {
         console.error(`${errorPrefix}:`, err);
-        alert(`${errorPrefix}: Fehler beim Verbinden mit dem Server.`);
+        if (action === "upload_now") {
+            queueSecondaryBarError = `${errorPrefix}: Fehler beim Verbinden mit dem Server.`;
+        } else {
+            alert(`${errorPrefix}: Fehler beim Verbinden mit dem Server.`);
+        }
         pendingQueueActions.delete(taskId);
         renderQueue(currentQueueJobs);
     }
@@ -11236,7 +11440,7 @@ async function pollQueue() {
         const res = await fetch("/api/queue");
         if (!res.ok) return;
         const data = await res.json();
-        renderQueue(data.jobs || []);
+        renderQueue(data.jobs || [], data.secondary_lane || null);
     } catch (e) {
         // ignore network errors for polling
     }
@@ -11247,15 +11451,32 @@ let queueCompletionRefreshInFlight = false;
 let prevActiveGroupJobsSig = "[]";
 let prevActiveGroupJobIds = new Set();
 
-function renderQueue(jobs) {
+function renderQueue(jobs, secondaryLane) {
     const list = document.getElementById("queue-list");
     const badge = document.getElementById("queue-badge");
     const headerBadge = document.getElementById("header-queue-badge");
+    const secondaryBarEl = document.getElementById("queue-secondary-bar");
+
+    if (arguments.length >= 2) {
+        currentQueueSecondaryLane = secondaryLane || null;
+    }
 
     currentQueueJobs = Array.isArray(jobs) ? jobs : [];
     if (typeof globalThis !== 'undefined') {
         globalThis.currentQueueJobs = currentQueueJobs;
     }
+
+    const nextActiveSecondaryIds = new Set(
+        currentQueueJobs
+            .filter(j => j && isQueueJobActiveSecondaryUpload(j.status))
+            .map(j => String(j.id || ""))
+            .filter(Boolean)
+    );
+    const justFinishedSecondaryUpload = Array.from(prevActiveSecondaryUploadIds).some((id) => {
+        const match = currentQueueJobs.find(j => j && String(j.id || "") === id);
+        return Boolean(match && match.status === "done");
+    });
+    prevActiveSecondaryUploadIds = nextActiveSecondaryIds;
 
     const hasActive = currentQueueJobs.some(j => j && isQueueJobActive(j.status));
     const justFinishedQueue = prevQueueHadActiveJobs === true && hasActive === false;
@@ -11284,6 +11505,8 @@ function renderQueue(jobs) {
             .finally(() => {
                 queueCompletionRefreshInFlight = false;
             });
+    } else if (justFinishedSecondaryUpload && typeof refreshCleanupSuggestion === "function") {
+        Promise.resolve().then(() => refreshCleanupSuggestion({ force: true })).catch(() => {});
     }
 
     const activeSet = new Set();
@@ -11365,23 +11588,62 @@ function renderQueue(jobs) {
         }
     }
 
-    const activeJobs = jobs.filter(j => isQueueJobActive(j.status));
-
-    if (activeJobs.length > 0) {
-        if (badge) {
-            badge.textContent = activeJobs.length;
-            badge.classList.remove("hidden");
-        }
-        if (headerBadge) {
-            headerBadge.textContent = activeJobs.length;
-            headerBadge.classList.remove("hidden");
-        }
-    } else {
-        if (badge) badge.classList.add("hidden");
-        if (headerBadge) headerBadge.classList.add("hidden");
+    if (secondaryBarEl && typeof renderQueueSecondaryBar === "function") {
+        renderQueueSecondaryBar(secondaryBarEl, currentQueueSecondaryLane, currentQueueJobs, {
+            busyAction: queueSecondaryBarBusy,
+            errorText: queueSecondaryBarError,
+            escapeHtml: escapeHTML,
+            onTogglePause: (nextPaused) => runSecondaryLaneAction(
+                "pause",
+                "/api/queue/secondary-pause",
+                { paused: Boolean(nextPaused) },
+                nextPaused ? "Fehler beim Pausieren der Uploads auf sekundäre Speicherziele" : "Fehler beim Fortsetzen der Uploads auf sekundäre Speicherziele"
+            ),
+            onUploadAll: () => runSecondaryLaneAction(
+                "upload_all",
+                "/api/queue/upload-now",
+                { all_waiting: true },
+                "Fehler beim sofortigen Start aller Uploads auf sekundäre Speicherziele"
+            ),
+            onOpenSettings: () => {
+                if (typeof window !== "undefined" && typeof window.closeQueue === "function") {
+                    window.closeQueue();
+                }
+                openSettingsSection("settings-secondary-upload-section");
+                focusSettingsField("settings-secondary-upload-mode");
+            }
+        });
     }
 
-    if (jobs.length === 0) {
+    if (typeof computeQueueBadgeState === "function" && typeof applyQueueBadgeState === "function") {
+        applyQueueBadgeState(badge, headerBadge, computeQueueBadgeState(currentQueueJobs, isQueueJobActive));
+    } else {
+        const primaryActive = currentQueueJobs.filter(j => j && isQueueJobActive(j.status));
+        const activeSec = currentQueueJobs.filter(j => j && isQueueJobActiveSecondaryUpload(j.status));
+        const calmSec = currentQueueJobs.filter(j => j && (j.status === "waiting_secondary" || j.status === "paused_secondary"));
+        const authSec = currentQueueJobs.filter(j => j && j.status === "auth_required");
+        const errJobs = currentQueueJobs.filter(j => j && (j.status === "error" || j.status === "failed"));
+        const openCount = primaryActive.length + activeSec.length + calmSec.length + authSec.length;
+        const hasAlert = authSec.length > 0 || errJobs.length > 0;
+        const isCalm = calmSec.length > 0 && primaryActive.length === 0 && activeSec.length === 0 && !hasAlert;
+        const displayCount = openCount > 0 ? openCount : errJobs.length;
+        [badge, headerBadge].filter(Boolean).forEach(el => {
+            if (displayCount > 0) {
+                el.textContent = String(displayCount);
+                el.classList.remove("hidden");
+                if (isCalm) el.classList.add("mw-queue-badge-calm");
+                else el.classList.remove("mw-queue-badge-calm");
+                if (hasAlert) el.classList.add("mw-queue-badge-alert");
+                else el.classList.remove("mw-queue-badge-alert");
+            } else {
+                el.classList.add("hidden");
+                el.classList.remove("mw-queue-badge-calm");
+                el.classList.remove("mw-queue-badge-alert");
+            }
+        });
+    }
+
+    if (currentQueueJobs.length === 0) {
         list.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding: 30px;">Keine Aufgaben in der Warteschlange.</div>`;
         return;
     }
@@ -11389,12 +11651,30 @@ function renderQueue(jobs) {
     list.innerHTML = "";
 
     // Sort so newest is at the top
-    [...jobs].reverse().forEach(job => {
+    [...currentQueueJobs].reverse().forEach(job => {
+        const pendingAction = pendingQueueActions.get(job.id);
+        const isSecondaryStatus = isQueueJobSecondary(job.status);
         let statusColor = "var(--text-muted)";
         let icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clock" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--text-muted);"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`;
         let statusLabel = "Wartet";
+        let secondaryCardPres = null;
 
-        if (job.status === "running") {
+        if (isSecondaryStatus) {
+            if (typeof buildSecondaryQueueCardPresentation === "function") {
+                secondaryCardPres = buildSecondaryQueueCardPresentation(job, { pendingAction: pendingAction || "", escapeHtml: escapeHTML });
+                statusColor = secondaryCardPres.statusColor;
+                statusLabel = secondaryCardPres.statusLabel;
+                icon = secondaryCardPres.icon;
+            } else {
+                statusLabel = job.status === "auth_required"
+                    ? "Anmeldung erforderlich"
+                    : (job.status === "pausing_secondary" ? "Hauptspur fertig · Pausiert nach aktuellem Schritt…" : "Hauptspur fertig");
+                statusColor = job.status === "auth_required"
+                    ? "var(--danger)"
+                    : (job.status === "uploading_secondary" ? "var(--accent)" : (job.status === "paused_secondary" || job.status === "pausing_secondary" ? "var(--warning)" : "var(--text-muted)"));
+            }
+        }
+        else if (job.status === "running") {
             statusColor = "var(--accent)";
             icon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; margin-right: 4px; color: var(--accent); animation: spin 2s linear infinite;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
             statusLabel = "Läuft";
@@ -11451,7 +11731,9 @@ function renderQueue(jobs) {
         }
 
         let progressHtml = "";
+        const showSecondaryProgress = isSecondaryStatus && (secondaryCardPres ? secondaryCardPres.showProgress : job.status !== "auth_required");
         if (
+            showSecondaryProgress ||
             job.status === "running" ||
             job.status === "queued" ||
             job.status === "done" ||
@@ -11460,7 +11742,10 @@ function renderQueue(jobs) {
             job.status === "cancelling"
         ) {
             const displayProgress = job.progress || 0;
-            const isAnimated = job.status === "running" ? "animation: pulse 2s infinite;" : "";
+            const animateBar = isSecondaryStatus
+                ? (secondaryCardPres ? secondaryCardPres.animateProgress : job.status === "uploading_secondary")
+                : (job.status === "running");
+            const isAnimated = animateBar ? "animation: pulse 2s infinite;" : "";
             progressHtml = `
                 <div style="background:var(--bg-dark); height:8px; border-radius:4px; margin-top:10px; overflow:hidden;">
                     <div style="background:${statusColor}; height:100%; width:${displayProgress}%; transition:width 0.3s; ${isAnimated}"></div>
@@ -11569,11 +11854,29 @@ function renderQueue(jobs) {
         const safeTaskId = escapeHTML(job.id || "");
         const safeJobName = escapeHTML(job.name || "");
         const safeJobMessage = escapeHTML(job.message || "");
-        const pendingAction = pendingQueueActions.get(job.id);
         const disabledAttr = pendingAction ? " disabled" : "";
+        const secondaryMetaHtml = isSecondaryStatus && secondaryCardPres ? (secondaryCardPres.metaHtml || "") : "";
 
         let actionsHtml = "";
-        if (job.status === "queued" || job.status === "running") {
+        if (isSecondaryStatus && secondaryCardPres) {
+            actionsHtml = secondaryCardPres.actionsHtml || "";
+        } else if (isSecondaryStatus) {
+            const secUploadBtn = (job.status === "waiting_secondary" || job.status === "paused_secondary") && job.secondary?.can_upload_now !== false
+                ? `<button type="button" class="queue-upload-now-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "upload_now" ? "Starte…" : "Jetzt hochladen"}</button>`
+                : "";
+            const secMainBtn = job.status === "auth_required"
+                ? `<button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "retry" ? "Einreihen…" : "Upload wiederholen"}</button>`
+                : ((job.status === "paused_secondary" || job.status === "pausing_secondary")
+                    ? `<button type="button" class="queue-resume-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "resume" ? "Setze fort…" : "Fortsetzen"}</button>`
+                    : `<button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>`);
+            actionsHtml = `
+                <div class="queue-card-actions">
+                    ${secUploadBtn}
+                    ${secMainBtn}
+                    <button type="button" class="queue-cancel-btn btn-secondary queue-action-btn queue-action-btn-danger" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "cancel" ? "Breche ab…" : "Abbrechen"}</button>
+                </div>
+            `;
+        } else if (job.status === "queued" || job.status === "running") {
             actionsHtml = `
                 <div class="queue-card-actions">
                     <button type="button" class="queue-pause-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>${pendingAction === "pause" ? "Pausiere…" : "Pausieren"}</button>
@@ -11594,17 +11897,18 @@ function renderQueue(jobs) {
                 </div>
             `;
         } else if ((job.status === "error" || job.status === "cancelled") && !["normalize", "youtube", "youtube_merge", "youtube_subscription_check"].includes(job.type)) {
+            const retryLabel = job.secondary && job.secondary.can_retry_secondary_only ? "Upload wiederholen" : "Task wiederholen";
             actionsHtml = `
                 <div class="queue-card-actions">
                     <button type="button" class="queue-retry-btn btn-secondary queue-action-btn" data-task-id="${safeTaskId}"${disabledAttr}>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> ${pendingAction === "retry" ? "Einreihen…" : "Task wiederholen"}
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-refresh-cw" style="display:inline-block; vertical-align:middle; margin-right: 4px;"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> ${pendingAction === "retry" ? "Einreihen…" : retryLabel}
                     </button>
                 </div>
             `;
         }
 
         const card = document.createElement("div");
-        card.className = "queue-card";
+        card.className = "queue-card" + (isSecondaryStatus ? " mw-queue-card-secondary" : "");
         card.style.cssText = "background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: var(--radius-lg); padding: 15px;";
 
         card.innerHTML = `
@@ -11613,6 +11917,7 @@ function renderQueue(jobs) {
                 <span style="font-size:12px; color:${statusColor}; text-transform:uppercase; font-weight:600;">${statusLabel}</span>
             </div>
             <div style="font-size:12px; color:var(--text-muted); margin-left: 20px;">${safeJobMessage}</div>
+            ${secondaryMetaHtml}
             ${progressHtml}
             ${pipelineHtml}
             ${actionsHtml}
@@ -11621,6 +11926,13 @@ function renderQueue(jobs) {
     });
 
     // Registriere Klick-Handler für Queue-Aktionsbuttons
+    list.querySelectorAll(".queue-upload-now-btn").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+            const taskId = e.currentTarget.getAttribute("data-task-id");
+            return runQueueAction(taskId, "upload_now", "/api/queue/upload-now", "Fehler beim sofortigen Start");
+        });
+    });
+
     list.querySelectorAll(".queue-pause-btn").forEach(btn => {
         btn.addEventListener("click", (e) => {
             const taskId = e.currentTarget.getAttribute("data-task-id");
@@ -12780,6 +13092,7 @@ function openSeriesWizardForContext(opts = {}) {
         detectedCollectionPrefix: opts.detectedCollectionPrefix ?? projCtx.detectedCollectionPrefix ?? "",
         metadataTags: Array.isArray(opts.metadataTags) ? opts.metadataTags : (projCtx.metadataTags || []),
         getTagConfig: getWizardTagConfig,
+        ...getWizardSecondaryUploadConfig(),
         getDestinationOptions: getDestOpts,
         resolveDefaultDestinationId: (sub) => (sub === "doku_series" ? dokuSubId : getCatIdBySub("/Serien", "2")),
         isDokuSeriesDestination: isDokuDest,
@@ -13983,6 +14296,7 @@ function updateBulkActionsBarUI() {
                 openFilmWizard({
                     queue: queueItems,
                     getTagConfig: getWizardTagConfig,
+                    ...getWizardSecondaryUploadConfig(),
                     smartConversionDefault: isSmartConversionEnabled(),
                     resolveDefaultDestinationId: typeof getCatIdBySub === "function"
                         ? (mt) => (

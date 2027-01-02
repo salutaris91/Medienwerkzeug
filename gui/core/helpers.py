@@ -538,72 +538,119 @@ def get_folder_size_bytes(path):
         log_message(f"⚠️ Ordnergröße konnte nicht ermittelt werden: {path} ({e})")
     return total
 
-def folder_size_monitor():
+def run_folder_size_monitor_check(last_notified=None, cooldown=6 * 3600):
+    """Run a single folder-size monitor check; returns (settings, last_notified, outbox_msg)."""
     import time
     from gui.core.utils import load_settings
-    from gui.core.notifications import send_macos_notification, send_telegram_notification, send_whatsapp_notification
-    
+    from gui.core.notifications import (
+        send_macos_notification,
+        send_telegram_notification,
+        send_whatsapp_notification,
+    )
+    from gui.core.jobs import (
+        SECONDARY_JOB_STATUSES,
+        get_all_jobs,
+        get_effective_outbox_size_gb,
+        has_waiting_secondary_jobs_in_ram,
+    )
+    from gui.workers.processor import SYSTEM_METRICS, wake_secondary_worker
+
+    if last_notified is None:
+        last_notified = {"inbox": 0, "outbox": 0}
+
+    settings = load_settings()
+    if not settings.get("folder_monitor_enabled", True):
+        return settings, last_notified, None
+
+    thresh_in_gb = float(settings.get("folder_monitor_inbox_threshold_gb", 50.0))
+    thresh_out_gb = float(settings.get("folder_monitor_outbox_threshold_gb", 50.0))
+
+    inbox_gb = SYSTEM_METRICS.get("inbox_size_gb")
+    if inbox_gb is None:
+        inbox_dir = settings.get("inbox_dir")
+        inbox_gb = (
+            get_folder_size_bytes(inbox_dir) / float(1024 ** 3)
+            if isinstance(inbox_dir, str) and inbox_dir.strip() and os.path.isdir(inbox_dir)
+            else 0.0
+        )
+    else:
+        inbox_gb = float(inbox_gb or 0.0)
+
+    outbox_gb = get_effective_outbox_size_gb(settings)
+    now = time.time()
+
+    if outbox_gb >= thresh_out_gb and settings.get("secondary_upload_mode") == "after_primary":
+        if has_waiting_secondary_jobs_in_ram():
+            wake_secondary_worker()
+
+    if inbox_gb > thresh_in_gb:
+        if now - last_notified["inbox"] > cooldown:
+            msg = f"Dein Inbox-Ordner belegt {inbox_gb:.1f} GB (Schwelle: {thresh_in_gb} GB)."
+            if settings.get("folder_monitor_notify_macos"):
+                send_macos_notification("Speicherplatz-Warnung (Inbox)", msg)
+            if settings.get("folder_monitor_notify_telegram"):
+                token = settings.get("telegram_token")
+                chat_id = settings.get("telegram_chat_id")
+                if token and chat_id:
+                    send_telegram_notification(token, chat_id, f"⚠️ Speicherplatz-Warnung (Inbox)\n\n{msg}")
+            if settings.get("folder_monitor_notify_whatsapp"):
+                apikey = settings.get("whatsapp_apikey")
+                phone = settings.get("whatsapp_phone")
+                if apikey and phone:
+                    send_whatsapp_notification(apikey, phone, f"⚠️ Speicherplatz-Warnung (Inbox)\n\n{msg}")
+            last_notified["inbox"] = now
+
+    outbox_msg = None
+    if outbox_gb > thresh_out_gb:
+        waiting_sec_count = sum(
+            1
+            for j in get_all_jobs()
+            if isinstance(j, dict) and j.get("status") in SECONDARY_JOB_STATUSES
+        )
+        msg = (
+            f"Dein Outbox-Ordner belegt {outbox_gb:.1f} GB (Schwelle: {thresh_out_gb} GB). "
+            "Denke daran, verarbeitete Projekte zu löschen."
+        )
+        if waiting_sec_count > 0:
+            msg += (
+                f" ({waiting_sec_count} Upload(s) auf sekundäre Speicherziele noch offen — "
+                "deren Outbox-Dateien bleiben bis zum Abschluss geschützt.)"
+            )
+        outbox_msg = msg
+        if now - last_notified["outbox"] > cooldown:
+            if settings.get("folder_monitor_notify_macos"):
+                send_macos_notification("Speicherplatz-Warnung (Outbox)", msg)
+            if settings.get("folder_monitor_notify_telegram"):
+                token = settings.get("telegram_token")
+                chat_id = settings.get("telegram_chat_id")
+                if token and chat_id:
+                    send_telegram_notification(token, chat_id, f"⚠️ Speicherplatz-Warnung (Outbox)\n\n{msg}")
+            if settings.get("folder_monitor_notify_whatsapp"):
+                apikey = settings.get("whatsapp_apikey")
+                phone = settings.get("whatsapp_phone")
+                if apikey and phone:
+                    send_whatsapp_notification(apikey, phone, f"⚠️ Speicherplatz-Warnung (Outbox)\n\n{msg}")
+            last_notified["outbox"] = now
+
+    return settings, last_notified, outbox_msg
+
+
+def folder_size_monitor():
+    import time
+
     last_notified = {"inbox": 0, "outbox": 0}
     COOLDOWN = 6 * 3600  # 6 Stunden
     settings = {}
-    
+
     while True:
         try:
-            settings = load_settings()
+            settings, last_notified, _ = run_folder_size_monitor_check(last_notified, COOLDOWN)
             if not settings.get("folder_monitor_enabled", True):
                 time.sleep(600)
                 continue
-                
-            inbox = settings.get("inbox_dir")
-            outbox = settings.get("outbox_dir")
-            
-            thresh_in_gb = float(settings.get("folder_monitor_inbox_threshold_gb", 50.0))
-            thresh_out_gb = float(settings.get("folder_monitor_outbox_threshold_gb", 50.0))
-            
-            from gui.workers.processor import SYSTEM_METRICS
-            
-            inbox_gb = SYSTEM_METRICS.get('inbox_size_gb') or 0.0
-            outbox_gb = SYSTEM_METRICS.get('outbox_size_gb') or 0.0
-            
-            now = time.time()
-            
-            if inbox_gb > thresh_in_gb:
-                if now - last_notified["inbox"] > COOLDOWN:
-                    msg = f"Dein Inbox-Ordner belegt {inbox_gb:.1f} GB (Schwelle: {thresh_in_gb} GB)."
-                    if settings.get("folder_monitor_notify_macos"):
-                        send_macos_notification("Speicherplatz-Warnung (Inbox)", msg)
-                    if settings.get("folder_monitor_notify_telegram"):
-                        token = settings.get("telegram_token")
-                        chat_id = settings.get("telegram_chat_id")
-                        if token and chat_id:
-                            send_telegram_notification(token, chat_id, f"⚠️ Speicherplatz-Warnung (Inbox)\n\n{msg}")
-                    if settings.get("folder_monitor_notify_whatsapp"):
-                        apikey = settings.get("whatsapp_apikey")
-                        phone = settings.get("whatsapp_phone")
-                        if apikey and phone:
-                            send_whatsapp_notification(apikey, phone, f"⚠️ Speicherplatz-Warnung (Inbox)\n\n{msg}")
-                    last_notified["inbox"] = now
-                    
-            if outbox_gb > thresh_out_gb:
-                if now - last_notified["outbox"] > COOLDOWN:
-                    msg = f"Dein Outbox-Ordner belegt {outbox_gb:.1f} GB (Schwelle: {thresh_out_gb} GB). Denke daran, verarbeitete Projekte zu löschen."
-                    if settings.get("folder_monitor_notify_macos"):
-                        send_macos_notification("Speicherplatz-Warnung (Outbox)", msg)
-                    if settings.get("folder_monitor_notify_telegram"):
-                        token = settings.get("telegram_token")
-                        chat_id = settings.get("telegram_chat_id")
-                        if token and chat_id:
-                            send_telegram_notification(token, chat_id, f"⚠️ Speicherplatz-Warnung (Outbox)\n\n{msg}")
-                    if settings.get("folder_monitor_notify_whatsapp"):
-                        apikey = settings.get("whatsapp_apikey")
-                        phone = settings.get("whatsapp_phone")
-                        if apikey and phone:
-                            send_whatsapp_notification(apikey, phone, f"⚠️ Speicherplatz-Warnung (Outbox)\n\n{msg}")
-                    last_notified["outbox"] = now
-                    
         except Exception as e:
             print(f"[Folder Monitor] Fehler: {e}")
-            
+
         interval_min = int(settings.get("folder_monitor_interval_minutes", 30)) if settings else 30
         time.sleep(interval_min * 60)
 
