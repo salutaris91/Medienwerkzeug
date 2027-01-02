@@ -1,0 +1,10 @@
+## A. Vom Aufrufer recherchierbar (Code / Markt / UI / Bibliothek)
+
+- [advocatus] Bitte am echten Code prüfen, ob `waiting_secondary` garantiert mindestens einen aussagekräftigen `wait_reason` oder `next_window_label` trägt. Falls ein wartender Upload ohne Grund/Fenster vorkommen kann, ist ein standardmäßig eingeklappter Sammelbereich ohne gesonderten Hinweis ein plausibler blinder Fleck.
+- [advocatus] Bitte am echten Renderpfad verifizieren, ob der 2-Sekunden-Poll nach dem Queue-Voll-Rebuild den Tastaturfokus wiederherstellt oder ob Fokusverlust bereits der Ist-Zustand ist; der Unterschied beeinflusst den Umfang der nötigen Gegenmaßnahme.
+- [advocatus] Bitte beim Host-Bauplan die vollständige Statuszuordnung (insbesondere pausierte/Übergangszustände), den Einfüge-/Sortierort einer Gruppe und das Verhalten ausstehender Kartenaktionen (`pendingQueueActions`) prüfen. Nicht aus dem Namen „wartend“ ableiten, dass alle Sekundärstatus in dieselbe Gruppe gehören.
+- [advocatus] Für die endgültige Einschätzung, ob kompakte Zeilen den Nachtfenster-Stapel ausreichend entlasten, bitte einen PII-freien synthetischen Screenshot des tatsächlich gruppierten 8er-Falls im echten Frontend erstellen (einschließlich mindestens eines offenen und eines geschlossenen Gruppenstands). Die vorhandenen Screenshots zeigen nur den ungruppierten Ist-Zustand.
+
+## B. Nur von Alex entscheidbar (Produkt / Scope / Blocker)
+
+- [advocatus] **Erst klären:** Soll die Gruppe wartender Sekundär-Uploads beim Öffnen standardmäßig eingeklappt sein (Vorschlag A: sofort weniger Rauschen, aber Jobs sind zunächst hinter Zähler/Wartegrund verborgen) oder standardmäßig offen (Vorschlag B: nichts wird zunächst versteckt, aber die 8er-Liste bleibt länger und muss erst aktiv geschlossen werden)? [advocatus] empfiehlt A nur mit dauerhaft sichtbarem Zähler/Wartegrund und einer sichtbaren Kennzeichnung für Wartende ohne Grund; der Trade-off ist unmittelbare Entlastung gegen anfängliche Sichtbarkeit jedes einzelnen Jobs. Alex entscheidet, welche Voreinstellung zum eigenen Queue-Alltag passt.
